@@ -164,8 +164,9 @@ def _normalize_pricing(raw: object) -> dict[str, str] | None:
 
 def _strip_suffixes(base_url: str, suffixes: tuple[str, ...]) -> str:
     clean = base_url.rstrip("/")
+    path = urlsplit(clean).path
     for suffix in suffixes:
-        if clean.endswith(suffix):
+        if path.endswith(suffix):
             return clean.removesuffix(suffix)
     return clean
 
@@ -636,13 +637,25 @@ class _CatalogTooLargeError(ValueError):
 def _scrub_discovered_model(
     model: md.DiscoveredModel, secrets: Sequence[str | None]
 ) -> md.DiscoveredModel:
+    mid = reg.sanitize_model_error(model.id, secrets=secrets, fallback="[REDACTED]")[:256]
+    raw_id = reg.sanitize_model_error(model.raw_id, secrets=secrets, fallback="[REDACTED]")[:256]
     name = reg.sanitize_model_error(model.name, secrets=secrets, fallback="[REDACTED]")[:256]
     desc = (
         reg.sanitize_model_error(model.description, secrets=secrets, fallback="[REDACTED]")[:2048]
         if model.description is not None
         else None
     )
-    return model.model_copy(update={"name": name, "description": desc})
+    pricing = (
+        {
+            k: reg.sanitize_model_error(v, secrets=secrets, fallback="[REDACTED]")[:64]
+            for k, v in model.pricing.items()
+        }
+        if model.pricing is not None
+        else None
+    )
+    return model.model_copy(
+        update={"id": mid, "raw_id": raw_id, "name": name, "description": desc, "pricing": pricing}
+    )
 
 
 def _model_sort_key(

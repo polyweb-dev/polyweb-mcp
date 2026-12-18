@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -448,7 +449,7 @@ def _scrub_text(raw: str, secrets: Sequence[str | None]) -> str:
 
 
 def _scrub_decision_mapping(
-    mapping: Mapping[object, object], secrets: Sequence[str | None], *, depth: int
+    mapping: Mapping[Any, Any], secrets: Sequence[str | None], *, depth: int
 ) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for idx, (k, v) in enumerate(mapping.items()):
@@ -459,6 +460,8 @@ def _scrub_decision_mapping(
 
 
 def _scrub_decision_value(val: object, secrets: Sequence[str | None], *, depth: int = 0) -> Any:
+    if isinstance(val, float) and not math.isfinite(val):
+        return None
     if val is None or isinstance(val, (bool, int, float)):
         return val
     if isinstance(val, str):

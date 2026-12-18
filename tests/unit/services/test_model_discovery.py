@@ -27,6 +27,22 @@ _ADMIN = UserPrincipal(
 )
 
 
+class _DiscoveryHarness(_Harness):
+    async def get_project_settings_document(
+        self, _actor: UserPrincipal, _pid: Any, *, permissions: Any = None
+    ) -> tuple[Any, int, Any]:
+        del permissions
+        return self.pdoc, self.prev, self.sdoc
+
+    def install(self, mp: pytest.MonkeyPatch) -> Any:
+        async def _noop_auth(_repo: Any, _principal: Any) -> None:
+            return None
+
+        reg_svc = super().install(mp)
+        mp.setattr(disc.ca, "require_system_write", _noop_auth)
+        return reg_svc
+
+
 @pytest.fixture(autouse=True)
 def _reset_discovery_cache() -> None:
     disc.clear_discovery_cache()
@@ -350,7 +366,7 @@ async def test_ttl_cache_refresh_ssrf_blocking_and_vault_secret_isolation(
         http_calls += 1
         raise AssertionError("HTTP should never be called when SSRF blocks")
 
-    h = _Harness(vault=_CountingVault({"cache.embedding.r0": "sk-vault-secret-1234"}))
+    h = _DiscoveryHarness(vault=_CountingVault({"cache.embedding.r0": "sk-vault-secret-1234"}))
     h.install(monkeypatch)
     async with httpx.AsyncClient(transport=httpx.MockTransport(_boom)) as http:
         req = md.ModelDiscoveryRequest(
@@ -451,7 +467,7 @@ async def test_capability_live_connection_probes(monkeypatch: pytest.MonkeyPatch
             )
         return httpx.Response(404)
 
-    h = _Harness()
+    h = _DiscoveryHarness()
     h.install(monkeypatch)
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         emb = await probes.test_model_connection(
@@ -555,7 +571,7 @@ async def test_capability_live_connection_probes(monkeypatch: pytest.MonkeyPatch
 
 async def test_probe_systemone_decisions_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     """Default systemone_http decisions probe covers success, init-None, and classify errors."""
-    h = _Harness()
+    h = _DiscoveryHarness()
     h.install(monkeypatch)
     closed = 0
 
@@ -638,7 +654,7 @@ async def test_project_scope_never_reads_or_sends_system_vault_key(
             vault_reads.append(name)
             return await super().get_in_session(s, name)
 
-    h = _Harness(vault=_TrackingVault())
+    h = _DiscoveryHarness(vault=_TrackingVault())
     reg_svc = h.install(monkeypatch)
     await reg_svc.update_system_models(
         _ADMIN,
@@ -720,7 +736,7 @@ async def test_decision_echo_and_discovery_text_secret_scrubbing(
 ) -> None:
     """Upstream secret echoes in decision answers and discovery metadata are scrubbed & bounded."""
     vault_sec = "sk-vault-bearer-echo-123456"
-    h = _Harness()
+    h = _DiscoveryHarness()
     reg_svc = h.install(monkeypatch)
     await reg_svc.update_system_models(
         _ADMIN,
@@ -819,7 +835,7 @@ async def test_probe_edge_cases_empty_vector_llm_modelless_and_http200_error(
             return httpx.Response(200, json={"id": "c-1"})
         return httpx.Response(404)
 
-    h = _Harness()
+    h = _DiscoveryHarness()
     h.install(monkeypatch)
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         empty_emb = await probes.test_model_connection(
@@ -836,7 +852,33 @@ async def test_probe_edge_cases_empty_vector_llm_modelless_and_http200_error(
             http_client=http,
         )
         assert empty_emb.ok is False and empty_emb.error
-        assert "empty vector" in empty_emb.error.lower()
+        assert "valueerror" in empty_emb.error.lower()
+
+        class _EmptyEmbedder:
+            async def embed(self, _texts: list[str]) -> list[list[float]]:
+                return [[]]
+
+            async def aclose(self) -> None:
+                return None
+
+        monkeypatch.setattr(
+            probes.reg, "build_embedder_from_binding", lambda *_a, **_kw: _EmptyEmbedder()
+        )
+        stub_empty = await probes.test_model_connection(
+            h.repo,
+            h.vault,
+            _ADMIN,
+            md.ModelConnectionTestRequest(
+                capability="embedding",
+                provider_preset="openai",
+                backend="openai_compat",
+                base_url="https://api.openai.com/v1",
+                model="text-embedding-3-small",
+            ),
+            http_client=http,
+        )
+        assert stub_empty.ok is False and stub_empty.error
+        assert "empty vector" in stub_empty.error.lower()
 
         llm_cat = await probes.test_model_connection(
             h.repo,

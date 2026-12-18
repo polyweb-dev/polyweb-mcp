@@ -78,3 +78,12 @@ def add_secret_input_flags(parsers: Iterable[argparse.ArgumentParser]) -> None:
     for parser in parsers:
         parser.add_argument("--secret-stdin", action="store_true")
         parser.add_argument("--secret-env", default=None)
+
+
+def add_body_secret_slot_flags(
+    parser: argparse.ArgumentParser, *, slots: tuple[str, ...], body_help: str
+) -> None:
+    """Attach ``--body``, ``--secret-slot``, and ``--clear-secret`` flags for CAS PUT commands."""
+    parser.add_argument("--body", required=True, help=body_help)
+    parser.add_argument("--secret-slot", choices=slots, default=None)
+    parser.add_argument("--clear-secret", action="append", choices=slots, default=None)

@@ -190,35 +190,43 @@ async def _cmd_models(ctx: cli.AdminCliContext) -> int:
     return ctx.emit(pr, _project_text(pr))
 
 
+def _register_discovery_and_test(ms: Any) -> tuple[Any, Any]:
+    disc_specs: tuple[tuple[str, dict[str, Any]], ...] = (
+        ("--capability", {"required": True, "choices": _SLOTS}),
+        ("--preset", {"choices": _PRESETS, "default": "custom"}),
+        ("--deployment-mode", {"choices": _MODES, "default": None}),
+        ("--base-url", {"default": None}),
+        ("--project-id", {"default": None}),
+        ("--refresh", {"action": "store_true"}),
+    )
+    p_disc = cli.add_cmd(ms, "discover", help="Dynamically discover models from a provider")
+    for flag, kw in disc_specs:
+        p_disc.add_argument(flag, **kw)
+    test_specs: tuple[tuple[str, dict[str, Any]], ...] = (
+        ("--capability", {"required": True, "choices": _SLOTS}),
+        ("--body", {"default": None, "help": "Optional draft binding JSON overrides"}),
+        ("--project-id", {"default": None}),
+        ("--query", {"default": None}),
+    )
+    p_test = cli.add_cmd(ms, "test", help="Run a capability-aware live connection probe")
+    for flag, kw in test_specs:
+        p_test.add_argument(flag, **kw)
+    return p_disc, p_test
+
+
 def register(sub: Any) -> None:
     ms = cli.add_group(sub, "models", fn=_cmd_models, help="Manage Model & Intelligence Registry")
     cli.add_cmd(ms, "show", help="Show system model capability bindings and provider presets")
-
     p_set = cli.add_cmd(ms, "set", help="Update system model capability bindings (CAS PUT)")
-    p_set.add_argument("--body", required=True, help="JSON body {expected_revision, ...}")
-    p_set.add_argument("--secret-slot", choices=_SLOTS, default=None)
-    p_set.add_argument("--clear-secret", action="append", choices=_SLOTS, default=None)
-
-    p_disc = cli.add_cmd(ms, "discover", help="Dynamically discover models from a provider")
-    p_disc.add_argument("--capability", required=True, choices=_SLOTS)
-    p_disc.add_argument("--preset", choices=_PRESETS, default="custom")
-    p_disc.add_argument("--deployment-mode", choices=_MODES, default=None)
-    p_disc.add_argument("--base-url", default=None)
-    p_disc.add_argument("--project-id", default=None)
-    p_disc.add_argument("--refresh", action="store_true")
-
-    p_test = cli.add_cmd(ms, "test", help="Run a capability-aware live connection probe")
-    p_test.add_argument("--capability", required=True, choices=_SLOTS)
-    p_test.add_argument("--body", default=None, help="Optional draft binding JSON overrides")
-    p_test.add_argument("--project-id", default=None)
-    p_test.add_argument("--query", default=None)
-
+    sec.add_body_secret_slot_flags(
+        p_set, slots=_SLOTS, body_help="JSON body {expected_revision, ...}"
+    )
+    p_disc, p_test = _register_discovery_and_test(ms)
     cli.add_cmd(ms, "project-show", "project_id", help="Show project model capability overrides")
     pm_set = cli.add_cmd(
         ms, "project-set", "project_id", help="Update project model capability overrides (CAS PUT)"
     )
-    pm_set.add_argument("--body", required=True, help="JSON body {expected_revision, ...}")
-    pm_set.add_argument("--secret-slot", choices=_SLOTS, default=None)
-    pm_set.add_argument("--clear-secret", action="append", choices=_SLOTS, default=None)
-
+    sec.add_body_secret_slot_flags(
+        pm_set, slots=_SLOTS, body_help="JSON body {expected_revision, ...}"
+    )
     sec.add_secret_input_flags((p_set, p_disc, p_test, pm_set))
