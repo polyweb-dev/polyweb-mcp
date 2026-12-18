@@ -272,6 +272,8 @@ async def probe_vector_store(
     if engine not in sa.SUPPORTED_VECTOR_ENGINES:
         err = f"Vector engine '{engine}' is adapter-ready only"
         return False, {"engine": engine, "status": "adapter_ready"}, err
+    if engine == "qdrant" and not qdrant_url:
+        return False, {"engine": engine}, "Qdrant endpoint_url is required"
     clear_key = bool(draft is not None and draft.clear_api_key)
     probe_store = None if clear_key else store
     inline_key = None if (draft is None or clear_key) else draft.api_key

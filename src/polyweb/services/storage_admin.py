@@ -607,7 +607,9 @@ class StorageAdminService:
         password = inline_pw if skip_stored else stored_pw
         collected_secrets.extend((inline_pw, stored_pw))
         head = await asyncio.to_thread(dm.migration_head)
-        driver = sql_driver or DefaultSqlProbeDriver(_active_sqlite_path(self._repo))
+        use_active = draft is None or "database" not in draft.model_fields_set
+        active_db = _active_sqlite_path(self._repo) if use_active else None
+        driver = sql_driver or DefaultSqlProbeDriver(active_db)
         outcome = await driver.probe(target, password=password, expected_head=head)
         schema_ok = outcome.alembic_revision == head
         err = outcome.error

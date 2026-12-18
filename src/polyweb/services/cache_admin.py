@@ -27,7 +27,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.adapters.cache_classifier import DEFAULT_OPENROUTER_BASE_URL
 from polyweb.adapters.cache_embedding import DEFAULT_FASTEMBED_MODEL
-from polyweb.infrastructure.encrypted_store import SecretSlotConflict
+from polyweb.infrastructure.encrypted_store import (
+    ENCRYPTED_SECRET_PREFIX,
+    TOMBSTONE_PREFIX,
+    SecretSlotConflict,
+)
 from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models import cache as cm
 from polyweb.models import cache_admin as ca
@@ -35,7 +39,7 @@ from polyweb.models import projects as pm
 from polyweb.models import settings as sm
 from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID, PermissionAction
 from polyweb.models.users import UserPrincipal
-from polyweb.persistence.storage import SQLiteRepository
+from polyweb.persistence.storage import RuntimeSettingRow, SQLiteRepository
 from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.cache_policy import embedding_fingerprint, resolve_qdrant_collection_name
 from polyweb.services.control_access import require_system_permission, run_control_read
@@ -421,6 +425,16 @@ async def build_cache_config_response(
     )
 
 
+async def _has_active_encrypted_slot_row(session: AsyncSession, slot_name: str) -> bool:
+    if not hasattr(session, "get"):
+        return False
+    tomb_row = await session.get(RuntimeSettingRow, TOMBSTONE_PREFIX + slot_name)
+    if tomb_row is not None and tomb_row.value_json != "null":
+        return False
+    enc_row = await session.get(RuntimeSettingRow, ENCRYPTED_SECRET_PREFIX + slot_name)
+    return enc_row is not None and enc_row.value_json != "null"
+
+
 async def resolve_vault_plan_in_session(
     session: AsyncSession,
     secret_store: AsyncSecretStore | None,
@@ -437,10 +451,17 @@ async def resolve_vault_plan_in_session(
         if val is not None:
             plan[slot] = (val, False)
             needs_bump = True
-        elif wants_tomb and secret_store is not None:
-            tx_store = require_session_secret_store(secret_store)
-            tomb = _strip_or_none(await tx_store.get_in_session(session, slot_fn(slot, prev_rev)))
-            has_secret = tomb is not None
+        elif wants_tomb:
+            old_slot = slot_fn(slot, prev_rev)
+            if secret_store is not None:
+                tx_store = require_session_secret_store(secret_store)
+                tomb = _strip_or_none(await tx_store.get_in_session(session, old_slot))
+                has_secret = tomb is not None
+            elif await _has_active_encrypted_slot_row(session, old_slot):
+                require_session_secret_store(secret_store)
+                has_secret = False
+            else:
+                has_secret = False
             plan[slot] = (None, has_secret)
             needs_bump = needs_bump or has_secret
         else:

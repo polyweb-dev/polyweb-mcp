@@ -305,3 +305,65 @@ async def test_storage_api_no_secret_store_ssrf_and_422_scrubbing(tmp_path: Path
         assert "ssrf-otel-secret" not in ssrf_otel.text
 
     await boot.repository.close()
+
+
+@pytest.mark.asyncio
+async def test_storage_api_fail_closed_503_when_vault_unavailable_with_existing_secrets(
+    tmp_path: Path,
+) -> None:
+    """Origin change or clear_* with vault=None fails 503 when ciphertext exists."""
+    boot = await bootstrap_fresh_alpha(tmp_path / "storage-failclosed.db")
+    vault = EncryptedDbSecretStore(boot.repository, SecretCodec(MasterKey(b"f" * 32)))
+    admin = temp_principal(boot.admin_user)
+    app_with_vault = _make_app(boot.repository, vault, admin, allow_private=True)
+    app_no_vault = _make_app(boot.repository, None, admin, allow_private=True)
+
+    async with _client(app_with_vault) as cli:
+        seed = await cli.put(
+            f"{_STORAGE_BASE}/config",
+            json={
+                "expected_revision": 0,
+                "sql": {
+                    "engine": "postgresql",
+                    "host": "pg-a.example.com",
+                    "database": "prod",
+                    "password": "pg-a-secret",
+                },
+                "vector": {
+                    "engine": "qdrant",
+                    "endpoint_url": "https://qd-a.example.com",
+                    "api_key": "qd-a-secret",
+                },
+            },
+        )
+        assert seed.status_code == 200
+
+    async with _client(app_no_vault) as cli:
+        for payload in (
+            {"expected_revision": 1, "sql": {"host": "pg-b.example.com"}},
+            {"expected_revision": 1, "sql": {"clear_password": True}},
+            {
+                "expected_revision": 1,
+                "vector": {"engine": "qdrant", "endpoint_url": "https://qd-b.example.com"},
+            },
+            {"expected_revision": 1, "vector": {"clear_api_key": True}},
+        ):
+            blocked = await cli.put(f"{_STORAGE_BASE}/config", json=payload)
+            assert blocked.status_code == 503
+
+        # Zero mutation occurred on any 503 failure.
+        cur = await cli.get(f"{_STORAGE_BASE}/config")
+        assert cur.status_code == 200
+        assert cur.json()["revision"] == 1
+        assert cur.json()["sql"]["host"] == "pg-a.example.com"
+        assert cur.json()["vector"]["endpoint_url"] == "https://qd-a.example.com"
+
+        # Non-secret OTel update (no stored OTel ciphertext) still succeeds 200.
+        otel_ok = await cli.put(
+            f"{_STORAGE_BASE}/config",
+            json={"expected_revision": 1, "otel": {"retention_days": 14}},
+        )
+        assert otel_ok.status_code == 200
+        assert otel_ok.json()["revision"] == 2
+
+    await boot.repository.close()
