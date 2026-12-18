@@ -359,3 +359,57 @@ export function CacheMock() {
     </div>
   )
 }
+
+/* ---------------------------------------------------------------- fanout */
+
+const LEGS: [string, number][] = [
+  ["Exa", 5],
+  ["Tavily", 5],
+  ["Brave", 5],
+]
+
+// Illustrative fused list: one row per unique URL, with every provider
+// that returned it. Ranked by fused score, then by number of sources.
+const FUSED: [string, string, string[]][] = [
+  ["EU AI Act: guidance for general-purpose AI", "digital-strategy.ec.europa.eu", ["Exa", "Tavily", "Brave"]],
+  ["Code of practice for GPAI providers", "artificialintelligenceact.eu", ["Exa", "Tavily"]],
+  ["What the AI Act means for deployers", "iapp.org", ["Brave", "Tavily"]],
+  ["AI Office publishes new Q&A", "euractiv.com", ["Exa"]],
+]
+
+export function FanoutMock() {
+  return (
+    <div className="mock">
+      <div className="mock-head">
+        <p className="mock-label">Fanout · RRF merge</p>
+        <span className="pill-sm">mode: fanout</span>
+      </div>
+      <div className="legs">
+        {LEGS.map(([name, n]) => (
+          <span key={name} className="leg">
+            <ProviderName name={name} />
+            <i>{n}</i>
+          </span>
+        ))}
+      </div>
+      <p className="ov-label fused-label">One merged list</p>
+      <ol className="fused">
+        {FUSED.map(([title, host, sources], i) => (
+          <li key={title}>
+            <span className="ov-n">{i + 1}</span>
+            <div>
+              <p className="r-title">{title}</p>
+              <p className="r-host">{host}</p>
+            </div>
+            <span className="srcs" title={sources.join(", ")}>
+              {sources.map((s) => (
+                <img key={s} src={logoOf(s)} alt="" width={14} height={14} aria-hidden />
+              ))}
+            </span>
+          </li>
+        ))}
+      </ol>
+      <p className="mock-foot">15 results in, duplicates merged by URL, every source kept.</p>
+    </div>
+  )
+}

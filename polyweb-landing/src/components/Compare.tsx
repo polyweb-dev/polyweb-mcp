@@ -4,6 +4,7 @@ import { Check, Cross, Heading, Kicker, Reveal } from "./ui.tsx"
 
 const DIY = [
   "Nine SDKs, nine result formats",
+  "A separate integration for code, terminal and agents",
   "Retry and fallback code in every agent",
   "One provider down means your agent is down",
   "Costs scattered across nine dashboards",
@@ -14,10 +15,11 @@ const DIY = [
 
 const OURS = [
   "One schema for every provider",
+  "One key across REST API, CLI and MCP",
   "Fallback handled by the router",
   "Outages routed around automatically",
   "Every call traced with its cost",
-  "Repeat calls answered from cache",
+  "Repeats served from your own tenant cache",
   "Budgets and limits enforced up front",
   "Switch providers with a setting",
 ]

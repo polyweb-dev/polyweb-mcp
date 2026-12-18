@@ -19,6 +19,15 @@ const SNIPPETS = {
   -H "Authorization: Bearer $POLYWEB_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"query": "solar panel prices", "limit": 5}'`,
+  CLI: `# Search and fetch with a project key
+export POLYWEB_API_URL="http://127.0.0.1:8001"
+export POLYWEB_API_KEY="fs_live_REPLACE_ME"
+uv run polyweb search "solar panel prices" --limit 5
+uv run polyweb fetch https://example.com/article --raw
+
+# Run the control plane with polyweb-admin
+uv run polyweb-admin auth login --email you@example.com
+uv run polyweb-admin bindings routing-set $PROJECT search --strategy free_first`,
   Routing: `{
   "query": "latest EU AI Act guidance",
   "routing": {
@@ -54,8 +63,8 @@ export function Developers() {
           <Heading lead="Five minutes to your first route." />
           <p className="lede">
             Create a project, add the provider keys you already have, and copy
-            one API key into your agent. Routing works from the first call. Tune
-            it per request when you need to.
+            one API key into your agent, script or terminal. Routing works from
+            the first call. Tune it per request when you need to.
           </p>
           <ol className="steps">
             <li>
@@ -65,7 +74,7 @@ export function Developers() {
               <span>2</span> Pick a routing strategy
             </li>
             <li>
-              <span>3</span> Connect over MCP or REST
+              <span>3</span> Connect over REST, the CLI or MCP
             </li>
           </ol>
         </Reveal>
@@ -111,8 +120,12 @@ const FAQS = [
     a: "Each project has a strategy for search and one for fetch: free first, lowest cost, or a custom order. The router skips providers that are over budget or rate limited, tries degraded ones later, and falls through to the next one if a call fails.",
   },
   {
+    q: "What's the difference between rule-based and smart routing?",
+    a: "Rule-based routing is live today: you pick free first, lowest cost or a custom order per project and per operation, and the router falls back on 429s, budgets and timeouts or fans out and merges with RRF. Smart routing is coming soon: it will read each query's intent and pick the provider for quality, latency and cost, inside the rules you set. It isn't shipped yet.",
+  },
+  {
     q: "Does Polyweb cache results?",
-    a: "Yes, and it is scoped per tenant. Cached results belong to the account that made the call and are never served to another customer. Inside an account, each project can share the cache, keep its own, or read shared entries while writing privately. Each query gets a freshness category, so real-time topics always go live, and cache_mode set to live or cached overrides it per request.",
+    a: "Yes, and it is scoped per tenant. Cached results belong to the account that made the call and are never served to another customer. Inside an account, each project can share the cache, keep its own, or read shared entries while writing privately. Each query gets a freshness category, so real-time topics always go live, and cache_mode set to live or cached overrides it per request. Live calls always go through the provider's official API on your own key.",
   },
   {
     q: "Can I force a specific provider?",
@@ -120,15 +133,19 @@ const FAQS = [
   },
   {
     q: "Does it work with Claude, Cursor and other agents?",
-    a: "Yes. Polyweb ships an MCP server with search and fetch tools over streamable HTTP, so any MCP client can use it with a project API key.",
+    a: "Yes. Polyweb ships an MCP server with search, fetch and get_result tools over streamable HTTP, so any MCP client can use it with a project API key. An opt-in Admin MCP lets an agent manage projects, keys and routing, with read-only and no-destructive modes.",
+  },
+  {
+    q: "Is there a CLI?",
+    a: "Two. polyweb runs search and fetch with a project key, and polyweb-admin manages projects, API keys, vault credentials, providers, routing, traces and usage. Both print readable text in a terminal and JSON when piped.",
   },
   {
     q: "I run a search or fetch API. How does Polyweb work with providers?",
-    a: "Polyweb calls your official API with the customer's own key, so every call runs on their account with you, under your terms and pricing. It doesn't scrape or resell results, and cached answers stay inside the customer's own account. If you'd like to talk about an integration, open an issue and we'll reach out.",
+    a: "Polyweb calls your official API with the customer's own key, so every call runs on their account with you, under your terms and pricing. It doesn't scrape or resell results, and cached answers stay inside the customer's own account. If you'd like to talk about an integration or commercial terms, use the contact form below and we'll reach out.",
   },
   {
-    q: "Is it open source?",
-    a: "Yes, under Apache-2.0. You can self-host the full stack with Docker Compose and pay providers directly with your own keys.",
+    q: "Is it open source? Is there a hosted version?",
+    a: "Polyweb is open source under Apache-2.0, and you can self-host the full stack today with Docker Compose, paying providers directly with your own keys. Cloud hosted is coming soon; join the early-access list below.",
   },
 ]
 
@@ -187,8 +204,9 @@ export function ClosingCta() {
               <span className="muted">Polyweb finds the way.</span>
             </h2>
             <p className="lede">
-              Free to self-host. Bring your own keys and route your first search
-              in minutes.
+              Free to self-host today. Bring your own keys and route your first
+              search in minutes. Want us to run it?{" "}
+              <a href="#contact">Join cloud early access</a>.
             </p>
             <div className="hero-ctas">
               <a className="btn btn-light" href={GITHUB} {...EXTERNAL}>
@@ -213,13 +231,17 @@ export function Footer() {
       <div className="container footer-inner">
         <div className="footer-brand">
           <Logo />
-          <p>One API for web search and fetch, with a router that picks the right provider.</p>
+          <p>
+            One interface for web search and fetch, over REST, CLI and MCP,
+            with a router that picks the right provider.
+          </p>
         </div>
         <div className="footer-cols">
           <div>
             <p className="footer-h">Product</p>
-            <a href="#products">Unified API</a>
+            <a href="#interfaces">REST, CLI and MCP</a>
             <a href="#routing">Routing engine</a>
+            <a href="#grounding">Search grounding</a>
             <a href="#developers">Developers</a>
             <a href="#faq">FAQ</a>
           </div>
@@ -229,11 +251,16 @@ export function Footer() {
             <a href={GITHUB} {...EXTERNAL}>GitHub</a>
             <a href={`${GITHUB}/issues`} {...EXTERNAL}>Issues</a>
           </div>
+          <div>
+            <p className="footer-h">Company</p>
+            <a href="#contact">Cloud early access</a>
+            <a href="#contact">Provider inquiries</a>
+          </div>
         </div>
       </div>
       <div className="container footer-base">
         <span>© {new Date().getFullYear()} Polyweb</span>
-        <span>Apache-2.0</span>
+        <span>Self-hosted (Apache-2.0) today · Cloud hosted coming soon</span>
       </div>
     </footer>
   )
