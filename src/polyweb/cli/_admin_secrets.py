@@ -56,7 +56,7 @@ def validate_secret_slot_flags(
 ) -> tuple[str | None, list[str]]:
     """Validate ``--secret-slot`` / ``--clear-secret`` combinations before reading secrets."""
     slot: str | None = ns.secret_slot
-    clears = list(ns.clear_secret or ())
+    clears: list[str] = [str(item) for item in (ns.clear_secret or ())]
     if (ns.secret_stdin or ns.secret_env is not None) and slot is None:
         raise _io.CliUsageError("--secret-stdin and --secret-env require --secret-slot")
     if slot is not None and slot in clears:

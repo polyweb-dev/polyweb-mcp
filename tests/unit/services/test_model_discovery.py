@@ -20,11 +20,7 @@ from polyweb.models import model_registry as mr
 from polyweb.models.users import UserPrincipal
 from polyweb.services import model_discovery as disc
 from polyweb.services import model_probes as probes
-from tests.unit.services.test_model_registry import _Harness, _SessionVault
-
-_ADMIN = UserPrincipal(
-    id=uuid4(), email="admin@x.io", session_id=uuid4(), is_active=True, is_verified=True
-)
+from tests.unit.services.test_model_registry import _ADMIN, _Harness, _SessionVault
 
 
 class _DiscoveryHarness(_Harness):
