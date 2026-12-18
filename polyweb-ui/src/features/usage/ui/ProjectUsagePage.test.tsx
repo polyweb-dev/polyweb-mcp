@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { render, screen, within } from "@testing-library/react"
+import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router"
-import { ProjectScopeContext } from "@/domains/projects/state/context"
-import { ProjectsContext } from "@/domains/projects/state/context"
-import { deferred, err, installFetchStub, ok } from "@/test/fetchMock"
+import { ProjectScopeContext, ProjectsContext } from "@/domains/projects/state/context"
+import { deferred, err, installFetchStub, ok, type RecordedRequest } from "@/test/fetchMock"
 import {
+  PROJECT_ADMIN_PERMISSIONS,
   PROJECT_ALPHA_ID,
   PROJECT_BETA_ID,
   PROJECT_MEMBER_PERMISSIONS,
@@ -13,6 +13,9 @@ import {
   projectsContextFixture,
 } from "@/test/accessFixtures"
 import { ProjectUsagePage } from "./ProjectUsagePage"
+
+const USAGE_PATH = `/api/v1/projects/${PROJECT_ALPHA_ID}/usage`
+const CACHE_PATH = `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics`
 
 function usagePayload(projectId: string, provider = "tavily") {
   return {
@@ -32,14 +35,55 @@ function usagePayload(projectId: string, provider = "tavily") {
       },
     ],
     generated_at: "2026-10-30T10:00:01Z",
+    summary: { total_calls: 4, total_cost_usd: "0", total_provider_credits: "12", providers_count: 1, cost_estimated: false, unpriced_calls: 4 },
+    by_provider: [{ provider, calls: 4, cost_usd: "0", provider_credits: "12" }],
+    by_operation: [{ operation: "search", calls: 4, cost_usd: "0", provider_credits: "12" }],
+    daily_buckets: [],
   }
 }
 
-function page(projectId: string) {
+function dashboardPayload() {
+  const figures = (calls: number, cost: string, credits: string) => ({ calls, cost_usd: cost, provider_credits: credits })
+  return {
+    project_id: PROJECT_ALPHA_ID, generated_at: "2026-12-13T11:00:00Z", window: "30d",
+    totals: [
+      { provider: "exa", operation: "search", total_units: "0.035", event_count: 6, unit_kind: "USD" },
+      { provider: "brave", operation: "search", total_units: "9", event_count: 9, unit_kind: "REQUEST", cost_usd: "0.045", cost_estimated: true, unpriced_event_count: 0 },
+      { provider: "tavily", operation: "search", total_units: "12", event_count: 4, unit_kind: "CREDIT" },
+    ],
+    recent_usage: [],
+    summary: { total_calls: 19, total_cost_usd: "0.08", total_provider_credits: "12", providers_count: 3, cost_estimated: true, unpriced_calls: 4 },
+    by_provider: [
+      { provider: "exa", ...figures(6, "0.035", "0") },
+      { provider: "brave", ...figures(9, "0.045", "0") },
+      { provider: "tavily", ...figures(4, "0", "12") },
+    ],
+    by_operation: [{ operation: "search", ...figures(19, "0.08", "12") }],
+    daily_buckets: [],
+  }
+}
+
+function metricsPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    window: "30d", window_hours: 720, total_lookups: 20, total_hits: 15, total_misses: 5, total_bypasses: 0, hit_rate: 0.75,
+    hits_by_tier: { exact: 10, hybrid: 5 }, estimated_savings_usd: "0.05", quota_calls_avoided: 15,
+    avg_hit_latency_ms: 12, avg_miss_latency_ms: 210, speedup_factor: 17.5,
+    storage_entries: 4, storage_bytes: 2048, max_cache_bytes: 536_870_912, head_hit_share: 0.68, one_hit_tail_ratio: 0.24,
+    categories: [{ category: "semi_static", entries: 4, pinned_entries: 0, payload_bytes: 2048, hits: 15, misses: 5, hit_rate: 0.75, avg_ttl_seconds: 3600 }],
+    timeline: [],
+    active_backend: "sqlite", active_retrieval_mode: "hybrid", active_scope: "project", generated_at: "2026-12-13T11:00:00Z",
+    ...overrides,
+  }
+}
+
+function page(
+  projectId: string,
+  { entry = `/p/${projectId}/usage`, permissions = PROJECT_ADMIN_PERMISSIONS }: { entry?: string; permissions?: readonly string[] } = {},
+) {
   return (
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[entry]}>
       <ProjectsContext.Provider value={projectsContextFixture()}>
-        <ProjectScopeContext.Provider value={projectScopeValue(projectId)}>
+        <ProjectScopeContext.Provider value={projectScopeValue(projectId, permissions)}>
           <ProjectUsagePage />
         </ProjectScopeContext.Provider>
       </ProjectsContext.Provider>
@@ -47,12 +91,15 @@ function page(projectId: string) {
   )
 }
 
+const stat = (label: string): HTMLElement => screen.getByText(label, { selector: "dt" }).parentElement as HTMLElement
+const urls = (stub: { requests: RecordedRequest[] }, path: string): string[] => stub.requests.map((req) => req.url).filter((url) => url.startsWith(path))
+
 describe("ProjectUsagePage", () => {
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
   it("shows this project's totals with each unit kind in its own column", async () => {
     installFetchStub((req) =>
-      req.url === `/api/v1/projects/${PROJECT_ALPHA_ID}/usage`
+      req.url === `${USAGE_PATH}?window=30d`
         ? ok(usagePayload(PROJECT_ALPHA_ID))
         : err(404, null)
     )
@@ -69,7 +116,6 @@ describe("ProjectUsagePage", () => {
       "Cost",
       "Provider credits",
     ])
-    // Each unit column says what it counts in its header tooltip.
     expect(within(totals).getByRole("columnheader", { name: "Provider credits" })).toHaveAttribute(
       "title",
       "Credits the provider deducted, in its own unit"
@@ -77,7 +123,84 @@ describe("ProjectUsagePage", () => {
     expect(within(totals).getByText("Tavily")).toBeInTheDocument()
     expect(within(totals).getByText("4")).toBeInTheDocument()
     expect(within(totals).getByText("12")).toBeInTheDocument()
-    expect(screen.getByText("All time")).toBeInTheDocument()
+    expect(stat("Live upstream calls")).toHaveTextContent("12 provider credits")
+    expect(stat("Live upstream calls")).not.toHaveTextContent("$0.00 spent")
+    expect(screen.queryByRole("group", { name: "Usage metric" })).toBeNull()
+    expect(within(screen.getByRole("group", { name: "Usage time window" })).getByRole("button", { name: "30d" })).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("reads usage and cache metrics on one 30-day window and refreshes both on window, provider, and refresh changes", async () => {
+    const user = userEvent.setup()
+    const stub = installFetchStub((req) => {
+      if (req.url.startsWith(CACHE_PATH)) return ok(metricsPayload())
+      if (req.url.startsWith(USAGE_PATH)) return ok(dashboardPayload())
+      return err(404, null)
+    })
+    render(page(PROJECT_ALPHA_ID))
+
+    await screen.findByRole("table", { name: "Usage totals" })
+    expect(urls(stub, USAGE_PATH)).toEqual([`${USAGE_PATH}?window=30d`])
+    expect(urls(stub, CACHE_PATH)).toEqual([`${CACHE_PATH}?window=30d`])
+    await waitFor(() => expect(stat("Processed calls")).toHaveTextContent("34"))
+    expect(stat("Processed calls")).toHaveTextContent("15 cached, 19 live")
+    expect(stat("Cache hits")).toHaveTextContent("15")
+    expect(stat("Cache hits")).toHaveTextContent("75.0% hit rate")
+    expect(stat("Live upstream calls")).toHaveTextContent("19")
+    expect(stat("Live upstream calls")).toHaveTextContent("Estimated ~$0.08 spent")
+    expect(stat("Estimated cache savings")).toHaveTextContent("$0.05")
+    expect(stat("Cache speed")).toHaveTextContent("17.5x faster")
+
+    await user.click(within(screen.getByRole("group", { name: "Usage time window" })).getByRole("button", { name: "7d" }))
+    await waitFor(() => expect(urls(stub, USAGE_PATH)).toContain(`${USAGE_PATH}?window=7d`))
+    expect(urls(stub, CACHE_PATH)).toContain(`${CACHE_PATH}?window=7d`)
+    await screen.findByRole("table", { name: "Usage totals" })
+
+    await user.click(screen.getByRole("combobox", { name: "Provider filter" }))
+    await user.click(screen.getByRole("option", { name: "Exa" }))
+    await waitFor(() => expect(urls(stub, USAGE_PATH)).toContain(`${USAGE_PATH}?window=7d&provider=exa`))
+    await screen.findByRole("table", { name: "Usage totals" })
+    expect(screen.getByText(/Cache figures cover every provider/)).toBeInTheDocument()
+    expect(stat("Processed calls")).toHaveTextContent("Live calls only")
+    expect(stat("Cache hits")).toHaveTextContent("No cache figures for this view")
+    expect(stat("Estimated cache savings")).toHaveTextContent("—")
+    expect(stat("Cache speed")).toHaveTextContent("—")
+
+    const usageBefore = urls(stub, USAGE_PATH).length
+    const cacheBefore = urls(stub, CACHE_PATH).length
+    await user.click(screen.getByRole("button", { name: "Refresh" }))
+    await waitFor(() => expect(urls(stub, USAGE_PATH)).toHaveLength(usageBefore + 1))
+    expect(urls(stub, CACHE_PATH)).toHaveLength(cacheBefore + 1)
+  })
+
+  it("omits cache figures cleanly when the caller lacks settings.read or the cache read fails, without flashing during load", async () => {
+    const noCache = PROJECT_MEMBER_PERMISSIONS.filter((p) => p !== "settings.read")
+    const stub = installFetchStub((req) => (req.url.startsWith(USAGE_PATH) ? ok(dashboardPayload()) : err(503, { detail: "down" })))
+    const { unmount } = render(page(PROJECT_ALPHA_ID, { entry: `/p/${PROJECT_ALPHA_ID}/usage?provider=all`, permissions: noCache }))
+
+    await screen.findByRole("table", { name: "Usage totals" })
+    expect(urls(stub, USAGE_PATH)).toEqual([`${USAGE_PATH}?window=30d`])
+    expect(urls(stub, CACHE_PATH)).toEqual([])
+    expect(stat("Processed calls")).toHaveTextContent("19")
+    expect(stat("Processed calls")).toHaveTextContent("Live calls only")
+    expect(stat("Estimated cache savings")).toHaveTextContent("—")
+    expect(stat("Estimated cache savings")).toHaveTextContent("No cache figures for this view")
+    unmount()
+
+    const pendingCache = deferred<Response>()
+    const adminStub = installFetchStub((req) => (req.url.startsWith(USAGE_PATH) ? ok(dashboardPayload()) : req.url.startsWith(CACHE_PATH) ? pendingCache.promise : err(404, null)))
+    render(page(PROJECT_ALPHA_ID))
+
+    await screen.findByRole("table", { name: "Usage totals" })
+    expect(stat("Processed calls")).toHaveTextContent("Loading cache figures…")
+    expect(stat("Processed calls")).not.toHaveTextContent("Live calls only")
+    expect(stat("Cache hits")).toHaveTextContent("Loading cache figures…")
+    expect(stat("Cache hits")).not.toHaveTextContent("No cache figures for this view")
+
+    pendingCache.resolve(err(503, { detail: "down" }))
+    await waitFor(() => expect(stat("Processed calls")).toHaveTextContent("Live calls only"))
+    expect(urls(adminStub, CACHE_PATH)).toEqual([`${CACHE_PATH}?window=30d`])
+    expect(stat("Processed calls")).toHaveTextContent("19")
+    expect(stat("Cache hits")).toHaveTextContent("No cache figures for this view")
   })
 
   it("shows free for zero-priced calls and not reported for unknown prices", async () => {
@@ -90,14 +213,17 @@ describe("ProjectUsagePage", () => {
     }
     installFetchStub((req) => {
       if (req.url.endsWith("/routing/order")) return ok({ revision: 1, search: operation, fetch: operation })
-      return ok({
-        project_id: PROJECT_ALPHA_ID,
-        totals: [
-          { provider: "keenable", operation: "search", total_units: 1, event_count: 1, unit_kind: "REQUEST" },
-          { provider: "tavily", operation: "search", total_units: 2, event_count: 2, unit_kind: "CREDIT" },
-        ],
-        recent_usage: [], generated_at: "x",
-      })
+      if (req.url.startsWith(USAGE_PATH)) {
+        return ok({
+          project_id: PROJECT_ALPHA_ID,
+          totals: [
+            { provider: "keenable", operation: "search", total_units: 1, event_count: 1, unit_kind: "REQUEST" },
+            { provider: "tavily", operation: "search", total_units: 2, event_count: 2, unit_kind: "CREDIT" },
+          ],
+          recent_usage: [], generated_at: "x",
+        })
+      }
+      return err(404, null)
     })
     render(page(PROJECT_ALPHA_ID))
     const totals = await screen.findByRole("table", { name: "Usage totals" })
@@ -107,13 +233,12 @@ describe("ProjectUsagePage", () => {
   })
 
   it("links to Activity from the page header instead of repeating the recent call ledger", async () => {
-    installFetchStub(() => ok(usagePayload(PROJECT_ALPHA_ID)))
+    installFetchStub((req) => (req.url.startsWith(USAGE_PATH) ? ok(usagePayload(PROJECT_ALPHA_ID)) : err(404, null)))
     render(page(PROJECT_ALPHA_ID))
 
     await screen.findByRole("table", { name: "Usage totals" })
     const link = screen.getByRole("link", { name: "See every call in Activity" })
     expect(link).toHaveAttribute("href", `/p/${PROJECT_ALPHA_ID}/activity`)
-    // A secondary action beside the page title, not a text link in the section.
     expect(link.className).toContain("h-6")
     expect(link.closest("section[aria-labelledby]")).toBeNull()
     expect(screen.queryByRole("table", { name: "Recent usage" })).toBeNull()
@@ -121,16 +246,18 @@ describe("ProjectUsagePage", () => {
   })
 
   it("adds a total row that sums each unit column on its own", async () => {
-    installFetchStub(() =>
-      ok({
-        project_id: PROJECT_ALPHA_ID,
-        totals: [
-          { provider: "exa", operation: "search", total_units: "0.035", event_count: 6, unit_kind: "USD" },
-          { provider: "brave", operation: "search", total_units: "9", event_count: 9, unit_kind: "REQUEST" },
-        ],
-        recent_usage: [],
-        generated_at: "x",
-      })
+    installFetchStub((req) =>
+      req.url.startsWith(USAGE_PATH)
+        ? ok({
+            project_id: PROJECT_ALPHA_ID,
+            totals: [
+              { provider: "exa", operation: "search", total_units: "0.035", event_count: 6, unit_kind: "USD" },
+              { provider: "brave", operation: "search", total_units: "9", event_count: 9, unit_kind: "REQUEST" },
+            ],
+            recent_usage: [],
+            generated_at: "x",
+          })
+        : err(404, null)
     )
     render(page(PROJECT_ALPHA_ID))
 
@@ -150,19 +277,21 @@ describe("ProjectUsagePage", () => {
   })
 
   it("shows estimated costs beside a legacy server's reported dollars", async () => {
-    installFetchStub(() =>
-      ok({
-        project_id: PROJECT_ALPHA_ID,
-        totals: [
-          { provider: "exa", operation: "search", total_units: "0.035", event_count: 6, unit_kind: "USD" },
-          {
-            provider: "brave", operation: "search", total_units: "9", event_count: 9, unit_kind: "REQUEST",
-            cost_usd: "0.045", cost_estimated: true, unpriced_event_count: 0,
-          },
-        ],
-        recent_usage: [],
-        generated_at: "x",
-      })
+    installFetchStub((req) =>
+      req.url.startsWith(USAGE_PATH)
+        ? ok({
+            project_id: PROJECT_ALPHA_ID,
+            totals: [
+              { provider: "exa", operation: "search", total_units: "0.035", event_count: 6, unit_kind: "USD" },
+              {
+                provider: "brave", operation: "search", total_units: "9", event_count: 9, unit_kind: "REQUEST",
+                cost_usd: "0.045", cost_estimated: true, unpriced_event_count: 0,
+              },
+            ],
+            recent_usage: [],
+            generated_at: "x",
+          })
+        : err(404, null)
     )
     render(page(PROJECT_ALPHA_ID))
 
@@ -183,20 +312,27 @@ describe("ProjectUsagePage", () => {
     expect(within(totalRow).getByRole("cell", { name: "Estimated $0.08" })).toHaveTextContent("~$0.08")
   })
 
-  it("shows the empty state in the totals table", async () => {
-    installFetchStub(() =>
-      ok({ project_id: PROJECT_ALPHA_ID, totals: [], recent_usage: [], generated_at: "x" })
-    )
+  it("shows the empty state in the totals table and retries a failed usage read", async () => {
+    const user = userEvent.setup()
+    let fail = true
+    installFetchStub((req) => {
+      if (!req.url.startsWith(USAGE_PATH)) return err(404, null)
+      if (fail) { fail = false; return err(503, { detail: "ledger offline" }) }
+      return ok({ project_id: PROJECT_ALPHA_ID, totals: [], recent_usage: [], generated_at: "x" })
+    })
     render(page(PROJECT_ALPHA_ID))
 
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Usage is unavailable/)
+    await user.click(screen.getByRole("button", { name: "Retry" }))
     expect(await screen.findAllByText("No usage recorded for this project yet")).toHaveLength(1)
   })
 
   it("aborts the old project's read on a switch and ignores its late result", async () => {
     const alpha = deferred<Response>()
-    const stub = installFetchStub((req) =>
-      req.url.includes(PROJECT_ALPHA_ID) ? alpha.promise : ok(usagePayload(PROJECT_BETA_ID, "exa"))
-    )
+    const stub = installFetchStub((req) => {
+      if (!req.url.includes("/usage")) return err(404, null)
+      return req.url.includes(PROJECT_ALPHA_ID) ? alpha.promise : ok(usagePayload(PROJECT_BETA_ID, "exa"))
+    })
     const view = render(page(PROJECT_ALPHA_ID))
     view.rerender(page(PROJECT_BETA_ID))
 
@@ -213,29 +349,12 @@ describe("ProjectUsagePage", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
     const user = userEvent.setup()
     installFetchStub((req) => {
-      if (req.url.includes("/cache/metrics")) {
-        return ok({
-          total_lookups: 8, total_hits: 6, total_misses: 2, total_bypasses: 0, hit_rate: 0.75,
-          hits_by_tier: { exact: 6 }, estimated_savings_usd: "0.02", quota_calls_avoided: 6,
-          avg_hit_latency_ms: 10, avg_miss_latency_ms: 120, speedup_factor: 12,
-          storage_entries: 4, storage_bytes: 512, max_cache_bytes: 1_048_576,
-          head_hit_share: 0.5, one_hit_tail_ratio: 0.5, categories: [], timeline: [],
-          active_backend: "sqlite", active_retrieval_mode: "exact_only", generated_at: "2026-12-13T10:00:00Z",
-        })
-      }
+      if (req.url.includes("/cache/metrics")) return ok(metricsPayload({ categories: [] }))
       if (req.url.includes("/cache/entries")) return ok({ items: [], total: 0 })
-      return req.url === `/api/v1/projects/${PROJECT_ALPHA_ID}/usage` ? ok(usagePayload(PROJECT_ALPHA_ID)) : err(404, null)
+      return req.url === `${USAGE_PATH}?window=30d` ? ok(usagePayload(PROJECT_ALPHA_ID)) : err(404, null)
     })
 
-    render(
-      <MemoryRouter initialEntries={[`/p/${PROJECT_ALPHA_ID}/usage?tab=cache`]}>
-        <ProjectsContext.Provider value={projectsContextFixture()}>
-          <ProjectScopeContext.Provider value={projectScopeValue(PROJECT_ALPHA_ID, PROJECT_MEMBER_PERMISSIONS)}>
-            <ProjectUsagePage />
-          </ProjectScopeContext.Provider>
-        </ProjectsContext.Provider>
-      </MemoryRouter>
-    )
+    render(page(PROJECT_ALPHA_ID, { entry: `/p/${PROJECT_ALPHA_ID}/usage?tab=cache`, permissions: PROJECT_MEMBER_PERMISSIONS }))
 
     expect(screen.getByRole("tab", { name: "Cache" })).toHaveAttribute("aria-selected", "true")
     expect(await screen.findByText("75.0%")).toBeInTheDocument()
@@ -245,6 +364,5 @@ describe("ProjectUsagePage", () => {
     await user.click(screen.getByRole("tab", { name: "Provider totals" }))
     expect(await screen.findByRole("table", { name: "Usage totals" })).toBeInTheDocument()
     expect(consoleError).not.toHaveBeenCalled()
-    consoleError.mockRestore()
   })
 })

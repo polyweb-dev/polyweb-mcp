@@ -1,9 +1,10 @@
 import { useCallback, useState, type ReactNode } from "react"
 import { RefreshCw } from "lucide-react"
-import { formatBytes, formatPercent, getProjectCacheMetrics, type CacheMetricsSnapshot, type CacheWindowHours } from "@/domains/cache"
+import { formatBytes, formatPercent, getProjectCacheMetrics, type CacheMetricsSnapshot } from "@/domains/cache"
 import { errorMessage } from "@/shared/api/http"
 import { formatCacheSavingsUsd } from "@/shared/lib/cacheProvenance"
 import { formatLatency } from "@/shared/lib/formatTime"
+import type { UsageWindow } from "@/shared/lib/usageWindow"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import { Button } from "@/shared/ui/button"
 import { Checkbox } from "@/shared/ui/Checkbox"
@@ -18,7 +19,7 @@ import { CacheTierBreakdown } from "./CacheTierBreakdown"
 import { CacheTimelineChart } from "./CacheTimelineChart"
 import { CacheVolatilityTable } from "./CacheVolatilityTable"
 
-const WINDOWS: ReadonlyArray<readonly [string, CacheWindowHours]> = [["24h", 24], ["7d", 168], ["30d", 720]]
+const WINDOWS: ReadonlyArray<readonly [UsageWindow, number]> = [["24h", 24], ["7d", 168], ["30d", 720]]
 const storageStatDetail = (d: CacheMetricsSnapshot): string =>
   d.activeScope === "account" && d.storageEntries === 0 ? "Account-shared scope" : `${formatBytes(d.storageBytes)} of ${formatBytes(d.maxCacheBytes)}`
 
@@ -55,12 +56,12 @@ export function ProjectCacheTab({
   accountId, projectId, canReadCache, canWriteCache, initialWindow,
 }: { accountId: string; projectId: string; canReadCache: boolean; canWriteCache?: boolean; initialWindow?: string | null }) {
   // `?window=30d` (from the overview's 30-day savings) picks the starting window.
-  const [windowHours, setWindowHours] = useState<CacheWindowHours>(() => WINDOWS.find(([label]) => label === initialWindow)?.[1] ?? 24)
+  const [usageWindow, setUsageWindow] = useState<UsageWindow>(() => WINDOWS.find(([label]) => label === initialWindow)?.[0] ?? "24h")
+  const windowHours = WINDOWS.find(([label]) => label === usageWindow)?.[1] ?? 24
   const canWrite = Boolean(canWriteCache)
-  const load = useCallback((signal: AbortSignal) => getProjectCacheMetrics(projectId, windowHours, signal), [projectId, windowHours])
-  const metrics = useScopedResource({ scopeKey: `cache-metrics:${accountId}:${projectId}:${windowHours}`, load, enabled: canReadCache })
+  const load = useCallback((signal: AbortSignal) => getProjectCacheMetrics(projectId, usageWindow, signal), [projectId, usageWindow])
+  const metrics = useScopedResource({ scopeKey: `cache-metrics:${accountId}:${projectId}:${usageWindow}`, load, enabled: canReadCache })
   const entriesCtrl = useCacheEntries(accountId, projectId, canReadCache, () => void metrics.reload())
-  const windowLabel = WINDOWS.find(([, h]) => h === windowHours)?.[0] ?? "24h"
   const purge = useCachePurgeDialog(projectId, (notice, mode) => { entriesCtrl.afterPurge(notice, mode); void metrics.reload() })
   const ready = metrics.status === "ready" ? metrics.data : null
 
@@ -73,8 +74,8 @@ export function ProjectCacheTab({
         title="Cache performance" description="Hit rate, avoided spend, and lookup activity"
         actions={<>
           <SegmentedControl
-            options={WINDOWS.map(([label]) => label)} value={windowLabel} ariaLabel="Cache analytics time window"
-            onChange={(label) => setWindowHours(WINDOWS.find(([l]) => l === label)?.[1] ?? 24)}
+            options={WINDOWS.map(([label]) => label)} value={usageWindow} ariaLabel="Cache analytics time window"
+            onChange={(label) => setUsageWindow(WINDOWS.find(([l]) => l === label)?.[0] ?? "24h")}
           />
           <Button type="button" size="form" variant="outline" onClick={() => { void metrics.reload(); void entriesCtrl.entries.reload() }}>
             <RefreshCw className="size-3.5" aria-hidden="true" />Refresh

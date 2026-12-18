@@ -136,6 +136,8 @@ interface StubCacheEntry {
   sub_category: string | null; pinned: boolean; hit_count: number; payload_bytes: number; age_seconds: number; cached_limit: number | null; max_chars: number | null; created_at: string; expires_at: string; last_accessed_at: string
 }
 const projectCacheEntries: Record<string, StubCacheEntry[]> = {}
+/** Hours each usage window spans in a stubbed cache metrics read; `all` reports the longest metrics window. */
+const CACHE_WINDOW_HOURS: Readonly<Record<string, number>> = { "24h": 24, "7d": 168, "30d": 720, "90d": 2160, all: 2160 }
 function seedProjectCacheEntries(): void {
   for (const key of Object.keys(projectCacheEntries)) delete projectCacheEntries[key]
   projectCacheEntries[ALPHA_ID] = [
@@ -1018,8 +1020,11 @@ export async function installProjectStub(
     const list = (projectCacheEntries[access.project.id] ??= []), sub = url.pathname.replace(/^\/api\/v1\/projects\/[0-9a-f-]{36}\/cache/, "")
     if (sub === "/metrics" && method === "GET") {
       const bytes = list.reduce((sum, item) => sum + item.payload_bytes, 0)
+      // `?window=` (unified Usage dashboard) wins over the legacy `?window_hours=`.
+      const window = url.searchParams.get("window")
+      const hours = window === null ? Number(url.searchParams.get("window_hours") ?? "24") : (CACHE_WINDOW_HOURS[window] ?? 24)
       return json(route, {
-        window_hours: Number(url.searchParams.get("window_hours") ?? "24"), total_lookups: 20, total_hits: 15, total_misses: 5, total_bypasses: 0, hit_rate: 0.75,
+        ...(window === null ? {} : { window }), window_hours: hours, total_lookups: 20, total_hits: 15, total_misses: 5, total_bypasses: 0, hit_rate: 0.75,
         hits_by_tier: { exact: 15 }, estimated_savings_usd: "0.06", quota_calls_avoided: 15, avg_hit_latency_ms: 14, avg_miss_latency_ms: 210, speedup_factor: 15.0,
         storage_entries: list.length, storage_bytes: bytes, max_cache_bytes: 536_870_912, head_hit_share: 0.7, one_hit_tail_ratio: 0.2,
         categories: [{ category: "semi_static", entries: list.length, pinned_entries: list.filter((e) => e.pinned).length, payload_bytes: bytes, hits: 15, misses: 5, hit_rate: 0.75, avg_ttl_seconds: 3600 }],
