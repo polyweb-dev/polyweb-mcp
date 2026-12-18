@@ -12,13 +12,17 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.adapters.cache_classifier import DEFAULT_OPENROUTER_BASE_URL
-from polyweb.infrastructure.encrypted_store import SecretSlotConflict
+from polyweb.infrastructure.encrypted_store import (
+    ENCRYPTED_SECRET_PREFIX,
+    TOMBSTONE_PREFIX,
+    SecretSlotConflict,
+)
 from polyweb.models import cache as cm
 from polyweb.models import cache_admin as ca
 from polyweb.models import projects as pm
 from polyweb.models import settings as sm
 from polyweb.models.users import UserPrincipal
-from polyweb.persistence.storage import SQLiteRepository
+from polyweb.persistence.storage import RuntimeSettingRow, SQLiteRepository
 from polyweb.services import cache_admin as svc
 from polyweb.services import settings as ss
 from polyweb.services.authorization import AuthorizationDenied
@@ -88,6 +92,19 @@ class _Harness:
 
     async def get_system_settings(self, _a: UserPrincipal) -> _Doc:
         return self.doc
+
+    async def read_system_settings_in_session(self, _s: AsyncSession) -> _Doc:
+        return self.doc
+
+    async def apply_system_settings_in_session(
+        self,
+        session: AsyncSession,
+        actor: UserPrincipal,
+        upd: sm.SystemSettingsUpdate,
+        **kw: object,
+    ) -> _Doc:
+        _ = session
+        return await self.update_system_settings(actor, upd, **kw)
 
     async def _perm(self, *args: object, account_id: object) -> None:
         self.perms.append((args[3], account_id))
@@ -299,3 +316,109 @@ async def test_resolve_probe_secret_same_origin_guard(case: _ProbeCase) -> None:
     assert got == expected and v.writes == 0
     for u in ("https://evil.io", "http://q.io", f"{_Q}:8443", "http://[invalid", None):
         assert not await fn(None, v, slot="qdrant", vault_revision=2, target_url=u, saved_url=_Q)
+
+
+class _RowSession:
+    def __init__(self, rows: dict[str, RuntimeSettingRow] | None = None) -> None:
+        self.rows = dict(rows or {})
+
+    async def get(self, model: type[RuntimeSettingRow], key: str) -> RuntimeSettingRow | None:
+        _ = model
+        return self.rows.get(key)
+
+
+@pytest.mark.asyncio
+async def test_resolve_vault_plan_fail_closed_and_in_session_vector_sync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enc_key = f"{ENCRYPTED_SECRET_PREFIX}cache.qdrant.r0"
+    tomb_key = f"{TOMBSTONE_PREFIX}cache.qdrant.r0"
+
+    empty_ses = cast(AsyncSession, _RowSession())
+    plan_empty, bump_empty = await svc.resolve_vault_plan_in_session(
+        empty_ses, None, (("qdrant", None, True),), prev_rev=0
+    )
+    assert plan_empty == {"qdrant": (None, False)} and bump_empty is False
+
+    tomb_ses = cast(
+        AsyncSession,
+        _RowSession(
+            {
+                enc_key: RuntimeSettingRow(key=enc_key, value_json='"enc"'),
+                tomb_key: RuntimeSettingRow(key=tomb_key, value_json='"1"'),
+            }
+        ),
+    )
+    plan_tomb, bump_tomb = await svc.resolve_vault_plan_in_session(
+        tomb_ses, None, (("qdrant", None, True),), prev_rev=0
+    )
+    assert plan_tomb == {"qdrant": (None, False)} and bump_tomb is False
+
+    active_ses = cast(
+        AsyncSession,
+        _RowSession({enc_key: RuntimeSettingRow(key=enc_key, value_json='"enc"')}),
+    )
+    with pytest.raises(ss.SettingsStorageUnavailable):
+        await svc.resolve_vault_plan_in_session(
+            active_ses, None, (("qdrant", None, True),), prev_rev=0
+        )
+
+    no_get_ses = cast(AsyncSession, ({}, set()))
+    plan_noget, bump_noget = await svc.resolve_vault_plan_in_session(
+        no_get_ses, None, (("qdrant", None, True), ("rerank", None, False)), prev_rev=0
+    )
+    assert plan_noget == {"qdrant": (None, False), "rerank": (None, False)} and not bump_noget
+
+    v = _SessionVault()
+    h = _Harness(_DOC(revision=0, cache=_CFG()), v).install(monkeypatch)
+    tx_ses = cast(AsyncSession, ({}, set()))
+    assert (await svc.read_system_cache_in_session(h.repo, tx_ses)) == _CFG()
+
+    saved = await svc.sync_system_cache_vector_in_session(
+        h.repo,
+        tx_ses,
+        v,
+        _ADMIN,
+        backend=cm.CacheBackendKind.QDRANT,
+        qdrant_url=_Q,
+        qdrant_collection="col_a",
+        qdrant_api_key=_S("sk-vec-1"),
+    )
+    assert saved.cache.backend is cm.CacheBackendKind.QDRANT and saved.cache.vault_revision == 1
+    assert await v.get("cache.qdrant.r1") == "sk-vec-1"
+
+    saved2 = await svc.sync_system_cache_vector_in_session(
+        h.repo,
+        tx_ses,
+        v,
+        _ADMIN,
+        backend=cm.CacheBackendKind.QDRANT,
+        qdrant_url=_Q,
+        qdrant_collection="col_b",
+    )
+    assert saved2.cache.qdrant_collection == "col_b" and saved2.cache.vault_revision == 1
+
+    h.prev_none = True
+    saved3 = await svc.sync_system_cache_vector_in_session(
+        h.repo,
+        tx_ses,
+        v,
+        _ADMIN,
+        backend=cm.CacheBackendKind.QDRANT,
+        qdrant_url="https://q2.io",
+        qdrant_collection="col_b",
+    )
+    assert saved3.cache.vault_revision == 2 and await v.get("cache.qdrant.r2") is None
+
+    with pytest.raises(ss.SettingsValidationError):
+        await svc.sync_system_cache_vector_in_session(
+            h.repo,
+            tx_ses,
+            v,
+            _ADMIN,
+            backend=cm.CacheBackendKind.QDRANT,
+            qdrant_url="https://q2.io",
+            qdrant_collection="col_b",
+            qdrant_api_key=_S("sk-conflict"),
+            clear_qdrant_api_key=True,
+        )

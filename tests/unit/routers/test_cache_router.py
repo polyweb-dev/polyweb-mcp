@@ -261,6 +261,10 @@ async def test_metrics_cleanup_redaction_and_domain_errors(monkeypatch: MonkeyPa
         assert (await cli.get(_MET)).status_code == 200
         p1 = b'{"expected_revision":0,"config":{},"qdrant_api_key":"sk-b 6"}'
         p2 = b'{"expected_revision":"x","config":{"x_api_key":"sk-n"},"qdrant_api_key":1}'
+        p3 = (
+            b'{"password":"pw-secret","dsn":"postgresql://u:p@h/d",'
+            b'"api_key":"ak-9","auth_headers":"X-A: h-9"}'
+        )
         for m, u, body, secrets in (
             ("PUT", _CFG, b'{"qdrant_api_key":"sk-mal-9",bad', ("sk-mal-9",)),
             ("PUT", _CFG, b'"sk-raw-8"', ("sk-raw-8",)),
@@ -268,6 +272,7 @@ async def test_metrics_cleanup_redaction_and_domain_errors(monkeypatch: MonkeyPa
             ("PUT", _CFG, p1, ("sk-b 6",)),
             ("PUT", _CFG, p2, ("sk-n",)),
             ("POST", _PRB, b'{"target":"vector_store","extra_api_key":"sk-4"}', ("sk-4",)),
+            ("PUT", _CFG, p3, ("pw-secret", "postgresql://u:p@h/d", "ak-9", "X-A: h-9")),
         ):
             r = await cli.request(m, u, content=body, headers={"content-type": "application/json"})
             assert r.status_code == 422 and all(s not in r.text for s in secrets)
@@ -291,6 +296,7 @@ async def test_metrics_cleanup_redaction_and_domain_errors(monkeypatch: MonkeyPa
         for exc, code, tok in (
             (ss.SettingsRevisionConflict(), 409, "SETTINGS_REVISION_CONFLICT"),
             (ce.ResourceConflict("CACHE_CONFLICT", "dup"), 409, "CACHE_CONFLICT"),
+            (ss.SettingsCorrupt("corrupt row"), 500, "corrupt"),
             (ss.SettingsStorageUnavailable("down http://10.0.0.1"), 503, "[URL]"),
             (ce.ControlStorageUnavailable("locked"), 503, "locked"),
             (ss.SettingsNotFound("missing"), 404, "not found"),
