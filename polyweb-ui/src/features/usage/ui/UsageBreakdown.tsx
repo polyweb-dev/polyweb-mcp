@@ -7,8 +7,7 @@ import { bucketLabel, metricValue, rankByMetric, type JoinedBucket, type UsageMe
 import { UsageRollupTable, type UsageRollupRow } from "./UsageRollupTable"
 import { UsageTotalsTable } from "./UsageTotalsTable"
 
-const VIEWS = ["Provider", "Operation", "Day"] as const
-type BreakdownView = (typeof VIEWS)[number]
+type BreakdownView = "Provider" | "Operation" | "Day"
 
 /** Busy buckets newest first; a day only the cache served still lists its hits. */
 function dayRows(buckets: readonly JoinedBucket[], withCache: boolean, hourly: boolean): UsageRollupRow[] {
@@ -18,7 +17,7 @@ function dayRows(buckets: readonly JoinedBucket[], withCache: boolean, hourly: b
   }))
 }
 
-/** The window broken down by provider and operation, by operation, or by day, ranked by the active metric. */
+/** The window broken down by provider and operation, by operation, or by day/hour, ranked by the active metric. */
 export function UsageBreakdown({ usage, buckets, withCache, order, metric, hourly }: {
   usage: ProjectUsage
   buckets: readonly JoinedBucket[]
@@ -28,6 +27,8 @@ export function UsageBreakdown({ usage, buckets, withCache, order, metric, hourl
   hourly: boolean
 }) {
   const [view, setView] = useState<BreakdownView>("Provider")
+  const bucketHeading = hourly ? "Hour" : "Day"
+  const options = ["Provider", "Operation", bucketHeading] as const
   const operations = rankByMetric(
     usage.byOperation.map((row) => ({ ...row, key: row.operation, label: usageOperationLabel(row.operation) })),
     (row) => metricValue(row, metric), (row) => row.label,
@@ -35,11 +36,16 @@ export function UsageBreakdown({ usage, buckets, withCache, order, metric, hourl
   return (
     <Section
       title="Breakdown"
-      actions={<SegmentedControl ariaLabel="Breakdown view" options={VIEWS} value={view} onChange={(next) => setView(VIEWS.find((v) => v === next) ?? "Provider")} />}
+      actions={
+        <SegmentedControl
+          ariaLabel="Breakdown view" options={options} value={view === "Day" ? bucketHeading : view}
+          onChange={(next) => setView(next === "Operation" ? "Operation" : next === bucketHeading ? "Day" : "Provider")}
+        />
+      }
     >
       {view === "Provider" && <UsageTotalsTable totals={usage.totals} order={order} metric={metric} />}
       {view === "Operation" && <UsageRollupTable heading="Operation" rows={operations} metric={metric} />}
-      {view === "Day" && <UsageRollupTable heading={hourly ? "Hour" : "Day"} rows={dayRows(buckets, withCache, hourly)} metric={metric} />}
+      {view === "Day" && <UsageRollupTable heading={bucketHeading} rows={dayRows(buckets, withCache, hourly)} metric={metric} />}
     </Section>
   )
 }
