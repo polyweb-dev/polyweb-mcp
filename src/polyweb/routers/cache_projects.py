@@ -28,6 +28,7 @@ from polyweb.models.projects import (
     PermissionAction,
     ProjectContext,
 )
+from polyweb.models.usage import UsageWindow
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.cache import protocols as cp
 from polyweb.persistence.cache.sqlite_maintenance import MAX_LIKE_PATTERN_BYTES
@@ -356,13 +357,14 @@ async def get_project_cache_metrics_route(
     principal: cr.CachePrincipal,
     project_id: UUID,
     window_hours: cr.MetricsWindowHours = 24,
+    window: UsageWindow | None = None,
 ) -> cm.CacheMetricsSnapshot:
     """Return project-scoped cache metrics after flushing buffered telemetry."""
     cache, scope, policy = await _project_cache_context(
         request, principal, project_id, PermissionAction.SETTINGS_READ
     )
     return await cr.query_cache_metrics(
-        cache, policy=policy, window_hours=window_hours, scope=scope
+        cache, policy=policy, window_hours=window_hours, window=window, scope=scope
     )
 
 

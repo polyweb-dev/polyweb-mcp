@@ -8,7 +8,7 @@ from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 from ipaddress import IPv4Address, IPv6Address, IPv6Network, ip_address, ip_network
-from typing import Any, Final
+from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -313,6 +313,7 @@ class HotQueryStat(_CacheBaseModel):
 
 
 class CacheMetricsSnapshot(_CacheBaseModel):
+    window: Literal["24h", "7d", "30d", "90d", "all"] | None = None
     window_hours: int = Field(default=24, ge=1)
     total_lookups: int = Field(default=0, ge=0)
     total_hits: int = Field(default=0, ge=0)

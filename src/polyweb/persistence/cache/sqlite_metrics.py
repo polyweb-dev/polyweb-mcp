@@ -332,7 +332,7 @@ class SQLiteCacheMetrics:
         self,
         *,
         scope: str | None = None,
-        window_seconds: int = 86_400,
+        window_seconds: int | None = 86_400,
         bucket_seconds: int = 3_600,
         top_queries: int = 10,
         now: datetime | None = None,
@@ -341,21 +341,29 @@ class SQLiteCacheMetrics:
         now_utc = datetime.now(UTC) if now is None else _to_utc(now, "now")
         now_epoch = int(now_utc.timestamp())
         ev_pred, store_pred = scope_predicate(scope), storage_scope_predicate(scope)
-        window_s = _positive_int(window_seconds, "window_seconds")
         bucket_s = _positive_int(bucket_seconds, "bucket_seconds")
         top_n = _positive_int(top_queries, "top_queries")
-        if (window_start := now_epoch - window_s) < _MIN_SQLITE_INT:
-            raise ValueError("window_seconds exceeds 64-bit SQLite timestamp range")
         sc_w, sc_p = ev_pred
-        win_args = (*sc_p, window_start, now_epoch)
-        win: _SqlPred = (f"{sc_w} AND observed_at BETWEEN ? AND ?", win_args)
+        window_s: int | None = None
+        if window_seconds is None:
+            win: _SqlPred = (f"{sc_w} AND observed_at <= ?", (*sc_p, now_epoch))
+        else:
+            window_s = _positive_int(window_seconds, "window_seconds")
+            if (window_start := now_epoch - window_s) < _MIN_SQLITE_INT:
+                raise ValueError("window_seconds exceeds 64-bit SQLite timestamp range")
+            win = (f"{sc_w} AND observed_at BETWEEN ? AND ?", (*sc_p, window_start, now_epoch))
 
         def _read(conn: sqlite3.Connection) -> cm.CacheMetricsSnapshot:
             buckets = _timeline_buckets(conn, win, now_epoch, bucket_s)
             snap, cat_events = _event_summary(conn, win, buckets)
             _populate_storage(conn, store_pred, now_epoch, cat_events, snap)
+            if window_s is None:
+                earliest_epoch = int(buckets[0].bucket_start.timestamp())
+                resolved_hours = max(1, (now_epoch - earliest_epoch + 3599) // 3600)
+            else:
+                resolved_hours = max(1, (window_s + 3599) // 3600)
             snap.update(
-                window_hours=max(1, (window_s + 3599) // 3600),
+                window_hours=resolved_hours,
                 timeline=buckets,
                 hot_queries=_hot_queries(conn, store_pred, now_epoch, top_n),
                 generated_at=now_utc,

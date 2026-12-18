@@ -18,6 +18,7 @@ from polyweb.models.observability import (
     TraceOperation,
     TraceOutcome,
 )
+from polyweb.models.usage import UsageWindow
 from polyweb.routers.auth import current_principal
 from polyweb.services.monitoring import (
     DEFAULT_RECENT_LIMIT,
@@ -91,8 +92,10 @@ def register_observability_routes(app: FastAPI) -> None:
         project_id: UUID,
         request: Request,
         limit: int = Query(default=DEFAULT_RECENT_LIMIT, ge=1),
+        window: UsageWindow = UsageWindow.ALL,
+        provider: str | None = None,
     ) -> ProjectUsageResponse:
-        """Return one authorized project's usage totals and recent ledger."""
+        """Return one authorized project's usage totals, rollups, and recent ledger."""
 
         principal = current_principal(request)
         return await collect_project_usage(
@@ -100,6 +103,8 @@ def register_observability_routes(app: FastAPI) -> None:
             principal,
             project_id,
             recent_limit=limit,
+            window=window,
+            provider=provider,
         )
 
     @app.get(
@@ -110,6 +115,8 @@ def register_observability_routes(app: FastAPI) -> None:
         project_id: UUID,
         request: Request,
         limit: int = Query(default=DEFAULT_RECENT_LIMIT, ge=1),
+        window: UsageWindow = UsageWindow.ALL,
+        provider: str | None = None,
     ) -> ProjectUsageResponse:
         """Return one authorized project's dashboard snapshot.
 
@@ -124,6 +131,8 @@ def register_observability_routes(app: FastAPI) -> None:
             principal,
             project_id,
             recent_limit=limit,
+            window=window,
+            provider=provider,
         )
 
 
