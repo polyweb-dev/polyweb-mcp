@@ -20,12 +20,14 @@ from polyweb.adapters import cache_reranker as cr
 from polyweb.infrastructure.cryptography import MasterKey, SecretCodec
 from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore, SecretSlotConflict
 from polyweb.models import cache as cm
+from polyweb.models import cache_admin as ca_models
 from polyweb.models import model_registry as mr
 from polyweb.models import projects as pm
 from polyweb.models import settings as sm
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence import settings as ps
 from polyweb.persistence.storage import SQLiteRepository
+from polyweb.services import cache_admin as ca
 from polyweb.services import cache_runtime as rt
 from polyweb.services import model_registry as svc
 from polyweb.services import settings as ss
@@ -1010,5 +1012,55 @@ async def test_real_sqlite_begin_immediate_atomicity_and_rollback(tmp_path: Path
         assert fetched.revision == 1
         assert fetched.rerank is not None
         assert fetched.rerank.api_key_configured is True
+
+        # R2 regression: legacy cache_models_vault_revision bump via classifier + unrelated
+        # ModelRegistry llm edit must preserve cache_models_rerank_vault_origin & runtime slot.
+        await ca.update_project_cache_models(
+            boot.repository,
+            store,
+            admin,
+            pid,
+            ca_models.ProjectCacheModelsUpdate(
+                expected_revision=1,
+                config=pm.ProjectCacheModelOverrides(
+                    rerank_backend=cm.RerankBackendKind.COHERE_V2,
+                    rerank_base_url="https://api.cohere.com",
+                    classifier_backend=cm.ClassifierBackendKind.SYSTEMONE_HTTP,
+                    classifier_base_url="https://openrouter.ai",
+                    classifier_model="google/gemini-decision-2",
+                ),
+                classifier_api_key=SecretStr("or-cls-secret-9999"),
+            ),
+        )
+        p3 = await reg.update_project_models(
+            admin,
+            pid,
+            mr.ProjectModelsOverrideUpdate(
+                expected_revision=2,
+                llm=_bind(
+                    enabled=True,
+                    provider_preset="openai",
+                    backend="openai_compat",
+                    base_url="https://api.openai.com/v1",
+                    model="gpt-4o-mini",
+                ),
+            ),
+        )
+        assert p3.revision == 3 and p3.vault_revision == 2
+        assert p3.rerank is not None and p3.rerank.api_key_configured is True
+        pdoc, _, sdoc = await ss.SettingsService(boot.repository).get_project_settings_document(
+            admin, pid
+        )
+        assert pdoc.cache_models_rerank_vault_origin == "https://api.cohere.com:443"
+        resolved = sm.resolve_cache_policy(system=sdoc, project=pdoc, project_id=pid)
+        assert resolved.rerank_vault_slot == f"cache.project.{pid}.rerank.r2"
+
+        # Non-blocking R2 checks: Cohere capability URLs & explicit None rejection on system slots.
+        cohere = mr.get_provider_preset("cohere")
+        assert cohere.base_url_for("rerank") == "https://api.cohere.com"
+        assert cohere.base_url_for("embedding") == "https://api.cohere.com/compatibility/v1"
+        assert cohere.base_url_for("llm") == "https://api.cohere.com/compatibility/v1"
+        with pytest.raises(ValueError, match="cannot be null"):
+            mr.SystemModelsConfigUpdate(expected_revision=0, embedding=None)
     finally:
         await boot.repository.close()

@@ -59,6 +59,10 @@ class ModelProviderPreset(ca.AdminBaseModel):
 
 _CAP_BASE_URLS: Final[dict[str, dict[str, str]]] = {
     "openrouter": {"decisions": "https://openrouter.ai"},
+    "cohere": {
+        "embedding": "https://api.cohere.com/compatibility/v1",
+        "llm": "https://api.cohere.com/compatibility/v1",
+    },
 }
 _PRESET_ROWS: Final[tuple[str, ...]] = (
     "openrouter|OpenRouter|cloud||openrouter.ai/api/v1|openrouter_models|1|edl|"
@@ -230,3 +234,10 @@ class SystemModelsConfigUpdate(ProjectModelsOverrideUpdate):
     """CAS-protected write contract for system-wide capability bindings."""
 
     allow_private_endpoints: py.StrictBool | None = None
+
+    @py.model_validator(mode="after")
+    def _reject_null_active_slots(self) -> Self:
+        for slot in ACTIVE_CAPABILITY_SLOTS:
+            if slot in self.model_fields_set and getattr(self, slot) is None:
+                raise ValueError(f"system {slot} binding cannot be null; disable it instead")
+        return self

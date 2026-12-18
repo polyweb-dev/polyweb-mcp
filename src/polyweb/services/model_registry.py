@@ -271,16 +271,16 @@ def _merge(doc: _SD | _PD, st: _ST, pid: UUID | None = None) -> tuple[_SMap, boo
     out: _SMap = {}
     for s in mr.CAPABILITY_SLOTS:
         vs = model_vault_slot_name(s, lrev if s in lmap else erev, project_id=pid)
+        leg = _leg_slot(doc, s, lrev, pid) if s in lmap else None
         v = slots.get(s)
         if isinstance(v, Mapping):
             upd: dict[str, object] = {"vault_slot": vs}
             if v.get("vault_slot") != vs:
-                upd["vault_origin"] = None
+                upd["vault_origin"] = leg.vault_origin if (not is_sys and leg is not None) else None
             sb = mr.CapabilityBinding.model_validate(v).model_copy(update=upd)
         else:
             sb = None
         if s in lmap:
-            leg = _leg_slot(doc, s, lrev, pid)
             stale = st is None or snap.get(s) != _lkey(leg) or (is_sys and sb is None)
             out[s] = leg if stale else sb
         else:
