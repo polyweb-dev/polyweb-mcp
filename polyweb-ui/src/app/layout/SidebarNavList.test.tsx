@@ -58,11 +58,11 @@ describe("NavList permission filter", () => {
     expect(screen.queryByRole("link", { name: "Provider keys" })).toBeNull()
   })
 
-  it("shows all six links in order with exact hrefs for the system administrator", () => {
+  it("shows all seven links in order with exact hrefs for the system administrator", () => {
     renderNav([...SYSTEM_ADMIN_PERMISSIONS, "vault.manage"])
 
     const links = navLinks()
-    expect(links).toHaveLength(6)
+    expect(links).toHaveLength(ADMIN_LABELS.length)
     expect(ariaLabels(links)).toEqual(ADMIN_LABELS)
     expect(links.map((link) => link.getAttribute("href"))).toEqual(ADMIN_HREFS)
     expect(links[0]?.getAttribute("title")).toBeNull()
@@ -144,7 +144,7 @@ describe("NavList collapsed mode", () => {
     renderNav([...SYSTEM_ADMIN_PERMISSIONS, "vault.manage"], true)
 
     const links = navLinks()
-    expect(links).toHaveLength(6)
+    expect(links).toHaveLength(ADMIN_LABELS.length)
     for (const label of ADMIN_LABELS) {
       const link = screen.getByRole("link", { name: label })
       expect(link.getAttribute("aria-label")).toBe(label)
