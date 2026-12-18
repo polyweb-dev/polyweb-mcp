@@ -5,7 +5,7 @@ description: How Polyweb picks a provider for each call, and how fallback and fa
 
 Routing decides which provider serves a `search` or `fetch` call. Today Polyweb provides **rule-based routing**—per-project strategies (`Free first`, `Lowest cost`, or `Custom` drag-and-drop order, configured separately for search and fetch), per-request overrides, automatic fallback, and multi-provider fanout. **Smart routing** (automatic query- and intent-aware provider selection) is **coming soon**.
 
-This decoupled search grounding pattern lets you choose the right provider for each workload's total cost and extraction quality—see DoorDash Engineering's [*Decoupling Search from Reasoning*](https://arxiv.org/abs/2606.18947) and the [**Artificial Analysis Search Index**](https://artificialanalysis.ai) for production evidence on search cost and total task cost trade-offs.
+This decoupled search grounding pattern lets you choose the right provider for each workload's total cost and extraction quality—see DoorDash Engineering's [*Decoupling Search from Reasoning*](https://arxiv.org/abs/2606.18947) and the [**Artificial Analysis Search API Index**](https://artificialanalysis.ai/agents/search-api) for production evidence on search cost and Cost per Task trade-offs.
 
 A request tries providers one at a time, called legs, until one succeeds or the legs run out.
 
