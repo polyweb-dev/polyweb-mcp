@@ -160,8 +160,8 @@ export function getProjectUsage(projectId: string, filter: UsageFilter = {}, sig
   const params = new URLSearchParams()
   if (filter.window !== undefined) params.set("window", filter.window)
   if (filter.provider) params.set("provider", filter.provider)
-  const query = params.size > 0 ? `?${params.toString()}` : ""
-  return readUsage(`/api/v1/projects/${encodeURIComponent(projectId)}/usage${query}`, signal)
+  const path = `/api/v1/projects/${encodeURIComponent(projectId)}/usage`
+  return readUsage(params.size > 0 ? `${path}?${params.toString()}` : path, signal)
 }
 
 /** Read the project's dashboard snapshot (its own usage only). */
