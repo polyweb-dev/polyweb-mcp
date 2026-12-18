@@ -212,18 +212,31 @@ function allKeysNode(total: NonNullable<ProviderBalance>, details: (string | nul
   </div>
 }
 
-/** The Credit / Balance limit and Rate limits cells; a cell spanning several keys states the provider-wide cap. */
-function limitCells(input: TableRowsInput, key: KeyBalance | null, at: { span: number; showTier: boolean }): ReactNode {
+interface LimitSpans { credit: number; rate: number; showTier: boolean }
+
+/** The Credit / Balance limit and Rate limits cells a row starts; a span of 0 leaves the cell to an earlier row's span. */
+function limitCells(input: TableRowsInput, key: KeyBalance | null, at: LimitSpans): ReactNode {
   return <>
-    <td rowSpan={at.span} data-label="Credit / Balance limit" className="align-middle">{input.creditFor(at.span > 1 ? null : key)}</td>
-    <td rowSpan={at.span} data-label="Rate limits" className="align-middle">{input.limitsFor(key, at.showTier)}</td>
+    {at.credit > 0 && <td rowSpan={at.credit} data-label="Credit / Balance limit" className="align-middle">{input.creditFor(at.credit > 1 ? null : key)}</td>}
+    {at.rate > 0 && <td rowSpan={at.rate} data-label="Rate limits" className="align-middle">{input.limitsFor(key, at.showTier)}</td>}
   </>
+}
+
+/**
+ * The spans of one row's limit cells. Rate limits span keys of one rail; the
+ * credit cell spans them only when no key states its own allowance, which a
+ * provider-wide cap would otherwise hide.
+ */
+function limitSpans(rows: (KeyBalance | null)[], index: number, firstKeyed: number): LimitSpans {
+  const sameAuth = rows.length <= 1 || rows.every((k) => k?.authMode === rows[0]?.authMode)
+  const sharedCredit = sameAuth && rows.every((k) => k?.balance?.allowance == null)
+  const spanOf = (shared: boolean): number => (!shared ? 1 : index === 0 ? rows.length : 0)
+  return { credit: spanOf(sharedCredit), rate: spanOf(sameAuth), showTier: index === firstKeyed }
 }
 
 function keyTableRows(input: TableRowsInput): ReactNode {
   const rows: (KeyBalance | null)[] = input.keys.length ? input.keys : [null]
   const hasKeys = input.keys.length > 0
-  const sameAuth = rows.length <= 1 || rows.every((k) => k?.authMode === rows[0]?.authMode)
   const firstKeyed = rows.findIndex((k) => (k === null ? !input.keyless : k.authMode !== "keyless"))
   const lead = Math.max(firstKeyed, 0)
   return rows.map((key, index) => (
@@ -231,7 +244,7 @@ function keyTableRows(input: TableRowsInput): ReactNode {
       {index === 0 && <td rowSpan={rows.length} data-label="Provider" className="fs-cell-strong whitespace-nowrap align-middle md:w-px">{input.identity}</td>}
       <td data-label="Key" className="whitespace-nowrap align-middle">{keyLabel(key, input.keyStatus, input.keyless)}</td>
       <td data-label="Balance" className="align-middle">{input.balanceFor(key, index === lead)}</td>
-      {(!sameAuth || index === 0) && limitCells(input, key, { span: sameAuth ? rows.length : 1, showTier: index === firstKeyed })}
+      {limitCells(input, key, limitSpans(rows, index, firstKeyed))}
       {rowActionsCell({
         isFirst: index === 0,
         hasKeys,
