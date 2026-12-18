@@ -1,15 +1,16 @@
 /** Controller hook for the system cache config behind `/system/models` and the Storage retrieval policy: revisioned CAS saves, vault slots, live probes, and clean reload. */
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import {
-  CACHE_TEST_TARGETS, getSystemCacheConfig, humanizeCacheText, testSystemCacheConnection, updateSystemCacheConfig,
-  type CacheProbeState, type CacheSystemConfigResponse, type CacheTestTarget, type CacheVaultSlot, type SystemCacheConfig,
+  getSystemCacheConfig, humanizeCacheText, testSystemCacheConnection, updateSystemCacheConfig,
+  type CacheProbeState, type CacheSystemConfigResponse, type CacheVaultSlot, type SystemCacheConfig,
 } from "@/domains/cache"
 import { isConflict, isForbidden } from "@/shared/api/conflict"
 import { errorMessage } from "@/shared/api/http"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import {
-  ADVANCED_NUMERIC_KEYS, EMPTY_SECRET_DRAFTS, buildProbeRequest, buildSystemConfigUpdate, countConfigChanges,
-  parseNumericField, probeTargetsForPatch, resolveNumericTexts, targetProbeError, validateDraftErrors, willResetVectorNamespace, type InfraErrorField, type NumericFieldKey, type SecretDrafts,
+  ADVANCED_NUMERIC_KEYS, EMPTY_SECRET_DRAFTS, MODEL_TEST_TARGETS, buildProbeRequest, buildSystemConfigUpdate, countConfigChanges,
+  parseNumericField, probeTargetsForPatch, resolveNumericTexts, targetProbeError, validateDraftErrors, willResetVectorNamespace,
+  type InfraErrorField, type ModelTestTarget, type ModelVaultSlot, type NumericFieldKey, type SecretDrafts,
 } from "./systemCacheForm"
 
 export const CACHE_CONFLICT_MESSAGE = "Cache settings changed since you opened this page"
@@ -42,25 +43,25 @@ const saveError = (err: unknown): Partial<typeof INIT_STATUS> =>
     ? { conflict: true }
     : { error: isForbidden(err) ? "You do not have permission to change cache infrastructure" : humanizeCacheText(errorMessage(err, "Could not save cache infrastructure")) }
 
-const savedNotice = (reset: boolean): string => (reset ? "Cache infrastructure saved. A new vector namespace is active for the updated embedding model" : "Cache infrastructure saved")
-type ProbeMap = Partial<Record<CacheTestTarget, CacheProbeState>>
+const savedNotice = (savedLabel: string, reset: boolean): string => (reset ? `${savedLabel}. A new vector namespace is active for the updated embedding model` : savedLabel)
+type ProbeMap = Partial<Record<ModelTestTarget, CacheProbeState>>
 const resolveLoaded = (saved: CacheSystemConfigResponse | null, res: { status: string; data?: CacheSystemConfigResponse }) => saved ?? (res.status === "ready" ? (res.data ?? null) : null)
 function applyNumericText(prev: EditState, base: SystemCacheConfig, key: NumericFieldKey, text: string): EditState {
   const parsed = parseNumericField(key, text)
   return { ...prev, numericTexts: { ...prev.numericTexts, [key]: text }, draft: parsed === null ? prev.draft : { ...(prev.draft ?? base), [key]: parsed } }
 }
-function removeProbeTargets(prev: ProbeMap, targets: readonly CacheTestTarget[]): ProbeMap {
+function removeProbeTargets(prev: ProbeMap, targets: readonly ModelTestTarget[]): ProbeMap {
   if (!targets.some((t) => prev[t] !== undefined)) return prev
   const next = { ...prev }; for (const t of targets) delete next[t]; return next
 }
 function useProbeRunner(mountedRef: RefObject<boolean>) {
   const [probes, setProbes] = useState<ProbeMap>({})
-  const seqRef = useRef<Record<CacheTestTarget, number>>({ vector_store: 0, embedding: 0, rerank: 0, classifier: 0 })
-  const invalidateProbes = useCallback((targets: readonly CacheTestTarget[]) => {
+  const seqRef = useRef<Record<ModelTestTarget, number>>({ embedding: 0, rerank: 0, classifier: 0 })
+  const invalidateProbes = useCallback((targets: readonly ModelTestTarget[]) => {
     for (const t of targets) seqRef.current[t] += 1
     if (targets.length > 0) setProbes((prev) => removeProbeTargets(prev, targets))
   }, [])
-  const runProbe = (ctx: { target: CacheTestTarget; config: SystemCacheConfig | null; fieldErrors: Partial<Record<InfraErrorField, string>>; secrets: SecretDrafts; busy: boolean }) => {
+  const runProbe = (ctx: { target: ModelTestTarget; config: SystemCacheConfig | null; fieldErrors: Partial<Record<InfraErrorField, string>>; secrets: SecretDrafts; busy: boolean }) => {
     if (!ctx.config || ctx.busy) return
     const seq = ++seqRef.current[ctx.target], validationErr = targetProbeError(ctx.target, ctx.fieldErrors)
     if (validationErr !== null) return setProbes((prev) => ({ ...prev, [ctx.target]: { status: "error", message: validationErr } }))
@@ -91,7 +92,8 @@ async function submitConfigSave(ctx: { loaded: CacheSystemConfigResponse | null;
   } catch (err) { if (ctx.mountedRef.current) ctx.patchStatus(saveError(err)) } finally { if (ctx.mountedRef.current) ctx.patchStatus({ saving: false }) }
 }
 
-export function useSystemCacheController() {
+/** `savedLabel` names what the surface saves, such as "Model settings saved" on Models or "Cache policy saved" on Storage. */
+export function useSystemCacheController(savedLabel: string) {
   const resource = useScopedResource({ scopeKey: "system:cache:config", load: getSystemCacheConfig })
   const { reload: reloadResource } = resource
   const [saved, setSaved] = useState<CacheSystemConfigResponse | null>(null)
@@ -108,7 +110,7 @@ export function useSystemCacheController() {
   const busy = status.saving || status.refreshing
 
   const resetForm = useCallback((clearNotice = false) => {
-    setEdit(CLEAN_EDIT); invalidateProbes(CACHE_TEST_TARGETS); patchStatus({ conflict: false, error: null, ...(clearNotice ? { notice: null } : {}) }); setGeneration((prev) => prev + 1)
+    setEdit(CLEAN_EDIT); invalidateProbes(MODEL_TEST_TARGETS); patchStatus({ conflict: false, error: null, ...(clearNotice ? { notice: null } : {}) }); setGeneration((prev) => prev + 1)
   }, [invalidateProbes, patchStatus])
   const mutate = (updater: (prev: EditState) => EditState) => { patchStatus({ notice: null, error: null }); setEdit(updater) }
   const patchConfig = (patch: Partial<SystemCacheConfig>) => {
@@ -124,12 +126,12 @@ export function useSystemCacheController() {
     if (key === "embedding_dimensions") invalidateProbes(["embedding"])
     mutate((prev) => applyNumericText(prev, base, key, text))
   }
-  const updateSecret = (slot: CacheVaultSlot, change: { value?: string; clear?: boolean }) => {
-    invalidateProbes([slot === "qdrant" ? "vector_store" : slot])
+  const updateSecret = (slot: ModelVaultSlot, change: { value?: string; clear?: boolean }) => {
+    invalidateProbes([slot])
     mutate((prev) => ({ ...prev, secrets: applySecretUpdate(prev.secrets, slot, change) }))
   }
 
-  const testConnection = (target: CacheTestTarget) =>
+  const testConnection = (target: ModelTestTarget) =>
     runProbe({ target, config: view.current, fieldErrors: view.fieldErrors, secrets: edit.secrets, busy })
 
   const reload = useCallback(() => {
@@ -140,7 +142,7 @@ export function useSystemCacheController() {
 
   const save = () => submitConfigSave({
     loaded, view, secrets: edit.secrets, busy, mountedRef, patchStatus,
-    onSaved: (updated) => { setSaved(updated); resetForm(); patchStatus({ notice: savedNotice(updated.namespace_reset_notice) }) },
+    onSaved: (updated) => { setSaved(updated); resetForm(); patchStatus({ notice: savedNotice(savedLabel, updated.namespace_reset_notice) }) },
   })
   return {
     resource, loaded, ...view, secrets: edit.secrets, probes, generation, refreshGen, ...status, busy,

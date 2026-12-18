@@ -11,7 +11,7 @@ export { getProjectCacheModels, testProjectCacheModelConnection, updateProjectCa
 export { categoryHint, formatBackendLabel, formatBytes, formatPercent, formatRetrievalModeLabel } from "./model/metrics"
 export { formatEntryKindLabel } from "./model/entries"
 export {
-  CACHE_RETRIEVAL_MODES, CACHE_TEST_TARGETS, CACHE_VAULT_SLOTS,
+  CACHE_RETRIEVAL_MODES, CACHE_VAULT_SLOTS,
   CLASSIFIER_BACKENDS, EMBEDDING_BACKENDS, RERANK_BACKENDS,
 } from "./model/systemCacheTypes"
 export { PROJECT_CACHE_MODEL_SLOTS } from "./model/projectCacheModelsTypes"

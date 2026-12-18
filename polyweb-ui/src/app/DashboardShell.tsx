@@ -34,7 +34,7 @@ function routeElements(accountId: string): Record<TabId, ReactNode> {
     quotas: <QuotaAnalytics />,
     settings: <SettingsView />,
     models: <SystemModelsPage />,
-    storage: <SystemStoragePage modelsPath={TAB_PATHS.models} cachePolicy={<CacheRetrievalPolicySection modelsPath={TAB_PATHS.models} />} />,
+    storage: <SystemStoragePage modelsPath={TAB_PATHS.models} renderCachePolicy={(reloadToken) => <CacheRetrievalPolicySection modelsPath={TAB_PATHS.models} reloadToken={reloadToken} />} />,
     updates: <SystemUpdatesPage />,
     projects: (
       <WorkspaceAccessGate>

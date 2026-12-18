@@ -69,7 +69,7 @@ describe("SystemModelsPage", () => {
     expect(screen.getAllByRole("button", { name: "Save changes" })).toHaveLength(1)
 
     await user.click(within(saveBar).getByRole("button", { name: "Save changes" }))
-    await screen.findByText("Cache infrastructure saved")
+    await screen.findByText("Model settings saved")
 
     const putBody = stub.requestsTo("/api/v1/system/cache/config").find((r) => r.method === "PUT")?.body as Record<string, unknown>
     expect(putBody.clear_qdrant_api_key).toBe(false)
@@ -145,7 +145,7 @@ describe("SystemModelsPage", () => {
 
     await user.click(screen.getByRole("button", { name: "Save changes" }))
     const errAlert = await screen.findByText("Private or local hosts are not allowed for cache endpoints")
-    expect(errAlert).toHaveClass("scroll-mt-4")
+    expect(errAlert.closest('[role="alert"]')).toHaveClass("scroll-mt-4")
     await user.click(screen.getByRole("button", { name: "Save changes" }))
     const conflictAlert = await screen.findByText("Cache settings changed since you opened this page")
     expect(conflictAlert.closest('[role="alert"]')).toHaveClass("scroll-mt-4")
@@ -213,7 +213,7 @@ describe("SystemModelsPage", () => {
     expect(screen.queryByText(/isolates a fresh vector namespace/i)).toBeNull()
 
     await user.click(screen.getByRole("button", { name: "Save changes" }))
-    await screen.findByText("Cache infrastructure saved")
+    await screen.findByText("Model settings saved")
     const putBody = stub.requestsTo("/api/v1/system/cache/config").find((r) => r.method === "PUT")?.body as { config: Record<string, unknown> }
     expect(putBody.config.backend).toBe("qdrant")
     expect(putBody.config.embedding_base_url).toBe("http://tei-embed:8080")
@@ -378,7 +378,7 @@ describe("SystemModelsPage", () => {
     expect(preset).toHaveTextContent("Local SystemOne HTTP")
 
     await user.click(screen.getByRole("button", { name: "Save changes" }))
-    await screen.findByText("Cache infrastructure saved")
+    await screen.findByText("Model settings saved")
     const putBody = stub.requestsTo("/api/v1/system/cache/config").find((r) => r.method === "PUT")?.body as { config: Record<string, unknown> } & Record<string, unknown>
     expect(putBody.config).toMatchObject({ classifier_backend: "systemone_http", classifier_base_url: "http://localhost:8090", classifier_model: "typesafe/jev-1.14" })
     expect(putBody.classifier_api_key).toBeUndefined()
@@ -432,7 +432,7 @@ describe("SystemModelsPage", () => {
     await user.type(url, "https://openrouter.ai/api/v1")
 
     await user.click(screen.getByRole("button", { name: "Save changes" }))
-    await screen.findByText(/Cache infrastructure saved/)
+    await screen.findByText(/Model settings saved/)
     const putBody = stub.requestsTo("/api/v1/system/cache/config").find((r) => r.method === "PUT")?.body as { config: Record<string, unknown> }
     expect(putBody.config).toMatchObject({ embedding_backend: "openai_compat", embedding_base_url: "https://openrouter.ai/api/v1", embedding_model: "baai/bge-m3", embedding_dimensions: 512 })
     expect(preset).toHaveTextContent("OpenRouter — BGE-M3 (512d MRL)")
@@ -463,7 +463,7 @@ describe("SystemModelsPage", () => {
     await user.type(key, "sk-or-rerank")
 
     await user.click(screen.getByRole("button", { name: "Save changes" }))
-    await screen.findByText("Cache infrastructure saved")
+    await screen.findByText("Model settings saved")
     const putBody = stub.requestsTo("/api/v1/system/cache/config").find((r) => r.method === "PUT")?.body as { config: Record<string, unknown> } & Record<string, unknown>
     expect(putBody.config).toMatchObject({ rerank_backend: "openai_compat", rerank_base_url: "https://openrouter.ai/api/v1", rerank_model: "mongodb/rerank-3-lite" })
     expect(putBody.rerank_api_key).toBe("sk-or-rerank")

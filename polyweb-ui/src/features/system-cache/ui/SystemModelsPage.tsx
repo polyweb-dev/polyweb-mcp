@@ -9,7 +9,7 @@ import { SystemOneTester } from "./SystemOneTester"
 
 /** System-wide shared model capabilities (`/system/models`, admin-only): embedding, reranker, and volatility classifier. */
 export function SystemModelsPage() {
-  const ctrl = useSystemCacheController()
+  const ctrl = useSystemCacheController("Model settings saved")
   return (
     <div className="flex flex-1 flex-col">
       <PageHeader

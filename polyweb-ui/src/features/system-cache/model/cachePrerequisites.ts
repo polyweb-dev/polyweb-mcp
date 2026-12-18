@@ -24,9 +24,13 @@ function modelPrerequisite(id: "embedding" | "rerank", label: string, model: { o
   return { id, label, status: `Configured (${model.name?.trim() || model.backend})`, tone: "success", linksToModels: true }
 }
 
+// Embedded SQLite is always ready; a remote store is only configured here, its reachability is probed on the Vector storage tab.
+const vectorStatus = (config: SystemCacheConfig): string =>
+  `${formatBackendLabel(config.backend)} ${config.backend === "sqlite" ? "ready" : "configured"}`
+
 export function cachePrerequisites(config: SystemCacheConfig): CachePrerequisite[] {
   return [
-    { id: "vector", label: "Vector store", status: `${formatBackendLabel(config.backend)} ready`, tone: "success", linksToModels: false },
+    { id: "vector", label: "Vector store", status: vectorStatus(config), tone: "success", linksToModels: false },
     modelPrerequisite("embedding", "Embedding model", { off: config.embedding_backend === "none", name: config.embedding_model, backend: embeddingLabel(config) }, needsEmbedding(config)),
     modelPrerequisite("rerank", "Reranker", { off: config.rerank_backend === "none", name: config.rerank_model, backend: rerankBackendLabel(config.rerank_backend) }, false),
   ]

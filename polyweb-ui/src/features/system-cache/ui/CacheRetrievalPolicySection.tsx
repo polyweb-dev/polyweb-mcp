@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react"
 import { CACHE_RETRIEVAL_MODES } from "@/domains/cache"
 import { Button } from "@/shared/ui/button"
 import { Field } from "@/shared/ui/Field"
@@ -29,10 +30,18 @@ function renderSaveRow(ctrl: SystemCacheController) {
   )
 }
 
+interface CacheRetrievalPolicySectionProps {
+  modelsPath: string
+  /** Each change after mount reloads the policy and its prerequisites: the host page's Refresh or a saved vector store. */
+  reloadToken?: number
+}
+
 /** System-wide default cache retrieval policy with live prerequisites, plus capacity budgets and the maintenance sweep. */
-export function CacheRetrievalPolicySection({ modelsPath }: { modelsPath: string }) {
-  const ctrl = useSystemCacheController()
-  const { current } = ctrl
+export function CacheRetrievalPolicySection({ modelsPath, reloadToken = 0 }: CacheRetrievalPolicySectionProps) {
+  const ctrl = useSystemCacheController("Cache policy saved")
+  const { current, reload } = ctrl
+  const seenToken = useRef(reloadToken)
+  useEffect(() => { if (seenToken.current !== reloadToken) { seenToken.current = reloadToken; reload() } }, [reloadToken, reload])
   return (
     <div className="space-y-6">
       <section aria-label="Cache retrieval policy" className="fs-panel space-y-5 p-5">

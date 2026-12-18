@@ -27,7 +27,7 @@ Select **See every call in Activity** (top right) to open the call list.
 
 ## Cache
 
-Switch to the **Cache** tab (`/p/:id/usage?tab=cache`) to inspect how [tiered caching](/concepts/caching/) is performing for this project. Viewing cache analytics requires the `settings.read` project permission, and pinning, deleting, or clearing entries requires `settings.write` (available to project admins and system admins with project access; installation-wide cache infrastructure under **Settings → Administration → Cache** is restricted to system admins with `system.settings.write`).
+Switch to the **Cache** tab (`/p/:id/usage?tab=cache`) to inspect how [tiered caching](/concepts/caching/) is performing for this project. Viewing cache analytics requires the `settings.read` project permission, and pinning, deleting, or clearing entries requires `settings.write` (available to project admins and system admins with project access; installation-wide cache models under **Settings → Administration → Models** and the retrieval policy and capacity under **Settings → Administration → Storage** are restricted to system admins with `system.settings.write`).
 
 ![Project cache analytics tab with hit rate, savings, timeline, tier breakdown, and volatility categories](../../../assets/dashboard-cache.png)
 

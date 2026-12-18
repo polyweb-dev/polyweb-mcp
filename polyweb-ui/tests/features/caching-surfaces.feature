@@ -41,7 +41,7 @@ Feature: Caching management surfaces
     And the retrieval prerequisites show "SQLite ready" and a disabled embedding model linked to Models
     When I choose cache setting "Retrieval strategy" option "Keyword (BM25)"
     And I save the cache policy
-    Then I see "Cache infrastructure saved"
+    Then I see "Cache policy saved"
 
   Scenario: Admin opens shared Models and non-admin member is redirected away
     Given the projects backend is stubbed for a system administrator
@@ -50,6 +50,6 @@ Feature: Caching management surfaces
     When I choose cache setting "Embedding provider" option "FastEmbed"
     Then a single SettingsSaveBar shows "1 unsaved change"
     When I save via the SettingsSaveBar
-    Then I see "Cache infrastructure saved"
+    Then I see "Model settings saved"
     When a non-admin member visits "/system/models"
     Then the member is redirected away from "/system/models" without system cache controls

@@ -2,7 +2,7 @@ import { AlertTriangle } from "lucide-react"
 import {
   CLASSIFIER_BACKENDS, CLASSIFIER_PRESETS, CachePresetSelect, CacheTestBadge, EMBEDDING_BACKENDS, EMBEDDING_PRESETS,
   RERANK_BACKEND_OPTIONS, RERANK_BACKENDS, RERANK_PRESETS, classifierOptions, matchClassifierPreset, matchEmbeddingPreset, matchRerankPreset,
-  type CachePreset, type CacheTestTarget, type CacheVaultSlot, type EmbeddingBackendKind, type RerankBackendKind, type SystemCacheConfig,
+  type CachePreset, type EmbeddingBackendKind, type RerankBackendKind, type SystemCacheConfig,
 } from "@/domains/cache"
 import { Button } from "@/shared/ui/button"
 import { Field } from "@/shared/ui/Field"
@@ -10,7 +10,7 @@ import { NumericField } from "@/shared/ui/NumericField"
 import { SecretSlot } from "@/shared/ui/SecretSlot"
 import { Select, type SelectOption } from "@/shared/ui/select"
 import { TextField } from "@/shared/ui/TextField"
-import { EMBEDDING_BACKEND_OPTIONS, NUMERIC_SPECS, pickEnum, type InfraErrorField } from "../model/systemCacheForm"
+import { EMBEDDING_BACKEND_OPTIONS, NUMERIC_SPECS, pickEnum, type InfraErrorField, type ModelTestTarget, type ModelVaultSlot } from "../model/systemCacheForm"
 import type { SystemCacheController } from "../model/useSystemCacheController"
 
 type EnumKey = "embedding_backend" | "rerank_backend" | "classifier_backend"
@@ -40,7 +40,7 @@ function renderMono(ctrl: SystemCacheController, opts: { id: string; label: stri
   )
 }
 const KEYLESS = "Leave empty for a self-hosted endpoint without auth"
-const SLOT_HINTS: Partial<Record<CacheVaultSlot, string>> = {
+const SLOT_HINTS: Record<ModelVaultSlot, string> = {
   embedding: `Required for OpenRouter and OpenAI. ${KEYLESS}`, rerank: `Required for OpenRouter and Cohere. ${KEYLESS}`, classifier: `Required for OpenRouter. ${KEYLESS}`,
 }
 // [endpoint URL, model ID] placeholders per provider.
@@ -58,11 +58,11 @@ function renderPreset<T extends Partial<SystemCacheConfig>>(ctrl: SystemCacheCon
     />
   )
 }
-function renderSlot(ctrl: SystemCacheController, slot: CacheVaultSlot, id: string, label: string) {
+function renderSlot(ctrl: SystemCacheController, slot: ModelVaultSlot, id: string, label: string) {
   if (!ctrl.loaded) return null
   return <SecretSlot id={id} label={label} configured={ctrl.loaded.secrets[`${slot}_configured`]} hint={SLOT_HINTS[slot]} value={ctrl.secrets.values[slot]} clear={ctrl.secrets.clear[slot]} disabled={ctrl.busy} onChange={(value) => ctrl.updateSecret(slot, { value })} onClearChange={(clear) => ctrl.updateSecret(slot, { clear })} />
 }
-function renderProbeFooter(ctrl: SystemCacheController, target: CacheTestTarget, pushBottom = false) {
+function renderProbeFooter(ctrl: SystemCacheController, target: ModelTestTarget, pushBottom = false) {
   const state = ctrl.probes[target], testing = state?.status === "testing"
   return (
     <div className={`${pushBottom ? "mt-auto " : ""}flex min-w-0 flex-wrap items-center gap-3 border-t border-[var(--hairline)] pt-3`}>

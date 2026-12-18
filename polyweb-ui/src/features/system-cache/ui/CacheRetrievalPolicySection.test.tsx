@@ -35,7 +35,7 @@ describe("CacheRetrievalPolicySection", () => {
     setup()
     expect(await screen.findByRole("combobox", { name: "Retrieval strategy" })).toHaveTextContent("Hybrid")
     const items = within(prerequisites()).getAllByRole("listitem").map((item) => item.textContent)
-    expect(items).toEqual(["Vector storeQdrant ready", "Embedding modelConfigured (jinaai/jina-embeddings-v2-small-en)", "RerankerConfigured (BAAI/bge-reranker-v2-m3)"])
+    expect(items).toEqual(["Vector storeQdrant configured", "Embedding modelConfigured (jinaai/jina-embeddings-v2-small-en)", "RerankerConfigured (BAAI/bge-reranker-v2-m3)"])
     expect(screen.getByRole("link", { name: "Embedding model: Configured (jinaai/jina-embeddings-v2-small-en). Open Models" })).toHaveAttribute("href", "/system/models")
     expect(screen.getByRole("link", { name: "Reranker: Configured (BAAI/bge-reranker-v2-m3). Open Models" })).toHaveAttribute("href", "/system/models")
     expect(within(prerequisites()).getAllByRole("link")).toHaveLength(2)
@@ -58,10 +58,37 @@ describe("CacheRetrievalPolicySection", () => {
     const pending = screen.getByRole("region", { name: "Unsaved cache policy changes" })
     expect(pending).toHaveTextContent("1 unsaved change")
     await user.click(within(pending).getByRole("button", { name: "Save cache policy" }))
-    await screen.findByText("Cache infrastructure saved")
+    await screen.findByText("Cache policy saved")
     expect(puts()).toHaveLength(1)
     expect((puts()[0]?.body as { config: SystemCacheConfig }).config).toMatchObject({ retrieval_mode: "dense", embedding_backend: "none", backend: "sqlite" })
     expect(screen.queryByRole("region", { name: "Unsaved cache policy changes" })).toBeNull()
+  })
+
+  it("keeps an unsaved draft across same-token renders and reloads the policy and prerequisites when the reload token changes", async () => {
+    let gets = 0
+    const stub = installFetchStub((req) => {
+      if (req.url !== CONFIG || req.method !== "GET") return err(404, { detail: "unexpected" })
+      gets += 1
+      return ok(gets === 1 ? systemCacheConfigFixture() : systemCacheConfigFixture({ revision: 2 }, { backend: "sqlite", rerank_backend: "none" }))
+    })
+    const user = userEvent.setup()
+    const view = (reloadToken: number) => <MemoryRouter><CacheRetrievalPolicySection modelsPath="/system/models" reloadToken={reloadToken} /></MemoryRouter>
+    const { rerender } = render(view(0))
+    await user.click(await screen.findByRole("combobox", { name: "Retrieval strategy" }))
+    await user.click(screen.getByRole("option", { name: /^Keyword/ }))
+    const pending = () => screen.queryByRole("region", { name: "Unsaved cache policy changes" })
+    expect(pending()).toHaveTextContent("1 unsaved change")
+
+    rerender(view(0))
+    expect(pending()).toHaveTextContent("1 unsaved change")
+    expect(stub.requestsTo(CONFIG)).toHaveLength(1)
+
+    rerender(view(1))
+    await waitFor(() => expect(within(prerequisites()).getByText("SQLite ready")).toBeInTheDocument())
+    expect(pending()).toBeNull()
+    expect(screen.getByRole("combobox", { name: "Retrieval strategy" })).toHaveTextContent("Hybrid")
+    expect(screen.getByRole("link", { name: "Reranker: Disabled. Open Models" })).toHaveAttribute("href", "/system/models")
+    expect(stub.requestsTo(CONFIG)).toHaveLength(2)
   })
 
   it("edits capacity and timeout budgets and confirms the expired-entry sweep", async () => {
@@ -81,7 +108,7 @@ describe("CacheRetrievalPolicySection", () => {
     const pending = screen.getByRole("region", { name: "Unsaved cache policy changes" })
     expect(pending).toHaveTextContent("2 unsaved changes")
     await user.click(within(pending).getByRole("button", { name: "Save cache policy" }))
-    await screen.findByText("Cache infrastructure saved")
+    await screen.findByText("Cache policy saved")
     expect((puts()[0]?.body as { config: SystemCacheConfig }).config).toMatchObject({ lookup_timeout_ms: 750, max_cache_bytes: 1024 * 1_048_576 })
 
     await user.click(screen.getByRole("button", { name: "Sweep expired entries" }))

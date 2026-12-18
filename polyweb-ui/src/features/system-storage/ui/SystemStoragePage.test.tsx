@@ -45,12 +45,13 @@ const PROBE = "/api/v1/system/storage/test-connection"
 const CACHE_CONFIG = "/api/v1/system/cache/config"
 type Handler = (req: RecordedRequest) => Response | undefined
 
-const POLICY_SLOT = <section aria-label="Cache policy slot" />
+const policySlot = (reloadToken: number) => <section aria-label="Cache policy slot" data-reload-token={reloadToken} />
+const slotToken = () => screen.getByRole("region", { name: "Cache policy slot" }).getAttribute("data-reload-token")
 
 function setup(initial: View, handler: Handler = () => undefined, entry = "/system/storage") {
   const user = userEvent.setup()
   const stub = installFetchStub((req) => handler(req) ?? (req.url === CONFIG && req.method === "GET" ? ok(initial) : err(404, { detail: "unexpected" })))
-  render(<MemoryRouter initialEntries={[entry]}><SystemStoragePage cachePolicy={POLICY_SLOT} modelsPath="/system/models" /><LocationProbe /></MemoryRouter>)
+  render(<MemoryRouter initialEntries={[entry]}><SystemStoragePage renderCachePolicy={policySlot} modelsPath="/system/models" /><LocationProbe /></MemoryRouter>)
   return { user, stub, puts: () => stub.requestsTo(CONFIG).filter((r) => r.method === "PUT"), probes: () => stub.requestsTo(PROBE) }
 }
 const saveBar = () => screen.getByRole("region", { name: "Unsaved changes" })
@@ -82,7 +83,7 @@ describe("SystemStoragePage", () => {
     expect(screen.getByLabelText("Host")).toHaveValue("db.neon.tech")
     expect(screen.getByText("Stored in vault")).toBeInTheDocument()
     expect(screen.getByLabelText("Password")).toHaveValue("")
-    expect(screen.getByRole("region", { name: "Cache policy slot" })).toBeInTheDocument()
+    expect(slotToken()).toBe("0")
     expect(screen.queryByRole("link", { name: "Open cache maintenance" })).toBeNull()
     expect(screen.queryByRole("status", { name: "Cache settings moved" })).toBeNull()
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull()
@@ -225,6 +226,43 @@ describe("SystemStoragePage", () => {
     })
   })
 
+  it("explains the fingerprint suffix when the server does not report an active collection", async () => {
+    const { user } = setup(fixture({ vector: { effective_collection_name: null } }))
+    await screen.findByRole("heading", { name: "Storage" })
+    await openTab(user, "Vector storage")
+    expect(screen.getByText("Suffixed automatically with the active embedding fingerprint")).toBeInTheDocument()
+    expect(screen.queryByText(/^Effective collection:/)).toBeNull()
+    await user.type(screen.getByLabelText("Collection name"), "_v2")
+    expect(screen.getByText("Suffixed automatically with the active embedding fingerprint")).toBeInTheDocument()
+  })
+
+  it("reloads the composed cache policy on Refresh and a saved vector store, never on a SQL or OTel save", async () => {
+    let revision = 1
+    const { user, stub } = setup(fixture(), (req) => (req.method === "PUT" ? ok(fixture({ revision: ++revision })) : undefined))
+    await screen.findByRole("heading", { name: "Storage" })
+    const saveWith = async (label: string, value: string) => {
+      const field = screen.getByLabelText(label)
+      await user.clear(field)
+      await user.type(field, value)
+      await user.click(within(saveBar()).getByRole("button", { name: "Save changes" }))
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull())
+    }
+
+    await saveWith("Pool size", "20")
+    expect(slotToken()).toBe("0")
+    await openTab(user, "Logs & traces")
+    await saveWith("Retention (days)", "60")
+    expect(slotToken()).toBe("0")
+    await openTab(user, "Vector storage")
+    await saveWith("Timeout (s)", "10")
+    expect(slotToken()).toBe("1")
+
+    const gets = stub.requestsTo(CONFIG).filter((r) => r.method === "GET").length
+    await user.click(screen.getByRole("button", { name: "Refresh" }))
+    expect(slotToken()).toBe("2")
+    await waitFor(() => expect(stub.requestsTo(CONFIG).filter((r) => r.method === "GET").length).toBeGreaterThan(gets))
+  })
+
   it("requires a collector endpoint for External OTLP, tests the export draft, and clears the stored key on save", async () => {
     const { user, puts, probes } = setup(fixture(), (req) => {
       if (req.url === PROBE) return ok({ ok: true, pillar: "otel", latency_ms: 4, error: null, tested_at: "2026-12-18T10:00:00Z", details: { mode: "otlp", protocol: "otlp_http", local_store_ok: true, otlp_reachable: true, http_status: 200 } })
@@ -322,6 +360,7 @@ describe("SystemStoragePage", () => {
     const { user } = setup(fixture(), undefined, "/system/storage?migrated=cache")
     const notice = await screen.findByRole("status", { name: "Cache settings moved" })
     expect(notice).toHaveTextContent("Vector store, retrieval policy, and capacity now live here in Storage")
+    expect(notice).toHaveTextContent("embedding, reranker, and volatility classifier models, plus the query tester, live in Models")
     expect(within(notice).getByRole("link", { name: "Models" })).toHaveAttribute("href", "/system/models")
     await user.click(within(notice).getByRole("button", { name: "Dismiss notice" }))
     expect(screen.queryByRole("status", { name: "Cache settings moved" })).toBeNull()
@@ -339,11 +378,45 @@ describe("SystemStoragePage", () => {
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/system/storage?migrated=cache"))
     expect(await screen.findByRole("status", { name: "Cache settings moved" })).toBeInTheDocument()
     const policy = await screen.findByRole("region", { name: "Cache retrieval policy" })
-    expect(await within(policy).findByText("Qdrant ready")).toBeInTheDocument()
+    expect(await within(policy).findByText("Qdrant configured")).toBeInTheDocument()
     expect(within(policy).getByRole("link", { name: /^Embedding model: Configured/ })).toHaveAttribute("href", "/system/models")
     const nav = screen.getByRole("navigation", { name: "Settings" })
     expect(within(nav).queryByRole("link", { name: "Cache", exact: true })).toBeNull()
     expect(within(nav).getByRole("link", { name: "Models", exact: true })).toHaveAttribute("href", "/system/models")
+  })
+
+  it("keeps an unsaved cache policy edit across a SQL save and reloads it with the page Refresh", async () => {
+    installImmediateLocks()
+    installFakeChannel()
+    let cacheGets = 0
+    installAuthStub({ account: adminAccountFixture() }, (req) => {
+      const access = answerWorkspaceAccess(req)
+      if (access) return access
+      if (req.url === CONFIG) return ok(fixture({ revision: req.method === "PUT" ? 2 : 1 }))
+      if (req.url === CACHE_CONFIG && req.method === "GET") { cacheGets += 1; return ok(systemCacheConfigFixture()) }
+      return err(404, { detail: "unexpected" })
+    })
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={["/system/storage"]}><App /></MemoryRouter>)
+    await user.click(await screen.findByRole("combobox", { name: "Retrieval strategy" }))
+    await user.click(screen.getByRole("option", { name: /^Keyword/ }))
+    const cachePending = () => screen.queryByRole("region", { name: "Unsaved cache policy changes" })
+    expect(cachePending()).toHaveTextContent("1 unsaved change")
+    const loadedGets = cacheGets
+
+    const pool = screen.getByLabelText("Pool size")
+    await user.clear(pool)
+    await user.type(pool, "20")
+    await user.click(within(saveBar()).getByRole("button", { name: "Save changes" }))
+    await screen.findByText("Storage settings saved")
+    expect(cachePending()).toHaveTextContent("1 unsaved change")
+    expect(screen.getByRole("combobox", { name: "Retrieval strategy" })).toHaveTextContent("Keyword (BM25)")
+    expect(cacheGets).toBe(loadedGets)
+
+    await user.click(screen.getByRole("button", { name: "Refresh" }))
+    await waitFor(() => expect(cacheGets).toBeGreaterThan(loadedGets))
+    await waitFor(() => expect(cachePending()).toBeNull())
+    expect(screen.getByRole("combobox", { name: "Retrieval strategy" })).toHaveTextContent("Hybrid")
   })
 
   it("redirects a member away from /system/storage without calling the storage endpoint", async () => {

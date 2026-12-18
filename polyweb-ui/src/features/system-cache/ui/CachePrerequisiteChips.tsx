@@ -1,6 +1,6 @@
-import { AlertTriangle } from "lucide-react"
 import { Link } from "react-router"
 import type { SystemCacheConfig } from "@/domains/cache"
+import { InlineNotice } from "@/shared/ui/InlineNotice"
 import { Tag } from "@/shared/ui/Tag"
 import { cachePrerequisites, needsEmbedding } from "../model/cachePrerequisites"
 
@@ -21,10 +21,9 @@ export function CachePrerequisiteChips({ config, modelsPath }: { config: SystemC
         ))}
       </ul>
       {needsEmbedding(config) && (
-        <div role="status" className="flex items-start gap-2 rounded-md border border-[color-mix(in_srgb,var(--status-warning)_40%,transparent)] bg-[var(--surface)] px-3 py-2 text-[12px] text-[var(--status-warning)]">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <span>Dense and hybrid retrieval need an embedding model. <Link to={modelsPath} className="font-medium underline underline-offset-2">Configure one in Models</Link></span>
-        </div>
+        <InlineNotice>
+          Dense and hybrid retrieval need an embedding model. <Link to={modelsPath} className={`font-medium underline underline-offset-2 ${LINK_CLASS}`}>Configure one in Models</Link>
+        </InlineNotice>
       )}
     </div>
   )

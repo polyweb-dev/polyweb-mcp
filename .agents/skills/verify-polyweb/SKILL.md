@@ -112,7 +112,7 @@ Step vocabulary for `run`. Each step is one JSON object. Locators take `role` + 
 
 Every step also accepts `label`, `timeout`, `optional` (a failure becomes a note), `always` (runs after an earlier failure), `firstViewportOnly` (journey: skip at later viewports, used for the throttled wrong-credentials login), and `allowHttp` (`[{"status":503,"url":"/search"}]`, `"5xx"` and `"4xx"` work, to expect API errors during that step).
 
-Stable handles used across the map (all from `polyweb-ui/src`): the landmarks `navigation "Primary"` (Providers, Quotas, Cache, Projects, Keys and pools, Account) and `navigation "Project"` (Overview, Playground, Activity, Usage, Providers, Settings, Members, API keys), and every page title as an `h2` heading (`PageHeader`). Tables are named by `aria-label`: `Projects`, `Activity`, `Usage totals`, `Cached entries`, `Cache volatility categories`, `Search provider order`, `Members`, `API keys`. The modal is `dialog "Trace detail"`, and trace views switch through `group "Trace detail views"` → `Results` / `Timeline`.
+Stable handles used across the map (all from `polyweb-ui/src`): the landmarks `navigation "Primary"` (Providers, Quotas, Models, Storage, Updates, Projects, Keys and pools, Account) and `navigation "Project"` (Overview, Playground, Activity, Usage, Providers, Settings, Members, API keys), and every page title as an `h2` heading (`PageHeader`). Tables are named by `aria-label`: `Projects`, `Activity`, `Usage totals`, `Cached entries`, `Cache volatility categories`, `Search provider order`, `Members`, `API keys`. The modal is `dialog "Trace detail"`, and trace views switch through `group "Trace detail views"` → `Results` / `Timeline`.
 
 Caching verification surfaces (S1–S7):
 

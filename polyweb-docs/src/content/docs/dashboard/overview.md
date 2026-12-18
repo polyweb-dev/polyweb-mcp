@@ -38,7 +38,8 @@ The sidebar switches cleanly between your **Project sidebar** and a dedicated **
 | **Personal** | **Provider keys** | Your provider keys and pools (shows an attention dot when a key needs action) | System admins and project admins |
 | **Administration** | **Provider catalog** | Installation-wide provider catalog and failure policy | System admins |
 | **Administration** | **Quotas** | Per-key balances and quota limits | System admins |
-| **Administration** | **Cache** | Vector storage, embedding/reranker/classifier models, and capacity | System admins |
+| **Administration** | **Models** | Shared embedding, reranker, and volatility classifier models, plus the query tester | System admins |
+| **Administration** | **Storage** | SQL database, vector store, trace export, cache retrieval policy, and capacity | System admins |
 | **Administration** | **Updates** | Installed version, release plan, and digest-pinned upgrades | System admins |
 
 If you lack permission for a section, its link is hidden and opening its URL directly is blocked. If a section you expect is missing, ask a project admin for access. See [Projects and roles](/concepts/projects-and-roles/) for how permissions work.

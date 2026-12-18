@@ -1,11 +1,11 @@
 ---
 title: System administration
-description: Manage the installation-wide provider catalog, provider balances and quotas, shared cache infrastructure, and version updates.
+description: Manage the installation-wide provider catalog, provider balances and quotas, shared models, storage, and version updates.
 ---
 
-Four pages under **Settings → Administration** cover the whole installation: **Provider catalog**, **Quotas**, **Cache**, and **Updates**. Only users with system access see them. Project members use [Project providers](/dashboard/project-providers/) and [Usage](/dashboard/usage/) instead.
+Five pages under **Settings → Administration** cover the whole installation: **Provider catalog**, **Quotas**, **Models**, **Storage**, and **Updates**. Only users with system access see them. Project members use [Project providers](/dashboard/project-providers/) and [Usage](/dashboard/usage/) instead.
 
-For shared vector storage, embedding/reranker/classifier models, and capacity limits, see [System cache](/dashboard/system-cache/).
+**Models** (`/system/models`) holds the shared embedding, reranker, and volatility classifier models and the query tester. **Storage** (`/system/storage`) holds the SQL database, vector store, and trace export, plus the cache retrieval policy and capacity limits. The former **Cache** page (`/system/cache`) redirects to Storage. See [System cache](/dashboard/system-cache/) for every cache setting.
 
 ## Manage the provider catalog
 
