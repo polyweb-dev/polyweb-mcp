@@ -16,6 +16,7 @@ from polyweb.infrastructure import client_credentials as creds
 from polyweb.mcp import admin_auth as auth
 from polyweb.mcp import admin_policy as pol
 from polyweb.mcp.admin_tools_cache import register_cache_tools
+from polyweb.mcp.admin_tools_models import register_models_tools
 from polyweb.mcp.admin_tools_ops import register_ops_tools
 from polyweb.mcp.admin_tools_projects import register_project_tools
 from polyweb.mcp.admin_tools_vault import register_vault_tools
@@ -31,6 +32,7 @@ DEFAULT_TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (
     register_vault_tools,
     register_ops_tools,
     register_cache_tools,
+    register_models_tools,
 )
 register_admin_tool = pol.register_admin_tool
 
