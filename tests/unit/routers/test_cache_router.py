@@ -252,8 +252,15 @@ async def test_metrics_cleanup_redaction_and_domain_errors(monkeypatch: MonkeyPa
         assert b["active_retrieval_mode"] == "hybrid" and b["active_scope"] == "project"
         assert st.m_calls[-1]["scope"] is None and st.m_calls[-1]["bucket_seconds"] == 3_600
         assert b["window"] == "24h"
-        assert (await cli.get(_MET, params={"window_hours": 168})).status_code == 200
+        r168 = await cli.get(_MET, params={"window_hours": 168})
+        assert r168.status_code == 200 and r168.json()["window"] == "7d"
         assert st.m_calls[-1]["bucket_seconds"] == 86_400
+        r12 = await cli.get(_MET, params={"window_hours": 12})
+        assert r12.status_code == 200 and r12.json()["window"] is None
+        assert (st.m_calls[-1]["window_seconds"], st.m_calls[-1]["bucket_seconds"]) == (
+            12 * 3_600,
+            3_600,
+        )
         for win, exp_sec, exp_bkt in (
             ("24h", 86_400, 3_600),
             ("7d", 604_800, 86_400),

@@ -60,6 +60,8 @@ def test_usage_window_resolution_and_hour_mappings(window: UsageWindow, hours: i
         assert start == NOW - timedelta(hours=hours)
         assert usage_window_for_hours(hours) is window
     assert usage_window_for_hours(12) is None
+    with pytest.raises(ValueError, match="timezone-aware"):
+        resolve_usage_window(window, datetime(2026, 12, 18, 12, 30))
 
 
 def test_build_usage_analytics_rollups_shares_credits_and_free_fallback() -> None:
@@ -166,3 +168,27 @@ def test_build_usage_analytics_buckets_hourly_daily_and_all() -> None:
         window_end=NOW,
     )
     assert [b.date for b in sparse_all.daily_buckets] == ["2024-01-01", "2026-12-18"]
+
+    # Out-of-window rows never expand an explicit window beyond [floor(start), floor(end)].
+    oow = build_usage_analytics(
+        [
+            _row("exa", UsageOperation.SEARCH, at=NOW - timedelta(days=400)),
+            _row("exa", UsageOperation.SEARCH, at=NOW),
+            _row("exa", UsageOperation.SEARCH, at=NOW + timedelta(days=30)),
+        ],
+        window=UsageWindow.H24,
+        window_start=h_start,
+        window_end=h_end,
+    )
+    assert len(oow.daily_buckets) == 25
+    assert oow.daily_buckets[0].date == "2026-12-17T12:00:00Z"
+    assert oow.daily_buckets[-1].date == "2026-12-18T12:00:00Z"
+
+    # Defense-in-depth cap falls back to sparse populated buckets on huge explicit spans.
+    huge_span = build_usage_analytics(
+        [_row("exa", UsageOperation.SEARCH, at=NOW)],
+        window=UsageWindow.H24,
+        window_start=NOW - timedelta(days=400),
+        window_end=NOW,
+    )
+    assert [b.date for b in huge_span.daily_buckets] == ["2026-12-18T12:00:00Z"]

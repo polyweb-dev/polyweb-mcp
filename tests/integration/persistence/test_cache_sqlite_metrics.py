@@ -116,6 +116,12 @@ async def test_empty_snapshot_noop_batch_and_lock_free_reads(tmp_path: Path) -> 
         assert wall.generated_at.tzinfo is UTC and len(snap.timeline) == 1
         assert snap.timeline[0].bucket_start == BASE_NOW and len(snap.categories) == 4
         assert all(c.entries == 0 for c in snap.categories)
+        for hour, minute in ((0, 30), (12, 0), (23, 30)):
+            ts = datetime(2026, 12, 10, hour, minute, tzinfo=UTC)
+            empty_all = await store.get_metrics_snapshot(
+                window_seconds=None, bucket_seconds=86_400, now=ts
+            )
+            assert (empty_all.window_hours, empty_all.total_lookups) == (24, 0)
 
 
 async def test_batch_events_sql_groupby_snapshot_buckets_and_window_bounds(tmp_path: Path) -> None:
