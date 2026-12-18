@@ -13,6 +13,14 @@ export type DeploymentMode = (typeof DEPLOYMENT_MODES)[number]
 export const MODEL_PROTOCOLS = ["none", "openai_compat", "tei", "fastembed", "cohere_v2", "heuristic", "systemone_http", "systemone_mock"] as const
 export type ModelProtocol = (typeof MODEL_PROTOCOLS)[number]
 
+/** Protocols the backend accepts per slot (mirrors the server-side slot validator). */
+export const SLOT_PROTOCOLS: Record<CapabilitySlot, readonly ModelProtocol[]> = {
+  embedding: ["none", "openai_compat", "tei", "fastembed"],
+  rerank: ["none", "tei", "cohere_v2", "openai_compat"],
+  decisions: ["none", "heuristic", "systemone_http", "systemone_mock"],
+  llm: ["none", "openai_compat"],
+}
+
 /** A provider preset served by the backend; the UI never hardcodes the catalog. */
 export interface ModelProviderPreset {
   id: string
@@ -62,7 +70,7 @@ export interface SystemModelsConfigResponse extends SystemModelsConfig {
 }
 
 /** A full binding write; `api_key` and `clear_api_key` are write-only. */
-interface CapabilityBindingUpdate {
+export interface CapabilityBindingUpdate {
   enabled: boolean
   deployment_mode: DeploymentMode
   provider_preset: string
