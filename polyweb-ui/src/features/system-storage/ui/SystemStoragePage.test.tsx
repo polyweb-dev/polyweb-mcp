@@ -20,7 +20,7 @@ const CATALOG: View["vector"]["available_engines"] = [
   { engine: "milvus", label: "Milvus", status: "adapter_ready", supports_local: true, supports_cloud: true, requires_endpoint: true, description: "Local/Cloud Milvus slot." },
 ]
 
-function fixture(over: { revision?: number; sql?: Partial<View["sql"]>; vector?: Partial<View["vector"]> } = {}): View {
+function fixture(over: { revision?: number; sql?: Partial<View["sql"]>; vector?: Partial<View["vector"]>; otel?: Partial<View["otel"]> } = {}): View {
   return {
     revision: over.revision ?? 1,
     sql: {
@@ -31,6 +31,10 @@ function fixture(over: { revision?: number; sql?: Partial<View["sql"]>; vector?:
     vector: {
       engine: "qdrant", deployment_mode: "local", endpoint_url: "http://qdrant:6333", collection_name: "polyweb_semantic_cache", tls_verify: true, timeout_seconds: 5,
       embedding_fingerprint: "jina:512", effective_collection_name: "polyweb_semantic_cache_a1b2c3d4", api_key_configured: false, available_engines: CATALOG, ...over.vector,
+    },
+    otel: {
+      mode: "local", deployment_mode: "local", endpoint_url: null, protocol: "otlp_http", sampling_ratio: 1, default_trace_capture: "full", retention_days: 30,
+      batch_export_interval_ms: 5000, api_key_configured: true, auth_headers_configured: false, ...over.otel,
     },
   }
 }
@@ -59,13 +63,13 @@ afterEach(() => {
 })
 
 describe("SystemStoragePage", () => {
-  it("shows SQL and vector tabs, the scrubbed saved DSN, the cutover warning, and the cache maintenance link", async () => {
+  it("shows three pillar tabs, the scrubbed saved DSN, the cutover warning, and the cache maintenance link", async () => {
     setup(fixture({ sql: {
       engine: "postgresql", deployment_mode: "cloud", host: "db.neon.tech", port: 5432, database: "polyweb", username: "app", ssl_mode: "require",
       password_configured: true, configured_engine: "postgresql", restart_required: true, redacted_dsn: "postgresql://app:***@db.neon.tech:5432/polyweb?sslmode=require",
     } }))
     await screen.findByRole("heading", { name: "Storage" })
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["SQL database", "Vector storage"])
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["SQL database", "Vector storage", "Logs & traces"])
     expect(screen.getByText("postgresql://app:***@db.neon.tech:5432/polyweb?sslmode=require")).toBeInTheDocument()
     expect(screen.getByText(/Restart required\. Polyweb still runs on Embedded SQLite; restart it to cut over to PostgreSQL/)).toBeInTheDocument()
     expect(screen.getByRole("radio", { name: /^PostgreSQL/ })).toBeChecked()
@@ -212,6 +216,57 @@ describe("SystemStoragePage", () => {
       expected_revision: 1,
       vector: { engine: "qdrant", deployment_mode: "cloud", endpoint_url: "http://qdrant:6333", collection_name: "team_cache", tls_verify: false, timeout_seconds: 5, api_key: "qdrant-key" },
     })
+  })
+
+  it("requires a collector endpoint for External OTLP, tests the export draft, and clears the stored key on save", async () => {
+    const { user, puts, probes } = setup(fixture(), (req) => {
+      if (req.url === PROBE) return ok({ ok: true, pillar: "otel", latency_ms: 4, error: null, tested_at: "2026-12-18T10:00:00Z", details: { mode: "otlp", protocol: "otlp_http", local_store_ok: true, otlp_reachable: true, http_status: 200 } })
+      return req.method === "PUT" ? ok(fixture({ revision: 2, otel: { mode: "otlp", endpoint_url: "https://otlp.example.com", api_key_configured: false } })) : undefined
+    })
+    await screen.findByRole("heading", { name: "Storage" })
+    await openTab(user, "Logs & traces")
+    expect(screen.queryByLabelText("Collector endpoint")).toBeNull()
+
+    await user.click(screen.getByRole("radio", { name: /^External OTLP/ }))
+    expect(screen.getByText("Enter the endpoint URL")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Test export" }))
+    expect(await screen.findByText("Fix the highlighted fields before testing")).toBeInTheDocument()
+    expect(probes()).toHaveLength(0)
+
+    await user.type(screen.getByLabelText("Collector endpoint"), "https://otlp.example.com")
+    await user.type(screen.getByLabelText("Auth headers"), "x-team: abc")
+    await user.click(screen.getByRole("checkbox", { name: "Clear stored key on save" }))
+    expect(screen.getByText("Will clear on save")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Test export" }))
+    expect(await screen.findByText("Accepted export")).toBeInTheDocument()
+    expect(screen.queryByText("Local trace store")).toBeNull()
+
+    const otel = { mode: "otlp", deployment_mode: "local", endpoint_url: "https://otlp.example.com", protocol: "otlp_http", sampling_ratio: 1, default_trace_capture: "full", retention_days: 30, batch_export_interval_ms: 5000, clear_api_key: true, auth_headers: "x-team: abc" }
+    expect(probes()[0]?.body).toEqual({ pillar: "otel", otel })
+    await user.click(within(saveBar()).getByRole("button", { name: "Save changes" }))
+    await screen.findByText("Storage settings saved")
+    expect(puts()[0]?.body).toEqual({ expected_revision: 1, otel })
+  })
+
+  it("types multi-line auth headers into a text area and sends every line to the probe and the save", async () => {
+    const exporting = { mode: "dual" as const, endpoint_url: "https://otlp.example.com" }
+    const { user, puts, probes } = setup(fixture({ otel: exporting }), (req) => {
+      if (req.url === PROBE) return ok({ ok: true, pillar: "otel", latency_ms: 4, error: null, tested_at: "2026-12-18T10:00:00Z", details: { mode: "dual", local_store_ok: true, otlp_reachable: true, http_status: 200 } })
+      return req.method === "PUT" ? ok(fixture({ revision: 2, otel: { ...exporting, auth_headers_configured: true } })) : undefined
+    })
+    await screen.findByRole("heading", { name: "Storage" })
+    await openTab(user, "Logs & traces")
+    const headers = screen.getByLabelText("Auth headers")
+    expect(headers.tagName).toBe("TEXTAREA")
+    await user.type(headers, "X-Org: acme{Enter}X-Env: prod")
+    expect(headers).toHaveValue("X-Org: acme\nX-Env: prod")
+
+    await user.click(screen.getByRole("button", { name: "Test export" }))
+    expect(await screen.findByText("Accepted export")).toBeInTheDocument()
+    expect(probes()[0]?.body).toMatchObject({ pillar: "otel", otel: { mode: "dual", auth_headers: "X-Org: acme\nX-Env: prod" } })
+    await user.click(within(saveBar()).getByRole("button", { name: "Save changes" }))
+    await screen.findByText("Storage settings saved")
+    expect(puts()[0]?.body).toMatchObject({ expected_revision: 1, otel: { mode: "dual", endpoint_url: "https://otlp.example.com", auth_headers: "X-Org: acme\nX-Env: prod" } })
   })
 
   it("brings a hidden tab with a broken field forward when saving", async () => {
