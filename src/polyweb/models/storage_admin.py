@@ -16,7 +16,11 @@ STORAGE_SETTINGS_NAMESPACE: Final = "storage"
 STORAGE_SCHEMA_VERSION: Final = 1
 
 _HDR_RE = re.compile(r"^[A-Za-z0-9-]{1,128}\Z")
+_COLLECTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_BLOCKED_AUTH_HEADERS: Final[frozenset[str]] = frozenset(
+    {"host", "content-length", "transfer-encoding", "connection", "content-type"}
+)
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _SSL_MODES = frozenset({"disable", "prefer", "require", "verify-ca", "verify-full"})
 _PG_SCHEMES = frozenset(
@@ -29,6 +33,7 @@ _MYSQL_SCHEMES = frozenset(
 type SqlEngine = Literal["sqlite", "postgresql", "mysql"]
 type SqlSslMode = Literal["disable", "prefer", "require", "verify-ca", "verify-full"]
 type VectorEngine = Literal["sqlite", "qdrant", "pgvector", "pinecone", "weaviate", "milvus"]
+type VectorEngineStatus = Literal["supported", "adapter_ready"]
 type OtelExportMode = Literal["local", "otlp", "dual", "none"]
 type OtelProtocol = Literal["otlp_http", "otlp_grpc"]
 type DeploymentMode = Literal["local", "cloud"]
@@ -36,27 +41,6 @@ type StoragePillar = Literal["sql", "vector", "otel"]
 
 SUPPORTED_VECTOR_ENGINES: Final[frozenset[VectorEngine]] = frozenset({"sqlite", "qdrant"})
 DEFAULT_SQL_PORTS: Final[dict[SqlEngine, int]] = {"postgresql": 5432, "mysql": 3306}
-
-_CATALOG_KEYS = (
-    "engine",
-    "label",
-    "status",
-    "supports_local",
-    "supports_cloud",
-    "requires_endpoint",
-    "description",
-)
-VECTOR_ENGINE_CATALOG: Final[tuple[dict[str, Any], ...]] = tuple(
-    dict(zip(_CATALOG_KEYS, row, strict=True))
-    for row in (
-        ("sqlite", "Embedded SQLite", "supported", True, False, False, "Local SQLite vectors."),
-        ("qdrant", "Qdrant", "supported", True, True, True, "Local HTTP or Qdrant Cloud HTTPS."),
-        ("pgvector", "pgvector", "adapter_ready", True, True, True, "PostgreSQL pgvector slot."),
-        ("pinecone", "Pinecone", "adapter_ready", False, True, True, "Managed Pinecone slot."),
-        ("weaviate", "Weaviate", "adapter_ready", True, True, True, "Local/Cloud Weaviate slot."),
-        ("milvus", "Milvus", "adapter_ready", True, True, True, "Local/Cloud Milvus slot."),
-    )
-)
 
 
 def _clean_opt(value: object) -> object:
@@ -67,12 +51,25 @@ def _clean_opt(value: object) -> object:
     return value
 
 
-def _catalog_copy() -> list[dict[str, Any]]:
-    return [dict(item) for item in VECTOR_ENGINE_CATALOG]
+def _validate_collection_name(value: str) -> str:
+    if not _COLLECTION_RE.fullmatch(value) or ".." in value:
+        raise ValueError(
+            "collection_name must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ without '..'"
+        )
+    return value
+
+
+def _reject_set_and_clear(secret: pd.SecretStr | None, cleared: bool, field_name: str) -> None:
+    if cleared and secret is not None and secret.get_secret_value().strip():
+        raise ValueError(f"cannot both set and clear {field_name}")
 
 
 type _OptUrl = Annotated[str | None, pd.AfterValidator(validate_cache_endpoint_url)]
-type _CollectionName = Annotated[str, pd.Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")]
+type _CollectionName = Annotated[
+    str,
+    pd.Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"),
+    pd.AfterValidator(_validate_collection_name),
+]
 
 
 class _StorageModel(pd.BaseModel):
@@ -80,16 +77,79 @@ class _StorageModel(pd.BaseModel):
         frozen=True, extra="forbid", allow_inf_nan=False, hide_input_in_errors=True
     )
 
-    @pd.model_validator(mode="after")
-    def _check_invariants(self) -> _StorageModel:
-        if ".." in str(getattr(self, "collection_name", "")):
-            raise ValueError("collection_name must not contain '..'")
-        for key in ("password", "api_key", "auth_headers"):
-            secret = getattr(self, key, None)
-            cleared = bool(getattr(self, f"clear_{key}", False))
-            if cleared and secret is not None and secret.get_secret_value().strip():
-                raise ValueError(f"cannot both set and clear {key}")
-        return self
+
+class VectorEngineCatalogEntry(_StorageModel):
+    """Typed catalog descriptor for one enterprise vector storage engine."""
+
+    engine: VectorEngine
+    label: str
+    status: VectorEngineStatus
+    supports_local: pd.StrictBool
+    supports_cloud: pd.StrictBool
+    requires_endpoint: pd.StrictBool
+    description: str
+
+
+VECTOR_ENGINE_CATALOG: Final[tuple[VectorEngineCatalogEntry, ...]] = (
+    VectorEngineCatalogEntry(
+        engine="sqlite",
+        label="Embedded SQLite",
+        status="supported",
+        supports_local=True,
+        supports_cloud=False,
+        requires_endpoint=False,
+        description="Local SQLite vectors.",
+    ),
+    VectorEngineCatalogEntry(
+        engine="qdrant",
+        label="Qdrant",
+        status="supported",
+        supports_local=True,
+        supports_cloud=True,
+        requires_endpoint=True,
+        description="Local HTTP or Qdrant Cloud HTTPS.",
+    ),
+    VectorEngineCatalogEntry(
+        engine="pgvector",
+        label="pgvector",
+        status="adapter_ready",
+        supports_local=True,
+        supports_cloud=True,
+        requires_endpoint=True,
+        description="PostgreSQL pgvector slot.",
+    ),
+    VectorEngineCatalogEntry(
+        engine="pinecone",
+        label="Pinecone",
+        status="adapter_ready",
+        supports_local=False,
+        supports_cloud=True,
+        requires_endpoint=True,
+        description="Managed Pinecone slot.",
+    ),
+    VectorEngineCatalogEntry(
+        engine="weaviate",
+        label="Weaviate",
+        status="adapter_ready",
+        supports_local=True,
+        supports_cloud=True,
+        requires_endpoint=True,
+        description="Local/Cloud Weaviate slot.",
+    ),
+    VectorEngineCatalogEntry(
+        engine="milvus",
+        label="Milvus",
+        status="adapter_ready",
+        supports_local=True,
+        supports_cloud=True,
+        requires_endpoint=True,
+        description="Local/Cloud Milvus slot.",
+    ),
+)
+
+
+def _catalog_copy() -> list[VectorEngineCatalogEntry]:
+    return list(VECTOR_ENGINE_CATALOG)
 
 
 def format_redacted_dsn(cfg: SqlStorageConfig, *, has_password: bool) -> str:
@@ -182,6 +242,8 @@ def parse_auth_headers(raw: str) -> dict[str, str]:
         k, v = key.strip(), val.strip()
         if not _HDR_RE.fullmatch(k) or not v or _CTRL_RE.search(v):
             raise ValueError("auth_headers contains an invalid header name or value")
+        if k.lower() in _BLOCKED_AUTH_HEADERS:
+            raise ValueError(f"auth_headers must not override reserved header '{k}'")
         headers[k] = v
     return headers
 
@@ -216,8 +278,19 @@ class SqlStorageUpdate(SqlStorageConfig):
     password: pd.SecretStr | None = None
     clear_password: pd.StrictBool = False
 
+    @pd.model_validator(mode="after")
+    def _check_secret_clear(self) -> SqlStorageUpdate:
+        _reject_set_and_clear(self.password, self.clear_password, "password")
+        return self
+
 
 class VectorStorageConfig(_StorageModel):
+    """Vector backend settings; ``engine``/``endpoint_url``/``collection_name`` sync live to cache.
+
+    ``tls_verify`` and ``timeout_seconds`` are persisted and surfaced in connection probes today;
+    runtime Qdrant client transport wiring for those two knobs is tracked in a follow-up task.
+    """
+
     engine: VectorEngine = "sqlite"
     deployment_mode: DeploymentMode = "local"
     endpoint_url: _OptUrl = None
@@ -230,15 +303,27 @@ class VectorStorageView(VectorStorageConfig):
     embedding_fingerprint: str | None = None
     effective_collection_name: str | None = None
     api_key_configured: pd.StrictBool = False
-    available_engines: list[dict[str, Any]] = pd.Field(default_factory=_catalog_copy)
+    available_engines: list[VectorEngineCatalogEntry] = pd.Field(default_factory=_catalog_copy)
 
 
 class VectorStorageUpdate(VectorStorageConfig):
     api_key: pd.SecretStr | None = None
     clear_api_key: pd.StrictBool = False
 
+    @pd.model_validator(mode="after")
+    def _check_secret_clear(self) -> VectorStorageUpdate:
+        _reject_set_and_clear(self.api_key, self.clear_api_key, "api_key")
+        return self
+
 
 class OtelStorageConfig(_StorageModel):
+    """Persisted OpenTelemetry export settings and probe configuration.
+
+    All fields are persisted via CAS and readable through ``StorageAdminService.load_otel_runtime``
+    and probed via ``/api/v1/system/storage/test-connection``. Live OTLP span-exporter runtime
+    wiring into ``observability.py`` is tracked separately in a follow-up task.
+    """
+
     mode: OtelExportMode = "local"
     deployment_mode: DeploymentMode = "local"
     endpoint_url: _OptUrl = None
@@ -259,6 +344,12 @@ class OtelStorageUpdate(OtelStorageConfig):
     clear_api_key: pd.StrictBool = False
     auth_headers: pd.SecretStr | None = None
     clear_auth_headers: pd.StrictBool = False
+
+    @pd.model_validator(mode="after")
+    def _check_secret_clear(self) -> OtelStorageUpdate:
+        _reject_set_and_clear(self.api_key, self.clear_api_key, "api_key")
+        _reject_set_and_clear(self.auth_headers, self.clear_auth_headers, "auth_headers")
+        return self
 
 
 class StorageDocument(_StorageModel):

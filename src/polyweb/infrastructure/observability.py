@@ -73,7 +73,6 @@ from polyweb.models.observability import (
     sanitize_cache_code,
 )
 from polyweb.models.projects import ProjectTracePolicy
-from polyweb.models.storage_admin import OtelStorageConfig
 
 logger = logging.getLogger(__name__)
 
@@ -1019,9 +1018,7 @@ class _SnapshotBatchSpanProcessor(SpanProcessor):
         self._exporter.shutdown()
 
 
-def build_span_processors(
-    settings: Settings, database: Path, *, otel_config: OtelStorageConfig | None = None
-) -> list[SpanProcessor]:
+def build_span_processors(settings: Settings, database: Path) -> list[SpanProcessor]:
     """Return the span processors for the configured exporter seam.
 
     Today: ``database`` -> batch export into the local ``trace_spans`` table,
@@ -1029,8 +1026,6 @@ def build_span_processors(
     registered here and nowhere else.
     """
 
-    if otel_config is not None and otel_config.mode in ("none", "otlp"):
-        return []
     if settings.otel_processor != "database":
         return []
     # Imported lazily so the facade stays importable without the SQLite
@@ -1040,9 +1035,7 @@ def build_span_processors(
     return [_SnapshotBatchSpanProcessor(SQLiteSpanExporter(database))]
 
 
-def build_observability(
-    settings: Settings, *, database: Path | None, otel_config: OtelStorageConfig | None = None
-) -> ObservabilityRuntime:
+def build_observability(settings: Settings, *, database: Path | None) -> ObservabilityRuntime:
     """Build the app-scoped runtime, or the no-op runtime when unavailable.
 
     Called by ``create_app`` once a trace database is known. A processor
@@ -1053,7 +1046,7 @@ def build_observability(
     if database is None:
         return NO_OP_OBSERVABILITY
     try:
-        processors = build_span_processors(settings, database, otel_config=otel_config)
+        processors = build_span_processors(settings, database)
     except Exception:
         logger.warning("could not build the trace exporter; tracing disabled", exc_info=False)
         return NO_OP_OBSERVABILITY

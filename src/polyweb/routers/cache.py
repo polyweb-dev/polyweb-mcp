@@ -57,6 +57,7 @@ _DOMAIN_ERRORS: Final[tuple[type[Exception], ...]] = (
     AuthorizationDenied,
     ss.SettingsConflict,
     ce.ResourceConflict,
+    ss.SettingsCorrupt,
     ss.SettingsStorageUnavailable,
     ce.ControlStorageUnavailable,
     ss.SettingsNotFound,
@@ -144,6 +145,11 @@ def _domain_error_response(exc: Exception) -> JSONResponse:
     if isinstance(exc, (ss.SettingsConflict, ce.ResourceConflict)):
         body = {"detail": {"code": exc.code, "message": str(exc)}}
         return JSONResponse(status_code=status.HTTP_409_CONFLICT, content=body)
+    if isinstance(exc, ss.SettingsCorrupt):
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "stored settings are corrupt"},
+        )
     if isinstance(exc, (ss.SettingsStorageUnavailable, ce.ControlStorageUnavailable)):
         detail = cache_admin.sanitize_detail(str(exc), fallback="cache service unavailable")
         return JSONResponse(status_code=_503, content={"detail": detail})
@@ -153,7 +159,7 @@ def _domain_error_response(exc: Exception) -> JSONResponse:
     return JSONResponse(status_code=422, content={"detail": detail})
 
 
-class _SecretSafeRoute(APIRoute):
+class SecretSafeRoute(APIRoute):
     """APIRoute subclass that redacts 422 validation errors and translates domain errors."""
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[object, object, Response]]:
@@ -168,6 +174,9 @@ class _SecretSafeRoute(APIRoute):
                 return _domain_error_response(exc)
 
         return _safe_handler
+
+
+_SecretSafeRoute = SecretSafeRoute
 
 
 def resolve_cache_repository(request: Request) -> SQLiteRepository:
@@ -278,7 +287,7 @@ async def run_cache_cleanup(
     return result
 
 
-def _reload_callback(cache: CacheService | None) -> cache_admin.ConfigUpdatedCallback | None:
+def resolve_reload_callback(cache: CacheService | None) -> cache_admin.ConfigUpdatedCallback | None:
     if cache is None:
         return None
     if isinstance(cache, _ConfigReloadable):
@@ -287,6 +296,9 @@ def _reload_callback(cache: CacheService | None) -> cache_admin.ConfigUpdatedCal
     if isinstance(semantic, _RuntimeInvalidatable):
         return lambda _doc: semantic.invalidate_runtime()
     return None
+
+
+_reload_callback = resolve_reload_callback
 
 
 async def _invalidate_aux(cache: CacheService | None) -> None:
@@ -300,7 +312,7 @@ async def _invalidate_aux(cache: CacheService | None) -> None:
             _LOGGER.warning("cache_router.invalidate_aux_failed; continuing", exc_info=True)
 
 
-def _resolve_cache_db_path(cache: CacheService | None, repository: SQLiteRepository) -> Path | None:
+def resolve_cache_db_path(cache: CacheService | None, repository: SQLiteRepository) -> Path | None:
     store_path = getattr(getattr(cache, "_store", None), "database_path", None)
     if isinstance(store_path, Path):
         return store_path
@@ -310,9 +322,15 @@ def _resolve_cache_db_path(cache: CacheService | None, repository: SQLiteReposit
     return resolve_cache_database_path(repo_path, explicit_cache_database=get_settings().cache_db)
 
 
-def _resolve_cache_http_client(request: Request) -> httpx.AsyncClient | None:
+_resolve_cache_db_path = resolve_cache_db_path
+
+
+def resolve_cache_http_client(request: Request) -> httpx.AsyncClient | None:
     client = getattr(request.app.state, "cache_http_client", None)
     return client if isinstance(client, httpx.AsyncClient) else None
+
+
+_resolve_cache_http_client = resolve_cache_http_client
 
 
 system_cache_router = APIRouter(
@@ -473,6 +491,7 @@ def register_cache_routes(app: FastAPI) -> None:
 __all__ = [
     "CachePrincipal",
     "MetricsWindowHours",
+    "SecretSafeRoute",
     "_SecretSafeRoute",
     "flush_cache_telemetry",
     "load_system_cache_policy",
@@ -481,9 +500,12 @@ __all__ = [
     "register_cache_routes",
     "require_cache_service",
     "resolve_allow_private_endpoints",
+    "resolve_cache_db_path",
+    "resolve_cache_http_client",
     "resolve_cache_repository",
     "resolve_cache_service",
     "resolve_metrics_store",
+    "resolve_reload_callback",
     "resolve_secret_store",
     "run_cache_cleanup",
     "system_cache_router",

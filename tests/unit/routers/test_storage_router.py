@@ -1,4 +1,4 @@
-"""Unit tests for the system storage HTTP router and _SecretSafeRoute scrubbing."""
+"""Unit tests for the system storage HTTP router and SecretSafeRoute scrubbing."""
 
 from __future__ import annotations
 
@@ -107,6 +107,8 @@ async def test_storage_routes_crud_probe_and_error_mapping(
         ) -> sa.StorageConfigResponse:
             if body.expected_revision == 99:
                 raise ss.SettingsRevisionConflict()
+            if body.expected_revision == 77:
+                raise ValueError("bad postgresql://u:raw-secret-77@db.io/app raw-secret-77")
             return _CFG_RESP.model_copy(update={"revision": body.expected_revision + 1})
 
         async def test_connection(
@@ -122,6 +124,18 @@ async def test_storage_routes_crud_probe_and_error_mapping(
         assert r_put.status_code == 200 and r_put.json()["revision"] == 2
         r_conflict = await cli.put(f"{_BASE}/config", json={"expected_revision": 99, "sql": {}})
         assert r_conflict.status_code == 409
+        r_val = await cli.put(
+            f"{_BASE}/config",
+            json={
+                "expected_revision": 77,
+                "sql": {"password": "raw-secret-77"},
+                "vector": {"api_key": "vec-secret-77"},
+                "otel": {"api_key": "otel-secret-77", "auth_headers": "X-Tok: hdr-77"},
+            },
+        )
+        assert r_val.status_code == 422
+        assert "raw-secret-77" not in r_val.text
+        assert "[DSN]" in r_val.text
         r_probe = await cli.post(f"{_BASE}/test-connection", json={"pillar": "sql"})
         assert r_probe.status_code == 200 and r_probe.json()["ok"] is True
 
@@ -132,6 +146,16 @@ async def test_storage_routes_crud_probe_and_error_mapping(
     monkeypatch.setattr(svc, "StorageAdminService", _DeniedService)
     async with _client(_app()) as cli:
         assert (await cli.get(f"{_BASE}/config")).status_code == 403
+
+    class _CorruptService(_StubService):
+        async def get_config(self, _p: UserPrincipal) -> sa.StorageConfigResponse:
+            raise ss.SettingsCorrupt("corrupt storage settings")
+
+    monkeypatch.setattr(svc, "StorageAdminService", _CorruptService)
+    async with _client(_app()) as cli:
+        r_corrupt = await cli.get(f"{_BASE}/config")
+        assert r_corrupt.status_code == 500
+        assert "corrupt" in r_corrupt.text
 
 
 @pytest.mark.asyncio
