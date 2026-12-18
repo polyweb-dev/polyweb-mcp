@@ -8,7 +8,9 @@ import {
   type ProjectModelsConfigUpdate, type SystemModelsConfig, type SystemModelsConfigResponse, type SystemModelsConfigUpdate,
 } from "../model/modelsTypes"
 
-const SYSTEM_PATH = "/api/v1/system/models"
+const SYSTEM_CONFIG_PATH = "/api/v1/system/models/config"
+const SYSTEM_DISCOVER_PATH = "/api/v1/system/models/discover"
+const SYSTEM_TEST_PATH = "/api/v1/system/models/test-connection"
 // Readers return undefined for a present value of the wrong type, which marks the whole payload invalid.
 type Read<T> = T | undefined
 const req = <T>(v: T | null): Read<T> => (v === null ? undefined : v)
@@ -104,13 +106,13 @@ const json = (method: "PUT" | "POST", body: unknown, signal?: AbortSignal): Requ
 const projectPath = (projectId: string) => `/api/v1/projects/${encodeURIComponent(projectId)}/models/config`
 
 export const getSystemModelsConfig = (signal?: AbortSignal): Promise<SystemModelsConfigResponse> =>
-  send(`${SYSTEM_PATH}/config`, decodeSystemResponse, "system models config", signal ? { signal } : {})
+  send(SYSTEM_CONFIG_PATH, decodeSystemResponse, "system models config", signal ? { signal } : {})
 export const updateSystemModelsConfig = (update: SystemModelsConfigUpdate): Promise<SystemModelsConfigResponse> =>
-  send(`${SYSTEM_PATH}/config`, decodeSystemResponse, "system models config", json("PUT", update))
+  send(SYSTEM_CONFIG_PATH, decodeSystemResponse, "system models config", json("PUT", update))
 export const discoverModels = (request: ModelDiscoveryRequest, signal?: AbortSignal): Promise<ModelDiscoveryResponse> =>
-  send(`${SYSTEM_PATH}/discover`, decodeDiscovery, "model discovery", json("POST", request, signal))
+  send(SYSTEM_DISCOVER_PATH, decodeDiscovery, "model discovery", json("POST", request, signal))
 export const testModelConnection = (request: ModelConnectionTestRequest): Promise<ModelConnectionTestResponse> =>
-  send(`${SYSTEM_PATH}/test-connection`, decodeConnectionTest, "model connection test", json("POST", request))
+  send(SYSTEM_TEST_PATH, decodeConnectionTest, "model connection test", json("POST", request))
 export const getProjectModelsConfig = (projectId: string, signal?: AbortSignal): Promise<ProjectModelsConfig> =>
   send(projectPath(projectId), decodeProjectConfig, "project models config", signal ? { signal } : {})
 export const updateProjectModelsConfig = (projectId: string, update: ProjectModelsConfigUpdate): Promise<ProjectModelsConfig> =>

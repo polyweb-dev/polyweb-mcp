@@ -1,4 +1,4 @@
-/** Wire contracts for the shared Model & Intelligence Registry (`/api/v1/system/models/*`, `/api/v1/projects/{id}/models/config`). */
+/** Wire contracts for the shared Model & Intelligence Registry system and project endpoints. */
 
 export const CAPABILITY_SLOTS = ["embedding", "rerank", "decisions", "llm"] as const
 /** One model capability slot; `llm` is reserved and not edited in the UI yet. */
