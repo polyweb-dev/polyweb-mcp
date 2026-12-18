@@ -713,3 +713,55 @@ async def test_secret_only_vault_bump_audit_and_resolution_cache_rollback_consis
         assert after_fresh == after_cached
     finally:
         await boot.repository.close()
+
+
+@pytest.mark.asyncio
+async def test_transactional_settings_read_and_mutate_in_session(tmp_path: Path) -> None:
+    """In-session reads and mutate_system_settings_document enforce CAS and audit changes."""
+
+    boot = await bootstrap_fresh_alpha(tmp_path / "settings-tx-helpers.db")
+    try:
+        admin = temp_principal(boot.admin_user)
+        project_id = boot.default_project.id
+        service = SettingsService(boot.repository)
+
+        async def _transform(
+            _session: AsyncSession,
+            current: SystemSettingsDocument,
+        ) -> tuple[SystemSettingsDocument, list[str]]:
+            next_cache = current.cache.model_copy(
+                update={
+                    "lookup_timeout_ms": 325,
+                    "vault_revision": current.cache.vault_revision + 1,
+                }
+            )
+            return current.model_copy(update={"cache": next_cache}), ["models.embedding"]
+
+        saved = await service.mutate_system_settings_document(
+            admin, expected_revision=0, transform=_transform
+        )
+        assert saved.revision == 1
+        assert saved.cache.lookup_timeout_ms == 325
+        assert saved.cache.vault_revision == 1
+
+        with pytest.raises(SettingsRevisionConflict):
+            await service.mutate_system_settings_document(
+                admin, expected_revision=0, transform=_transform
+            )
+
+        async with boot.repository.session() as session:
+            sys_doc = await service.read_system_settings_in_session(session, admin)
+            proj_doc, proj_rev, proj_sys = await service.read_project_settings_document_in_session(
+                session, admin, project_id
+            )
+            events = await AuditRepository(session).list_system_events(account_id=boot.account_id)
+
+        assert sys_doc.revision == 1
+        assert proj_rev == 0
+        assert proj_doc.revision == 1
+        assert proj_sys.revision == 1
+        assert events[0].detail["revision"] == 1
+        assert "cache.vault_revision" in events[0].detail["fields"]
+        assert "models.embedding" in events[0].detail["fields"]
+    finally:
+        await boot.repository.close()
