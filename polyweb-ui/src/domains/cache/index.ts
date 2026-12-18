@@ -19,7 +19,7 @@ export {
   CLASSIFIER_PRESETS, EMBEDDING_PRESETS, RERANK_BACKEND_OPTIONS, RERANK_PRESETS,
   classifierBackendLabel, classifierOptions, matchClassifierPreset, matchEmbeddingPreset, matchRerankPreset, rerankBackendLabel,
 } from "./model/cacheModelCatalog"
-export { ENDPOINT_URL_ERROR, formatMs, humanizeCacheText, isValidEndpointUrl, redactSecrets } from "./model/cacheText"
+export { humanizeCacheText } from "./model/cacheText"
 export { CachePresetSelect } from "./ui/CachePresetSelect"
 export { CacheSecretSlot } from "./ui/CacheSecretSlot"
 export { CacheTestBadge } from "./ui/CacheTestBadge"
