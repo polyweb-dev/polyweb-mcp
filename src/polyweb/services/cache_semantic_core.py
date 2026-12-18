@@ -219,19 +219,41 @@ def _hash_parts(parts: object) -> str:
 def compute_core_runtime_key(
     cfg: RuntimeConfigSource, *, allow_private_endpoints: bool = True
 ) -> str:
-    k = SemanticRuntimeKey.from_config(cfg, allow_private_endpoints=allow_private_endpoints)
+    cfg_priv = getattr(cfg, "allow_private_endpoints", True)
+    eff_priv = (
+        allow_private_endpoints and cfg_priv
+        if isinstance(allow_private_endpoints, bool) and isinstance(cfg_priv, bool)
+        else allow_private_endpoints
+    )
+    k = SemanticRuntimeKey.from_config(cfg, allow_private_endpoints=eff_priv)
+    emb_t = getattr(cfg, "embedding_timeout_ms", 5000)
     return _hash_parts(
-        (k.backend, k.qdrant, k.embedding, k.allow_private_endpoints, k.vault_revision)
+        (k.backend, k.qdrant, k.embedding, emb_t, k.allow_private_endpoints, k.vault_revision)
     )
 
 
 def compute_aux_runtime_key(cfg: _Pol, *, allow_private_endpoints: bool = True) -> str:
-    k = SemanticRuntimeKey.from_config(cfg, allow_private_endpoints=allow_private_endpoints)
+    eff_priv = (
+        allow_private_endpoints and cfg.allow_private_endpoints
+        if isinstance(allow_private_endpoints, bool)
+        else allow_private_endpoints
+    )
+    k = SemanticRuntimeKey.from_config(cfg, allow_private_endpoints=eff_priv)
     r = cfg.rerank_vault_slot
     c = cfg.classifier_vault_slot
     rs = r if r is not None else vault_slot_name("rerank", k.vault_revision)
     cs = c if c is not None else vault_slot_name("classifier", k.vault_revision)
-    return _hash_parts((k.rerank, rs, k.classifier, cs, k.allow_private_endpoints))
+    return _hash_parts(
+        (
+            k.rerank,
+            cfg.rerank_timeout_ms,
+            rs,
+            k.classifier,
+            cfg.classifier_timeout_ms,
+            cs,
+            k.allow_private_endpoints,
+        )
+    )
 
 
 def _dedupe_channel[MatchT: (cm.SemanticMatch, cm.SparseMatch)](

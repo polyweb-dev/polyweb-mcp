@@ -147,7 +147,8 @@ def _from_leg(src: object, slot: mr.ActiveCapabilitySlot, vs: str | None, orig: 
     en = be != "none"
     dims = getattr(src, "embedding_dimensions", None) if slot == "embedding" else None
     pid, mode = infer_preset_and_mode(slot, be, u)
-    t_ms = _DECISIONS_DEFAULT_TIMEOUT_MS if slot == "decisions" else 5000
+    default_t_ms = _DECISIONS_DEFAULT_TIMEOUT_MS if slot == "decisions" else 5000
+    t_ms = getattr(src, f"{px}_timeout_ms", default_t_ms)
     a = {"enabled": en, "deployment_mode": mode, "provider_preset": pid, "backend": be}
     b = {
         "base_url": u,
