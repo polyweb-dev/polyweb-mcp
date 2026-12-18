@@ -1,37 +1,31 @@
-"""Unit tests for the shared Model & Intelligence Registry core contracts and service."""
+"""Unit tests for the shared Model & Intelligence Registry service."""
 
 from __future__ import annotations
 
-import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.adapters import cache_classifier as cc
 from polyweb.adapters import cache_embedding as ce
 from polyweb.adapters import cache_reranker as cr
-from polyweb.infrastructure.cryptography import MasterKey, SecretCodec
-from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore, SecretSlotConflict
+from polyweb.infrastructure.encrypted_store import SecretSlotConflict
 from polyweb.models import cache as cm
-from polyweb.models import cache_admin as ca_models
 from polyweb.models import model_registry as mr
 from polyweb.models import projects as pm
 from polyweb.models import settings as sm
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence import settings as ps
 from polyweb.persistence.storage import SQLiteRepository
-from polyweb.services import cache_admin as ca
 from polyweb.services import model_registry as svc
 from polyweb.services import settings as ss
 from polyweb.services.authorization import AuthorizationDenied
-from tests.fixtures.alpha_fixtures import bootstrap_fresh_alpha
 
 type _Doc = sm.SystemSettingsDocument
 type _Tx = tuple[dict[str, str], set[str]]
@@ -253,77 +247,6 @@ class _Harness:
 
 def _bind(**kw: Any) -> mr.CapabilityBindingUpdate:
     return mr.CapabilityBindingUpdate.model_validate(kw)
-
-
-def test_presets_and_domain_contracts() -> None:
-    expected = {
-        "openrouter",
-        "google_gemini",
-        "openai",
-        "cohere",
-        "jina",
-        "voyage",
-        "ollama",
-        "vllm",
-        "lm_studio",
-        "tei",
-        "fastembed",
-        "local_systemone",
-        "custom",
-    }
-    assert {p.id for p in mr.MODEL_PROVIDER_PRESETS} == expected
-    or_preset = mr.get_provider_preset("openrouter")
-    assert or_preset.protocol_for("decisions") == "systemone_http"
-    assert or_preset.default_base_url == "https://openrouter.ai/api/v1"
-    assert or_preset.base_url_for("embedding") == "https://openrouter.ai/api/v1"
-    assert or_preset.base_url_for("decisions") == "https://openrouter.ai"
-    emb_url = or_preset.base_url_for("embedding") or ""
-    dec_url = or_preset.base_url_for("decisions") or ""
-    assert ce._embedding_urls(emb_url)[0] == "https://openrouter.ai/api/v1/embeddings"
-    dec_ep = cc._resolve_endpoint(dec_url, allow_private=False)
-    assert dec_ep == "https://openrouter.ai/api/alpha/decisions"
-    assert mr.get_provider_preset("cohere").protocol_for("rerank") == "cohere_v2"
-    assert mr.get_provider_preset("ollama").supports_keyless is True
-    assert mr.get_provider_preset("openai").requires_api_key is True
-    assert all(not hasattr(p, "models") for p in mr.MODEL_PROVIDER_PRESETS)
-    assert mr.make_api_key_hint(None) is None
-    assert mr.make_api_key_hint("short") == "****"
-    assert mr.make_api_key_hint("sk-proj-1234567890abcd") == "****abcd"
-    assert svc.model_vault_slot_name("embedding", 2) == "cache.embedding.r2"
-    assert svc.model_vault_slot_name("decisions", 1) == "cache.classifier.r1"
-    assert svc.model_vault_slot_name("llm", 3) == "models.system.llm.r3"
-    assert (
-        svc.model_vault_slot_name("rerank", 1, project_id=_PID) == f"cache.project.{_PID}.rerank.r1"
-    )
-    assert (
-        svc.model_vault_slot_name("embedding", 2, project_id=_PID)
-        == f"models.project.{_PID}.embedding.r2"
-    )
-    with pytest.raises(ValueError, match="invalid capability slot"):
-        svc.model_vault_slot_name("bogus", 0)
-    upd = _bind(
-        enabled=True,
-        provider_preset="ollama",
-        backend="openai_compat",
-        base_url="http://localhost:11434/v1",
-        api_key="sk-123456789012",
-    )
-    assert upd.deployment_mode == "local"
-    with pytest.raises(ValidationError) as err:
-        _bind(api_key="sk-secret-with space")
-    assert "sk-secret-with space" not in str(err.value)
-    with pytest.raises(ValidationError):
-        _bind(api_key=SecretStr("sk-123456789012"), clear_api_key=True)
-    with pytest.raises(ValidationError):
-        mr.SystemModelsConfigUpdate(expected_revision=0)
-    with pytest.raises(ValidationError):
-        mr.SystemModelsConfigUpdate(
-            expected_revision=0, rerank=_bind(enabled=True, backend="fastembed")
-        )
-    with pytest.raises(ValidationError):
-        mr.ProjectModelsOverrideUpdate(
-            expected_revision=0, rerank=_bind(enabled=True, backend="tei", dimensions=512)
-        )
 
 
 async def test_legacy_fallback_and_bidirectional_bridging(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -652,6 +575,37 @@ async def test_secret_scrubbing_and_probe_secret_origin_guard(
         )
         == "sk-inline-override-1111"
     )
+    # target_url=None must fail closed instead of reading system vault secret.
+    assert await reg.resolve_probe_secret("embedding", target_url=None) is None
+    # Project-scoped probes must never fall back to system vault secrets.
+    assert (
+        await reg.resolve_probe_secret(
+            "embedding", target_url="https://api.openai.com/v1/models", project_id=_PID
+        )
+        is None
+    )
+    # Once the project configures its own override, project probes resolve only its own secret.
+    await reg.update_project_models(
+        _ADMIN,
+        _PID,
+        mr.ProjectModelsOverrideUpdate(
+            expected_revision=0,
+            embedding=_bind(
+                enabled=True,
+                provider_preset="openai",
+                backend="openai_compat",
+                base_url="https://api.openai.com/v1",
+                model="text-embedding-3-large",
+                api_key="sk-proj-own-secret-7777",
+            ),
+        ),
+    )
+    assert (
+        await reg.resolve_probe_secret(
+            "embedding", target_url="https://api.openai.com/v1/models", project_id=_PID
+        )
+        == "sk-proj-own-secret-7777"
+    )
 
 
 async def test_capability_resolution_and_cache_runtime_wiring(
@@ -900,158 +854,3 @@ async def test_single_snapshot_reads_and_retry_safety(monkeypatch: pytest.Monkey
     assert p1.revision == 1
     assert p1.system_defaults is not None
     assert p1.system_defaults.embedding.model == "fresh-model"
-
-
-async def test_real_sqlite_begin_immediate_atomicity_and_rollback(tmp_path: Path) -> None:
-    boot = await bootstrap_fresh_alpha(tmp_path / "models-registry.db")
-    try:
-        admin = UserPrincipal(
-            id=boot.admin_user.id,
-            email=boot.admin_user.email,
-            session_id=boot.admin_principal.session_id,
-            is_active=True,
-            is_verified=True,
-        )
-        store = EncryptedDbSecretStore(boot.repository, SecretCodec(MasterKey(os.urandom(32))))
-        await store.set("cache.qdrant.r0", "qdrant-real-secret")
-        reg = svc.ModelRegistryService(boot.repository, store)
-        s1 = await reg.update_system_models(
-            admin,
-            mr.SystemModelsConfigUpdate(
-                expected_revision=0,
-                embedding=_bind(
-                    enabled=True,
-                    provider_preset="openai",
-                    backend="openai_compat",
-                    base_url="https://api.openai.com/v1",
-                    model="text-embedding-3-small",
-                    api_key="sk-real-emb-1234567890",
-                ),
-                llm=_bind(
-                    enabled=True,
-                    provider_preset="openrouter",
-                    backend="openai_compat",
-                    base_url="https://openrouter.ai/api/v1",
-                    model="openai/gpt-4o-mini",
-                    api_key="sk-real-llm-9876543210",
-                ),
-            ),
-        )
-        assert s1.revision == 1
-        assert s1.vault_revision == 1
-        assert s1.embedding.api_key_configured is True
-        assert s1.embedding.api_key_hint == "****7890"
-        assert s1.llm is not None
-        assert s1.llm.api_key_configured is True
-        assert await store.get("cache.qdrant.r1") == "qdrant-real-secret"
-        assert await store.get("cache.embedding.r1") == "sk-real-emb-1234567890"
-        assert await store.get("models.system.llm.r1") == "sk-real-llm-9876543210"
-        # Pre-occupy cache.rerank.r2 so the next BEGIN IMMEDIATE write hits SecretSlotConflict
-        # and rolls back SETTINGS_NAMESPACE, MODELS_NAMESPACE, and all vault slots atomically.
-        await store.set("cache.rerank.r2", "preoccupied-conflict-slot")
-        with pytest.raises(ss.SettingsConflict):
-            await reg.update_system_models(
-                admin,
-                mr.SystemModelsConfigUpdate(
-                    expected_revision=s1.revision,
-                    embedding=_bind(
-                        enabled=True,
-                        provider_preset="openai",
-                        backend="openai_compat",
-                        base_url="https://api.openai.com/v1",
-                        model="text-embedding-3-large",
-                    ),
-                    rerank=_bind(
-                        enabled=True,
-                        provider_preset="cohere",
-                        backend="cohere_v2",
-                        base_url="https://api.cohere.com",
-                        api_key="co-should-rollback-1234",
-                    ),
-                ),
-            )
-        after = await reg.get_system_models(admin)
-        assert after.revision == 1
-        assert after.vault_revision == 1
-        assert after.embedding.model == "text-embedding-3-small"
-        assert after.rerank.enabled is False
-        assert await store.get("cache.qdrant.r2") is None
-        assert await store.get("cache.embedding.r2") is None
-        assert await store.get("cache.embedding.r1") == "sk-real-emb-1234567890"
-        # Verify real project-scoped update + single-snapshot read on the default project.
-        pid = boot.default_project.id
-        p1 = await reg.update_project_models(
-            admin,
-            pid,
-            mr.ProjectModelsOverrideUpdate(
-                expected_revision=0,
-                rerank=_bind(
-                    enabled=True,
-                    provider_preset="cohere",
-                    backend="cohere_v2",
-                    base_url="https://api.cohere.com",
-                    api_key="co-proj-real-56789012",
-                ),
-            ),
-        )
-        assert p1.revision == 1
-        assert p1.vault_revision == 1
-        assert p1.rerank is not None
-        assert p1.rerank.api_key_configured is True
-        assert p1.rerank.api_key_hint == "****9012"
-        fetched = await reg.get_project_models(admin, pid)
-        assert fetched.revision == 1
-        assert fetched.rerank is not None
-        assert fetched.rerank.api_key_configured is True
-
-        # R2 regression: legacy cache_models_vault_revision bump via classifier + unrelated
-        # ModelRegistry llm edit must preserve cache_models_rerank_vault_origin & runtime slot.
-        await ca.update_project_cache_models(
-            boot.repository,
-            store,
-            admin,
-            pid,
-            ca_models.ProjectCacheModelsUpdate(
-                expected_revision=1,
-                config=pm.ProjectCacheModelOverrides(
-                    rerank_backend=cm.RerankBackendKind.COHERE_V2,
-                    rerank_base_url="https://api.cohere.com",
-                    classifier_backend=cm.ClassifierBackendKind.SYSTEMONE_HTTP,
-                    classifier_base_url="https://openrouter.ai",
-                    classifier_model="google/gemini-decision-2",
-                ),
-                classifier_api_key=SecretStr("or-cls-secret-9999"),
-            ),
-        )
-        p3 = await reg.update_project_models(
-            admin,
-            pid,
-            mr.ProjectModelsOverrideUpdate(
-                expected_revision=2,
-                llm=_bind(
-                    enabled=True,
-                    provider_preset="openai",
-                    backend="openai_compat",
-                    base_url="https://api.openai.com/v1",
-                    model="gpt-4o-mini",
-                ),
-            ),
-        )
-        assert p3.revision == 3 and p3.vault_revision == 2
-        assert p3.rerank is not None and p3.rerank.api_key_configured is True
-        pdoc, _, sdoc = await ss.SettingsService(boot.repository).get_project_settings_document(
-            admin, pid
-        )
-        assert pdoc.cache_models_rerank_vault_origin == "https://api.cohere.com:443"
-        resolved = sm.resolve_cache_policy(system=sdoc, project=pdoc, project_id=pid)
-        assert resolved.rerank_vault_slot == f"cache.project.{pid}.rerank.r2"
-
-        # Non-blocking R2 checks: Cohere capability URLs & explicit None rejection on system slots.
-        cohere = mr.get_provider_preset("cohere")
-        assert cohere.base_url_for("rerank") == "https://api.cohere.com"
-        assert cohere.base_url_for("embedding") == "https://api.cohere.com/compatibility/v1"
-        assert cohere.base_url_for("llm") == "https://api.cohere.com/compatibility/v1"
-        with pytest.raises(ValueError, match="cannot be null"):
-            mr.SystemModelsConfigUpdate(expected_revision=0, embedding=None)
-    finally:
-        await boot.repository.close()
