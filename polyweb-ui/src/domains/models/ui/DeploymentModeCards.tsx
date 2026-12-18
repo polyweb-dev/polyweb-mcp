@@ -25,19 +25,19 @@ export function DeploymentModeCards({ name, value, available, disabled = false, 
           <label
             key={mode}
             className={cn(
-              "flex items-center gap-3 px-4 py-3 transition-colors motion-reduce:transition-none has-[:focus-visible]:bg-[var(--elevated)]",
+              "flex items-center gap-3 px-4 py-3 transition-colors motion-reduce:transition-none has-[:focus-visible]:bg-[var(--elevated)] has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-[var(--signal)]/60",
               selected ? "bg-[color-mix(in_srgb,var(--signal)_7%,transparent)]" : "hover:bg-[var(--elevated)]",
               off ? "cursor-not-allowed opacity-50" : "cursor-pointer"
             )}
           >
-            <input type="radio" name={name} value={mode} checked={selected} disabled={off} onChange={() => onChange(mode)} className="peer sr-only" />
+            <input type="radio" name={name} value={mode} checked={selected} disabled={off} onChange={() => onChange(mode)} className="sr-only" />
             <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--muted)]">
               <Icon className="size-4" strokeWidth={1.75} />
             </span>
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-strong)]">
                 {copy.label}
-                {selected && <Tag tone="accent">Active</Tag>}
+                {selected && <span aria-hidden="true"><Tag tone="accent">Active</Tag></span>}
               </span>
               <span className="block text-[12px] text-[var(--muted)]">{available.has(mode) ? copy.description : "No providers for this capability"}</span>
             </span>

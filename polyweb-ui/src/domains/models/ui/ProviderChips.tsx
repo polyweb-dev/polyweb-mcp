@@ -12,6 +12,7 @@ export interface ProviderChipsProps {
 
 /** Provider pills for the active capability and mode; picking one prefills its protocol and endpoint. */
 export function ProviderChips({ presets, value, disabled = false, onSelect }: ProviderChipsProps) {
+  if (presets.length === 0) return null
   return (
     <div role="group" aria-label="Provider" className="flex flex-wrap gap-2">
       {presets.map((preset) => {

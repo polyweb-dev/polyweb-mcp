@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest"
 import {
-  applyEnabled, countDraftChanges, draftFromBinding, embeddingFingerprintChanges,
-  isBindingActive, toBindingUpdate, validateDraft,
+  applyEnabled, applyMode, applyPreset, countDraftChanges, draftFromBinding,
+  embeddingFingerprintChanges, endpointProtocols, isBindingActive, presetBaseUrl,
+  storedKeyWillDrop, toBindingUpdate, validateDraft,
 } from "./bindingDraft"
 import type { CapabilityBinding, ModelProviderPreset } from "./modelsTypes"
 
@@ -25,7 +26,7 @@ const PRESETS = [OPENROUTER, TEI]
 const BINDING: CapabilityBinding = {
   enabled: true, deployment_mode: "cloud", provider_preset: "openrouter", backend: "openai_compat",
   base_url: "https://openrouter.ai/api/v1", model: "baai/bge-m3", dimensions: 1024, timeout_ms: 5000,
-  api_key_configured: true, api_key_hint: "****1234", vault_slot: "cache.embedding.r1", vault_origin: "https://openrouter.ai",
+  api_key_configured: true, api_key_hint: "****1234", vault_slot: "cache.embedding.r1", vault_origin: "https://openrouter.ai:443",
 }
 
 describe("bindingDraft core helpers", () => {
@@ -52,6 +53,7 @@ describe("bindingDraft core helpers", () => {
   it("validates URLs and dimensions, counts changes, detects fingerprint shifts, and builds updates", () => {
     const draft = draftFromBinding(BINDING)
     expect(validateDraft(draft, "embedding")).toEqual({})
+    expect(validateDraft({ ...draft, base_url: "" }, "embedding")).toMatchObject({ base_url: expect.any(String) })
     expect(validateDraft({ ...draft, base_url: "not-a-url", dimensions: "1e3" }, "embedding")).toMatchObject({
       base_url: expect.any(String), dimensions: expect.any(String),
     })
@@ -65,10 +67,8 @@ describe("bindingDraft core helpers", () => {
   })
 })
 
-import { applyPreset, endpointProtocols, presetBaseUrl, storedKeyWillDrop } from "./bindingDraft"
-
 describe("bindingDraft endpoint & key-drop helpers", () => {
-  it("lists endpoint protocols, resolves capability base URLs, and switches presets safely", () => {
+  it("lists endpoint protocols, resolves capability base URLs, and resets clear_api_key on switch", () => {
     expect(endpointProtocols("embedding")).toEqual(["openai_compat", "tei"])
     expect(endpointProtocols("rerank")).toEqual(["tei", "cohere_v2", "openai_compat"])
     expect(endpointProtocols("decisions")).toEqual(["systemone_http"])
@@ -76,22 +76,32 @@ describe("bindingDraft endpoint & key-drop helpers", () => {
     expect(presetBaseUrl(OPENROUTER, "embedding")).toBe("https://openrouter.ai/api/v1")
     expect(presetBaseUrl(null, "rerank")).toBeNull()
 
-    const typed = { ...draftFromBinding(BINDING), api_key: "sk-draft", model: "baai/bge-m3" }
-    expect(applyPreset(typed, TEI, "rerank")).toMatchObject({ provider_preset: "tei", api_key: "", model: "" })
+    const typed = { ...draftFromBinding(BINDING), api_key: "sk-draft", clear_api_key: true, model: "baai/bge-m3" }
+    expect(applyPreset(typed, TEI, "rerank")).toMatchObject({ provider_preset: "tei", api_key: "", clear_api_key: false, model: "" })
+    expect(applyMode(typed, "self_hosted", PRESETS, "rerank")).toMatchObject({ provider_preset: "tei", clear_api_key: false })
     expect(applyPreset(typed, OPENROUTER, "rerank")).toBe(typed)
   })
 
-  it("detects stored vault key drop across default URLs, origin shifts, and malformed URLs", () => {
-    const saved = { ...BINDING, base_url: null, vault_origin: "https://openrouter.ai" }
-    const draft = draftFromBinding(saved)
-    expect(storedKeyWillDrop(null, draft, null)).toBe(false)
-    expect(storedKeyWillDrop({ ...saved, api_key_configured: false }, draft, null)).toBe(false)
-    expect(storedKeyWillDrop(saved, { ...draft, api_key: "sk-new" }, null)).toBe(false)
-    expect(storedKeyWillDrop(saved, { ...draft, clear_api_key: true }, null)).toBe(false)
-    expect(storedKeyWillDrop(saved, draft, "https://openrouter.ai")).toBe(false)
-    expect(storedKeyWillDrop(saved, { ...draft, base_url: "https://other.example/v1" }, "https://openrouter.ai")).toBe(true)
-    expect(storedKeyWillDrop(saved, { ...draft, base_url: "ftp://bad.example" }, null)).toBe(true)
-    expect(storedKeyWillDrop(saved, { ...draft, base_url: "not-a-url" }, null)).toBe(true)
-    expect(storedKeyWillDrop({ ...saved, vault_origin: null, base_url: "https://openrouter.ai/v1" }, { ...draft, base_url: "https://changed.example/v1" }, null)).toBe(true)
+  it("normalizes backend :443/:80 vault_origin and detects cleared embedding URL key drops", () => {
+    const embDraft = draftFromBinding(BINDING)
+    // Backend returns explicit :443 port — untouched binding must NOT false-positive.
+    expect(storedKeyWillDrop(BINDING, embDraft, "embedding")).toBe(false)
+    // Clearing Endpoint URL on embedding tombstones stored key server-side, so warning MUST trigger.
+    expect(storedKeyWillDrop(BINDING, { ...embDraft, base_url: "" }, "embedding")).toBe(true)
+    expect(storedKeyWillDrop(BINDING, { ...embDraft, base_url: "https://other.example/v1" }, "embedding")).toBe(true)
+    expect(storedKeyWillDrop(BINDING, { ...embDraft, api_key: "sk-new", base_url: "https://other.example/v1" }, "embedding")).toBe(false)
+    expect(storedKeyWillDrop(BINDING, { ...embDraft, clear_api_key: true, base_url: "https://other.example/v1" }, "embedding")).toBe(false)
+
+    // HTTP :80 vault_origin matches http://localhost without explicit port.
+    const httpSaved: CapabilityBinding = { ...BINDING, base_url: "http://localhost/v1", vault_origin: "http://localhost:80" }
+    expect(storedKeyWillDrop(httpSaved, draftFromBinding(httpSaved), "embedding")).toBe(false)
+
+    // Decisions systemone_http defaults blank base_url to https://openrouter.ai server-side.
+    const decSaved: CapabilityBinding = {
+      ...BINDING, backend: "systemone_http", base_url: null, vault_origin: "https://openrouter.ai:443",
+    }
+    expect(storedKeyWillDrop(decSaved, draftFromBinding(decSaved), "decisions")).toBe(false)
+    expect(storedKeyWillDrop(null, embDraft, "embedding")).toBe(false)
+    expect(storedKeyWillDrop({ ...BINDING, api_key_configured: false }, { ...embDraft, base_url: "https://other.example/v1" }, "embedding")).toBe(false)
   })
 })

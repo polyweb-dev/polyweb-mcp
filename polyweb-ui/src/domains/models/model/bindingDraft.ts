@@ -98,10 +98,22 @@ function parseDimensions(raw: string): number | null {
   return Number.isSafeInteger(num) && num >= 64 && num <= 4096 ? num : null
 }
 
+const DEFAULT_DECISIONS_URL = "https://openrouter.ai"
+
+function effectiveEndpointUrl(capability: ActiveCapability, backend: ModelProtocol, baseUrl: string | null): string | null {
+  const cleanUrl = baseUrl?.trim() || null
+  if (!usesEndpoint(backend)) return null
+  if (cleanUrl !== null) return cleanUrl
+  return capability === "decisions" && backend === "systemone_http" ? DEFAULT_DECISIONS_URL : null
+}
+
 export function validateDraft(draft: BindingDraft, capability: ActiveCapability): BindingErrors {
   const errors: BindingErrors = {}
   if (!isBindingActive(draft)) return errors
-  if (usesEndpoint(draft.backend) && !isValidEndpointUrl(draft.base_url)) errors.base_url = ENDPOINT_URL_ERROR
+  const needsUrl = !(capability === "decisions" && draft.backend === "systemone_http")
+  if (usesEndpoint(draft.backend) && ((needsUrl && !draft.base_url.trim()) || !isValidEndpointUrl(draft.base_url))) {
+    errors.base_url = ENDPOINT_URL_ERROR
+  }
   if (capability === "embedding" && parseDimensions(draft.dimensions) === null) errors.dimensions = DIMENSIONS_ERROR
   return errors
 }
@@ -117,10 +129,10 @@ function endpointOrigin(raw: string | null): string | null {
   }
 }
 
-export function storedKeyWillDrop(saved: CapabilityBinding | null, draft: BindingDraft, defaultUrl: string | null): boolean {
+export function storedKeyWillDrop(saved: CapabilityBinding | null, draft: BindingDraft, capability: ActiveCapability): boolean {
   if (!saved?.api_key_configured || draft.api_key.trim() || draft.clear_api_key) return false
-  const savedOrigin = saved.vault_origin ?? endpointOrigin(saved.base_url ?? defaultUrl)
-  return savedOrigin !== null && endpointOrigin(draft.base_url.trim() || defaultUrl) !== savedOrigin
+  const savedOrigin = endpointOrigin(saved.vault_origin) ?? endpointOrigin(effectiveEndpointUrl(capability, saved.backend, saved.base_url))
+  return savedOrigin !== null && endpointOrigin(effectiveEndpointUrl(capability, draft.backend, draft.base_url)) !== savedOrigin
 }
 
 const clean = (value: string): string | null => value.trim() || null
