@@ -1,27 +1,34 @@
 import type { ProviderAuthLimits } from "@/domains/dashboard"
 import { formatCostTotal } from "@/domains/providers"
-import { nativeFigure, providerBalance, shownBalance } from "./balanceFigure"
+import { nativeFigure } from "./balanceFigure"
 import type { KeyBalance } from "./keyBalances"
 import type { ProviderCardView } from "./providerCardView"
 
-/** "1,000 credits" or "$50.00": the total of one figure, or null without one. */
-function capText(total: string | null, unit: string | null): string | null {
-  return total === null ? null : unit === null ? total : `${total} ${unit}`
+/** "1,000 credits" or "$50.00": one allowance formatted in its own unit, never compared with a remaining amount. */
+function allowanceText(allowance: string, unit: string): string | null {
+  const { total, unit: label } = nativeFigure(allowance, allowance, unit, null)
+  return total === null ? null : label === null ? total : `${total} ${label}`
 }
 
-/** The allowance of one key's own balance, else of the provider-wide balance. */
-function allowanceCap(view: ProviderCardView, key: KeyBalance | null): string | null {
+/** The allowance a rail states for itself: the active rail's native credits, else its aggregate pool. */
+function railAllowance(view: ProviderCardView, auth: ProviderAuthLimits): string | null {
+  const credits = auth === view.auth ? view.nativeDisplay?.credits : undefined
+  if (credits?.allowance != null) return allowanceText(credits.allowance, "CREDIT")
+  const pool = auth.aggregate_pool
+  return pool?.allowance == null ? null : allowanceText(pool.allowance, pool.native_unit)
+}
+
+/** The allowance of one key's own balance, else of its rail, else the active rail's dollar allowance. */
+function allowanceCap(view: ProviderCardView, auth: ProviderAuthLimits, key: KeyBalance | null): string | null {
   const own = key?.balance
-  if (own?.allowance != null) {
-    const figure = nativeFigure(own.allowance, own.allowance, own.unit, null)
-    return capText(figure.total, figure.unit)
-  }
-  const { figure } = shownBalance(providerBalance(view))
-  return figure === null ? null : capText(figure.total, figure.unit)
+  if (own?.allowance != null) return allowanceText(own.allowance, own.unit)
+  const rail = railAllowance(view, auth)
+  if (rail !== null || auth !== view.auth) return rail
+  return view.model.allowanceUsd === null ? null : formatCostTotal(view.model.allowanceUsd)
 }
 
-/** Granted spend caps per operation: "Search grant $5.00/month". */
-function grantCaps(auth: ProviderAuthLimits): string[] {
+/** Operator-granted spend caps per operation: "Search grant $5.00/month". */
+export function grantCaps(auth: ProviderAuthLimits): string[] {
   const grants = auth.grants
   if (grants === null) return []
   return ([["Search", grants.search_granted_usd], ["Fetch", grants.fetch_granted_usd]] as const)
@@ -31,14 +38,11 @@ function grantCaps(auth: ProviderAuthLimits): string[] {
 
 /**
  * The credit, dollar and grant caps of one Key balances row, never a rate
- * ceiling. A keyless rail has no credit allowance, so it states none.
+ * ceiling. A keyless rail has no credit allowance, so it states none. The
+ * grants are the only operator cap: a remaining grant is not a second limit.
  */
 export function creditLimitLines(view: ProviderCardView, auth: ProviderAuthLimits, key: KeyBalance | null): string[] {
   if (auth.auth_mode === "keyless") return []
-  const localCap = view.nativeDisplay?.credits?.localCap
-  return [
-    allowanceCap(view, key),
-    localCap == null ? null : `Budget limit ${formatCostTotal(localCap)}`,
-    ...grantCaps(auth),
-  ].filter((line): line is string => line !== null)
+  const allowance = allowanceCap(view, auth, key)
+  return allowance === null ? grantCaps(auth) : [allowance, ...grantCaps(auth)]
 }

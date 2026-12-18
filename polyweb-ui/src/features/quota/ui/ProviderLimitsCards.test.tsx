@@ -301,6 +301,42 @@ describe("Key balances Credit / Balance limit column", () => {
     expect(cellOf(row, "Rate limits")).toHaveTextContent("50 req/s")
     expect(cellOf(row, "Rate limits")).not.toHaveTextContent("$")
   })
+
+  it("gives each same-rail key its own allowance while the rate ceiling spans the keys", async () => {
+    const key = (id: string, allowance: string) => ({ key_id: id, label: id, auth_mode: "api_key", oauth_connected: null,
+      balance: { remaining: "100", allowance, native_unit: "CREDIT", observed_at: "2026-09-06T10:05:00Z" } })
+    installFetchStub((request) => request.url.includes("/limits/keys") ? ok([key("Prod key", "1000"), key("Dev key", "200")]) : ok([]))
+    const entry = braveEntry()
+    entry.auths[0]!.detail = { rate_windows: [{ bucket_id: "brave:1s", limit: "50", window: "1s", scope: "key", unit: "requests", remaining: null, reset_at: null, source: "docs", confidence: "documented" }] } as never
+    render(<ProviderLimitsCards providers={[{ id: "brave", name: "Brave" }] as never} providerLimits={[entry] as never}
+      usdUsageTotals={[]} refreshDashboard={() => Promise.resolve()} manualEligible={new Set<string>()}
+      renderKeyBalances={(providerId, providerName) => <KeyBalances providerId={providerId} providerName={providerName}
+        accountId="account" isAdmin refreshDashboard={() => Promise.resolve()} />} />)
+    const prod = (await screen.findByText("Prod key")).closest("tr") as HTMLElement
+    const dev = screen.getByText("Dev key").closest("tr") as HTMLElement
+    expect(cellOf(prod, "Credit / Balance limit")).toHaveTextContent("1,000 credits")
+    expect(cellOf(dev, "Credit / Balance limit")).toHaveTextContent("200 credits")
+    expect(cellOf(prod, "Credit / Balance limit")).toHaveAttribute("rowspan", "1")
+    expect(cellOf(prod, "Rate limits")).toHaveAttribute("rowspan", "2")
+    expect(cellOf(prod, "Rate limits")).toHaveTextContent("50 req/s")
+    expect(dev.querySelector('td[data-label="Rate limits"]')).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it("lists operator grants below the hour and day quota rows", () => {
+    const bar = (bucket_id: string, window: "1h" | "1d") => ({ bucket_id, operation: "search", window, unit: "requests", remaining: "500", limit: "500",
+      reset_at: null, source: "local_attempts", confidence: "observed", kind: "rate", stale: false, enforceable: true })
+    const tinyfish = { ...braveEntry(), provider: "tinyfish", auths: [{ ...braveEntry().auths[0]!, aggregate_pool: null, usd_views: [],
+      rate_progress: [bar("tf-s-h", "1h"), bar("tf-s-d", "1d")],
+      grants: { provider: "tinyfish", auth_mode: "keyed", period: "month", version: 1, search_granted_usd: "4", search_consumed_usd: "1", search_reserved_usd: "0",
+        fetch_granted_usd: "0", fetch_consumed_usd: "0", fetch_reserved_usd: "0" } }] }
+    render(<ProviderLimitsCards providers={[{ id: "tinyfish", name: "Tinyfish" }] as never} providerLimits={[tinyfish] as never}
+      usdUsageTotals={[]} refreshDashboard={() => Promise.resolve()} manualEligible={new Set<string>()} />)
+    const credit = cellOf(screen.getByRole("table", { name: "Key balances" }).querySelector("tbody tr") as HTMLElement, "Credit / Balance limit")
+    expect(within(credit).getAllByRole("group")).toHaveLength(2)
+    expect(within(credit).getByText("Search grant $4.00/month")).toBeInTheDocument()
+    expect(credit).not.toHaveTextContent("Budget limit")
+  })
 })
 
 describe("ProviderLimitsCards", () => {
@@ -636,6 +672,49 @@ describe("ProviderLimitsCards rate-tier slot (FIX)", () => {
     const row = (await screen.findByText("dev-tavily")).closest("tr") as HTMLElement
     expect(row.querySelector('td[data-label="Balance"]')).toHaveTextContent("Not checked")
     expect(row.querySelector('td[data-label="Balance"]')).not.toHaveTextContent("Free tier")
+    vi.unstubAllGlobals()
+  })
+
+  const creditCell = async () => cellOf((await screen.findByText("dev-tavily")).closest("tr") as HTMLElement, "Credit / Balance limit")
+
+  it("states operator grants once and never as a remaining Budget limit", async () => {
+    tavilyKeys(null)
+    const limits = tavilyEntry()
+    limits.auths[0]!.grants = { provider: "tavily", auth_mode: "keyed", period: "month", version: 1, search_granted_usd: "5", search_consumed_usd: "2",
+      search_reserved_usd: "0", fetch_granted_usd: "3", fetch_consumed_usd: "1", fetch_reserved_usd: "0" } as never
+    renderTavily(limits)
+    const credit = await creditCell()
+    expect(within(credit).getByText("Search grant $5.00/month")).toBeInTheDocument()
+    expect(within(credit).getByText("Fetch grant $3.00/month")).toBeInTheDocument()
+    expect(credit).not.toHaveTextContent("Budget limit")
+    vi.unstubAllGlobals()
+  })
+
+  it("keeps the plan allowance when the balance is above it", async () => {
+    tavilyKeys(null)
+    const limits = tavilyEntry()
+    limits.auths[0]!.aggregate_pool.remaining = "1200"
+    renderTavily(limits)
+    expect(await creditCell()).toHaveTextContent("1,000 credits")
+    vi.unstubAllGlobals()
+  })
+
+  it("states an allowance the rail reports without a remaining amount", async () => {
+    tavilyKeys(null)
+    const limits = tavilyEntry()
+    const tier = { pool_id: "tavily:keyed:free", tier: "free", native_unit: "CREDIT", native_remaining: null, native_allowance: "1000", remaining_usd: null,
+      allowance_usd: null, reset_rule: "monthly_first", reset_at: null, funding_mode: "recurring", source: "documented", confidence: "documented", transport_available: true, label: null }
+    renderTavily({ ...limits, auths: [{ ...limits.auths[0]!, aggregate_pool: null, free_tiers: [tier] }] })
+    expect(await creditCell()).toHaveTextContent("1,000 credits")
+    vi.unstubAllGlobals()
+  })
+
+  it("reads a keyed row's allowance from its own rail when the keyless rail is active", async () => {
+    tavilyKeys(null)
+    const limits = tavilyEntry()
+    const keyless = { ...limits.auths[0]!, auth_mode: "keyless", aggregate_pool: null, usd_views: [] }
+    renderTavily({ ...limits, active_auth_mode: "keyless", auths: [limits.auths[0]!, keyless] })
+    expect(await creditCell()).toHaveTextContent("1,000 credits")
     vi.unstubAllGlobals()
   })
 

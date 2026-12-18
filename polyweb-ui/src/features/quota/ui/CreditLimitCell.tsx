@@ -1,7 +1,7 @@
 import type { ReactNode } from "react"
 import type { ProviderAuthLimits, RateBarView, UsdConfidence } from "@/domains/dashboard"
 import { formatDateTime } from "@/shared/lib/formatTime"
-import { creditLimitLines } from "../model/creditLimit"
+import { creditLimitLines, grantCaps } from "../model/creditLimit"
 import type { KeyBalance } from "../model/keyBalances"
 import { groupDigits } from "../model/numberText"
 import type { ProviderCardView } from "../model/providerCardView"
@@ -40,13 +40,15 @@ function barRow(bar: RateBarView, providerName: string, opt: { title: string | n
 /**
  * The Credit / Balance limit cell: the hour and day quota rows of a rail
  * (Tinyfish's three rows, Keenable keyless), else its credit, dollar and
- * grant caps. Rate ceilings stay in the Rate limits cell.
+ * grant caps; operator grants follow the quota rows too. Rate ceilings stay
+ * in the Rate limits cell.
  */
 export function CreditLimitCell({ providerName, view, auth, keyBalance }: CreditLimitCellProps): ReactNode {
   const fetchAvailable = auth === view.auth ? view.fetchAvailable : operationAvailable(auth, "fetch")
   const barRows = view.rule.noRateBars ? [] : rateBarRows(auth.rate_progress, fetchAvailable, view.rule.sharedRateBars)
-  if (barRows.length > 0) return <div data-quota-rows className="tnum inline-grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 text-[11px] leading-tight xl:text-[12px] max-md:ml-auto">{barRows.map(({ bar }) => barRow(bar, providerName, { title: view.rule.sharedRateTitle, whole: view.rule.sharedRateBars }))}</div>
-  const lines = creditLimitLines(view, auth, keyBalance)
-  if (lines.length === 0) return <span className="text-[var(--muted)]">Not published</span>
-  return <div data-credit-limits className="tnum flex flex-col max-md:items-end gap-0.5 text-[11px] xl:text-[12px] leading-tight text-[var(--text)]">{lines.map((line) => <span key={line} className="whitespace-nowrap">{line}</span>)}</div>
+  const lines = barRows.length > 0 ? grantCaps(auth) : creditLimitLines(view, auth, keyBalance)
+  const caps = lines.length === 0 ? null : <div data-credit-limits className="tnum flex flex-col max-md:items-end gap-0.5 text-[11px] xl:text-[12px] leading-tight text-[var(--text)]">{lines.map((line) => <span key={line} className="whitespace-nowrap">{line}</span>)}</div>
+  if (barRows.length === 0) return caps ?? <span className="text-[var(--muted)]">Not published</span>
+  const rows = <div data-quota-rows className="tnum inline-grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 text-[11px] leading-tight xl:text-[12px] max-md:ml-auto">{barRows.map(({ bar }) => barRow(bar, providerName, { title: view.rule.sharedRateTitle, whole: view.rule.sharedRateBars }))}</div>
+  return caps === null ? rows : <div className="flex flex-col items-start gap-1 max-md:items-end">{rows}{caps}</div>
 }
