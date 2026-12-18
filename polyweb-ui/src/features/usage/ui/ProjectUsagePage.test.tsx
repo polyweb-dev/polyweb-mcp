@@ -15,7 +15,8 @@ import {
 import { ProjectUsagePage } from "./ProjectUsagePage"
 
 const USAGE_PATH = `/api/v1/projects/${PROJECT_ALPHA_ID}/usage`
-const CACHE_PATH = `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics`
+const METRICS_PATH = `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics`
+const ENTRIES_PATH = `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/entries`
 
 function usagePayload(projectId: string, provider = "tavily") {
   return {
@@ -35,13 +36,10 @@ function usagePayload(projectId: string, provider = "tavily") {
       },
     ],
     generated_at: "2026-10-30T10:00:01Z",
-    summary: { total_calls: 4, total_cost_usd: "0", total_provider_credits: "12", providers_count: 1, cost_estimated: false, unpriced_calls: 4 },
-    by_provider: [{ provider, calls: 4, cost_usd: "0", provider_credits: "12" }],
-    by_operation: [{ operation: "search", calls: 4, cost_usd: "0", provider_credits: "12" }],
-    daily_buckets: [],
   }
 }
 
+/** A windowed payload: three providers, two daily buckets, and the cost partly estimated. */
 function dashboardPayload() {
   const figures = (calls: number, cost: string, credits: string) => ({ calls, cost_usd: cost, provider_credits: credits })
   return {
@@ -79,10 +77,19 @@ function metricsPayload(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function page(
-  projectId: string,
-  { entry = `/p/${projectId}/usage`, permissions = PROJECT_ADMIN_PERMISSIONS }: { entry?: string; permissions?: readonly string[] } = {},
+function stubDashboard(
+  metrics: (req: RecordedRequest) => Response = () => ok(metricsPayload()),
+  usage: () => Response = () => ok(dashboardPayload()),
 ) {
+  return installFetchStub((req) => {
+    if (req.url.includes("/cache/metrics")) return metrics(req)
+    if (req.url.includes("/cache/entries")) return ok({ items: [], total: 0 })
+    if (req.url.startsWith(USAGE_PATH)) return usage()
+    return err(404, null)
+  })
+}
+
+function page(projectId: string, { entry = `/p/${projectId}/usage`, permissions = PROJECT_ADMIN_PERMISSIONS }: { entry?: string; permissions?: readonly string[] } = {}) {
   return (
     <MemoryRouter initialEntries={[entry]}>
       <ProjectsContext.Provider value={projectsContextFixture()}>
@@ -94,76 +101,47 @@ function page(
   )
 }
 
+/** One KPI tile of the Totals strip by its label. */
 const stat = (label: string): HTMLElement => screen.getByText(label, { selector: "dt" }).parentElement as HTMLElement
 const headline = (): HTMLElement => screen.getByRole("list", { name: "Usage by provider" }).previousElementSibling as HTMLElement
 const urls = (stub: { requests: RecordedRequest[] }, path: string): string[] => stub.requests.map((req) => req.url).filter((url) => url.startsWith(path))
+/** First-cell text of each body row of one table, in rendered order. */
+const firstCells = (table: HTMLElement): string[] => [...table.querySelectorAll("tbody tr")].map((row) => row.querySelector("td")?.textContent ?? "")
+/** Share bar of one ranked provider of the hero. */
 const shareBar = (item: HTMLElement): HTMLElement | null => item.querySelector("div[aria-hidden='true'] > span")
 
 describe("ProjectUsagePage", () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-  it("shows this project's totals with each unit kind in its own column", async () => {
-    installFetchStub((req) =>
-      req.url === `${USAGE_PATH}?window=30d`
-        ? ok(usagePayload(PROJECT_ALPHA_ID))
-        : err(404, null)
-    )
+  it("reads usage and cache metrics on one 30-day window and shows the headline, ranked providers, totals and mix", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    const stub = stubDashboard()
     render(page(PROJECT_ALPHA_ID))
 
     expect(screen.getByRole("heading", { name: "Usage" })).toBeInTheDocument()
-    expect(screen.getByText("What this project's calls used, per provider")).toBeInTheDocument()
-    expect(screen.queryByText(/Provider usage/)).toBeNull()
-    const totals = await screen.findByRole("table", { name: "Usage totals" })
-    expect(within(totals).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
-      "Provider",
-      "Operation",
-      "Share",
-      "Calls",
-      "Cost",
-      "Provider credits",
-    ])
-    expect(within(totals).getByRole("columnheader", { name: "Provider credits" })).toHaveAttribute(
-      "title",
-      "Credits the provider deducted, in its own unit"
-    )
-    expect(within(totals).getByText("Tavily")).toBeInTheDocument()
-    expect(within(totals).getByText("4")).toBeInTheDocument()
-    expect(within(totals).getByText("12")).toBeInTheDocument()
-    expect(stat("Live upstream calls")).toHaveTextContent("12 provider credits")
-    expect(stat("Live upstream calls")).not.toHaveTextContent("$0.00 spent")
-    expect(within(screen.getByRole("group", { name: "Usage time window" })).getByRole("button", { name: "30d" })).toHaveAttribute("aria-pressed", "true")
-  })
-
-  it("reads usage and cache metrics on one 30-day window and refreshes both on window, provider, and refresh changes", async () => {
-    const user = userEvent.setup()
-    const stub = installFetchStub((req) => {
-      if (req.url.startsWith(CACHE_PATH)) return ok(metricsPayload())
-      if (req.url.startsWith(USAGE_PATH)) return ok(dashboardPayload())
-      return err(404, null)
-    })
-    render(page(PROJECT_ALPHA_ID))
-
-    await screen.findByRole("table", { name: "Usage totals" })
-    const providers = screen.getByRole("list", { name: "Usage by provider" })
+    expect(screen.getByText("What this project's calls cost, and what the cache answered instead")).toBeInTheDocument()
+    const providers = await screen.findByRole("list", { name: "Usage by provider" })
     expect(headline()).toHaveTextContent("Estimated ~$0.0819 live calls, 3 providers, partly estimated from catalog prices, 4 calls without a known price")
     const ranked = within(providers).getAllByRole("listitem")
     expect(ranked[0]).toHaveTextContent(/Brave Search\s*9 calls\s*\$0\.045/)
     expect(ranked[1]).toHaveTextContent(/Exa\s*6 calls\s*\$0\.035/)
     expect(ranked[2]).toHaveTextContent(/Tavily\s*4 calls\s*\$0\.00\s*0\.0% of cost/)
     expect(shareBar(ranked[0]!)).toHaveStyle({ width: "56.25%" })
+    // A 0.0% share draws no bar, not a 1% stub.
     expect(shareBar(ranked[2]!)).toHaveStyle({ width: "0%" })
     expect(screen.getByText("Dec 12", { selector: "span" }).parentElement).toHaveClass("justify-between")
-
     expect(urls(stub, USAGE_PATH)).toEqual([`${USAGE_PATH}?window=30d`])
-    expect(urls(stub, CACHE_PATH)).toEqual([`${CACHE_PATH}?window=30d`])
-    await waitFor(() => expect(stat("Processed calls")).toHaveTextContent("34"))
-    expect(stat("Processed calls")).toHaveTextContent("15 cached, 19 live")
-    expect(stat("Cache hits")).toHaveTextContent("15")
-    expect(stat("Cache hits")).toHaveTextContent("75.0% hit rate")
-    expect(stat("Live upstream calls")).toHaveTextContent("19")
-    expect(stat("Live upstream calls")).toHaveTextContent("Estimated ~$0.08 spent")
-    expect(stat("Estimated cache savings")).toHaveTextContent("$0.05")
-    expect(stat("Cache speed")).toHaveTextContent("17.5x faster")
+    expect(urls(stub, METRICS_PATH)).toEqual([`${METRICS_PATH}?window=30d`])
+    expect(screen.getByRole("button", { name: "30d" })).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByRole("button", { name: "Cost" })).toHaveAttribute("aria-pressed", "true")
+
+    expect(await screen.findByText("75.0% hit rate")).toBeInTheDocument()
+    expect(stat("Processed calls")).toHaveTextContent("3415 cached, 19 live")
+    expect(stat("Cache hits")).toHaveTextContent("1575.0% hit rate")
+    expect(stat("Live upstream calls")).toHaveTextContent("19Estimated ~$0.08 spent")
+    expect(stat("Estimated cache savings")).toHaveTextContent("$0.0515 upstream calls avoided")
+    expect(within(stat("Estimated cache savings")).getByText("$0.05")).toHaveClass("text-[var(--accent-seafoam)]")
+    expect(stat("Cache speed")).toHaveTextContent("17.5x faster12 ms hit vs 210 ms live")
     expect(within(screen.getByRole("list", { name: "Spend" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Paid upstream$0.0862%", "Avoided by cache$0.0538%",
     ])
@@ -172,13 +150,25 @@ describe("ProjectUsagePage", () => {
     ])
     expect(screen.getByRole("list", { name: "Retrieval tier breakdown" })).toBeInTheDocument()
 
-    await user.click(within(screen.getByRole("group", { name: "Usage time window" })).getByRole("button", { name: "7d" }))
-    await waitFor(() => expect(urls(stub, USAGE_PATH)).toContain(`${USAGE_PATH}?window=7d`))
-    expect(urls(stub, CACHE_PATH)).toContain(`${CACHE_PATH}?window=7d`)
-    await screen.findByRole("table", { name: "Usage totals" })
-    await waitFor(() => expect(stat("Processed calls")).toHaveTextContent("34"))
+    const totals = screen.getByRole("table", { name: "Usage totals" })
+    expect(within(totals).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
+      "Provider", "Operation", "Share", "Calls", "Cost", "Provider credits",
+    ])
+    expect(within(totals).getByText("Brave Search").closest("tr")).toHaveTextContent("56.3%")
+    const link = screen.getByRole("link", { name: "See every call in Activity" })
+    expect(link).toHaveAttribute("href", `/p/${PROJECT_ALPHA_ID}/activity`)
+    expect(link.closest("section[aria-labelledby]")).toBeNull()
+    expect(screen.queryByRole("tab")).toBeNull()
+    expect(consoleError).not.toHaveBeenCalled()
+  })
 
-    await user.click(within(screen.getByRole("group", { name: "Usage metric" })).getByRole("button", { name: "Calls" }))
+  it("switches the metric, the shared window, and the provider filter, and refreshes both reads", async () => {
+    const user = userEvent.setup()
+    const stub = stubDashboard()
+    render(page(PROJECT_ALPHA_ID))
+    await screen.findByRole("list", { name: "Usage by provider" })
+
+    await user.click(screen.getByRole("button", { name: "Calls" }))
     expect(headline()).toHaveTextContent(/^1919 live calls, 3 providers, \$0\.08 spent$/)
     expect(screen.getByRole("heading", { name: "Daily calls" })).toBeInTheDocument()
     const column = screen.getByRole("button", { name: "Dec 13: 4 live, 12 cached (75.0% cached)" })
@@ -186,82 +176,29 @@ describe("ProjectUsagePage", () => {
     expect(screen.getByText("Dec 13: 4 live, 12 cached (75.0% cached)")).toBeInTheDocument()
     await user.click(column)
     expect(column).toHaveAttribute("aria-pressed", "true")
-    await user.click(within(screen.getByRole("group", { name: "Usage metric" })).getByRole("button", { name: "Credits" }))
+    await user.click(screen.getByRole("button", { name: "Credits" }))
     expect(screen.getByRole("heading", { name: "Daily credits" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Dec 13: 4 credits" })).toHaveAttribute("aria-pressed", "false")
-    await user.click(within(screen.getByRole("group", { name: "Usage metric" })).getByRole("button", { name: "Cost" }))
+    await user.click(screen.getByRole("button", { name: "7d" }))
+    await screen.findByRole("list", { name: "Usage by provider" })
     await user.click(screen.getByRole("combobox", { name: "Provider filter" }))
     await user.click(screen.getByRole("option", { name: "Exa" }))
-    await waitFor(() => expect(urls(stub, USAGE_PATH)).toContain(`${USAGE_PATH}?window=7d&provider=exa`))
-    await screen.findByRole("table", { name: "Usage totals" })
-    expect(screen.getByText(/Cache figures cover every provider/)).toBeInTheDocument()
-    expect(screen.queryByRole("heading", { name: "Spend and traffic" })).toBeNull()
-    expect(screen.queryByText("Saved by cache")).toBeNull()
-    expect(stat("Processed calls")).toHaveTextContent("Live calls only")
-    expect(stat("Cache hits")).toHaveTextContent("No cache figures for this view")
-    expect(stat("Estimated cache savings")).toHaveTextContent("—")
-    expect(stat("Cache speed")).toHaveTextContent("—")
-
-    const usageBefore = urls(stub, USAGE_PATH).length
-    const cacheBefore = urls(stub, CACHE_PATH).length
+    expect(await screen.findByText("Cache figures cover every provider, so they are left out while one provider is selected")).toBeInTheDocument()
+    await screen.findByRole("list", { name: "Usage by provider" })
+    expect(stat("Cache hits")).toHaveTextContent("—No cache figures for this view")
+    const entriesBefore = urls(stub, ENTRIES_PATH).length
     await user.click(screen.getByRole("button", { name: "Refresh" }))
-    await waitFor(() => expect(urls(stub, USAGE_PATH)).toHaveLength(usageBefore + 1))
-    expect(urls(stub, CACHE_PATH)).toHaveLength(cacheBefore + 1)
-  })
 
-  it("omits cache figures cleanly when the caller lacks settings.read or the cache read fails, without flashing during load", async () => {
-    const noCache = PROJECT_MEMBER_PERMISSIONS.filter((p) => p !== "settings.read")
-    const stub = installFetchStub((req) => (req.url.startsWith(USAGE_PATH) ? ok(dashboardPayload()) : err(503, { detail: "down" })))
-    const { unmount } = render(page(PROJECT_ALPHA_ID, { entry: `/p/${PROJECT_ALPHA_ID}/usage?provider=all`, permissions: noCache }))
-
-    await screen.findByRole("table", { name: "Usage totals" })
-    expect(urls(stub, USAGE_PATH)).toEqual([`${USAGE_PATH}?window=30d`])
-    expect(urls(stub, CACHE_PATH)).toEqual([])
-    expect(screen.queryByRole("heading", { name: "Spend and traffic" })).toBeNull()
-    expect(screen.queryByText("Saved by cache")).toBeNull()
-    expect(screen.getByRole("button", { name: "Dec 13: $0.02 spent" })).toBeInTheDocument()
-    expect(stat("Processed calls")).toHaveTextContent("19")
-    expect(stat("Processed calls")).toHaveTextContent("Live calls only")
-    expect(stat("Estimated cache savings")).toHaveTextContent("—")
-    expect(stat("Estimated cache savings")).toHaveTextContent("No cache figures for this view")
-    unmount()
-
-    const pendingCache = deferred<Response>()
-    const adminStub = installFetchStub((req) => (req.url.startsWith(USAGE_PATH) ? ok(dashboardPayload()) : req.url.startsWith(CACHE_PATH) ? pendingCache.promise : err(404, null)))
-    render(page(PROJECT_ALPHA_ID))
-
-    await screen.findByRole("table", { name: "Usage totals" })
-    expect(stat("Processed calls")).toHaveTextContent("Loading cache figures…")
-    expect(stat("Processed calls")).not.toHaveTextContent("Live calls only")
-    expect(stat("Cache hits")).toHaveTextContent("Loading cache figures…")
-    expect(stat("Cache hits")).not.toHaveTextContent("No cache figures for this view")
-
-    pendingCache.resolve(err(503, { detail: "down" }))
-    await waitFor(() => expect(stat("Processed calls")).toHaveTextContent("Live calls only"))
-    expect(urls(adminStub, CACHE_PATH)).toEqual([`${CACHE_PATH}?window=30d`])
-    expect(stat("Processed calls")).toHaveTextContent("19")
-    expect(stat("Cache hits")).toHaveTextContent("No cache figures for this view")
-  })
-
-  it("centers the only tick of a single-bucket timeline under its column", async () => {
-    installFetchStub((req) => {
-      if (req.url.startsWith(CACHE_PATH)) return ok(metricsPayload({ timeline: [] }))
-      if (req.url.startsWith(USAGE_PATH)) return ok({ ...dashboardPayload(), daily_buckets: [dashboardPayload().daily_buckets[1]] })
-      return err(404, null)
-    })
-    render(page(PROJECT_ALPHA_ID))
-
-    const tick = await screen.findByText("Dec 13", { selector: "span" })
-    expect(tick.parentElement).toHaveClass("justify-center")
+    await waitFor(() => expect(urls(stub, USAGE_PATH)).toEqual([
+      `${USAGE_PATH}?window=30d`, `${USAGE_PATH}?window=7d`, `${USAGE_PATH}?window=7d&provider=exa`, `${USAGE_PATH}?window=7d&provider=exa`,
+    ]))
+    expect(urls(stub, METRICS_PATH)).toEqual([`${METRICS_PATH}?window=30d`, `${METRICS_PATH}?window=7d`, `${METRICS_PATH}?window=7d`])
+    expect(urls(stub, ENTRIES_PATH)).toHaveLength(entriesBefore + 1)
   })
 
   it("breaks the window down by provider, operation, or day with cache columns per day", async () => {
     const user = userEvent.setup()
-    installFetchStub((req) => {
-      if (req.url.startsWith(CACHE_PATH)) return ok(metricsPayload())
-      if (req.url.startsWith(USAGE_PATH)) return ok(dashboardPayload())
-      return err(404, null)
-    })
+    stubDashboard()
     render(page(PROJECT_ALPHA_ID))
     await screen.findByRole("table", { name: "Usage totals" })
     await screen.findByText("75.0% hit rate")
@@ -306,61 +243,42 @@ describe("ProjectUsagePage", () => {
     }
     installFetchStub((req) => {
       if (req.url.endsWith("/routing/order")) return ok({ revision: 1, search: operation, fetch: operation })
-      if (req.url.startsWith(USAGE_PATH)) {
-        return ok({
-          project_id: PROJECT_ALPHA_ID,
-          totals: [
-            { provider: "keenable", operation: "search", total_units: 1, event_count: 1, unit_kind: "REQUEST" },
-            { provider: "tavily", operation: "search", total_units: 2, event_count: 2, unit_kind: "CREDIT" },
-          ],
-          recent_usage: [], generated_at: "x",
-        })
-      }
-      return err(404, null)
+      return ok({
+        project_id: PROJECT_ALPHA_ID,
+        totals: [
+          { provider: "keenable", operation: "search", total_units: 1, event_count: 1, unit_kind: "REQUEST" },
+          { provider: "tavily", operation: "search", total_units: 2, event_count: 2, unit_kind: "CREDIT" },
+        ],
+        recent_usage: [], generated_at: "x",
+      })
     })
     render(page(PROJECT_ALPHA_ID))
     const totals = await screen.findByRole("table", { name: "Usage totals" })
     expect(await within(totals).findByText("Free")).toBeInTheDocument()
     const tavily = within(totals).getByText("Tavily").closest("tr")!
     expect(within(tavily).getAllByText("—").length).toBeGreaterThan(0)
-  })
-
-  it("links to Activity from the page header instead of repeating the recent call ledger", async () => {
-    installFetchStub((req) => (req.url.startsWith(USAGE_PATH) ? ok(usagePayload(PROJECT_ALPHA_ID)) : err(404, null)))
-    render(page(PROJECT_ALPHA_ID))
-
-    await screen.findByRole("table", { name: "Usage totals" })
-    const link = screen.getByRole("link", { name: "See every call in Activity" })
-    expect(link).toHaveAttribute("href", `/p/${PROJECT_ALPHA_ID}/activity`)
-    expect(link.className).toContain("h-6")
-    expect(link.closest("section[aria-labelledby]")).toBeNull()
-    expect(screen.queryByRole("table", { name: "Recent usage" })).toBeNull()
-    expect(screen.queryByText("210ms")).toBeNull()
+    // The routing order lists the project's providers in the filter even before any call.
+    await userEvent.setup().click(screen.getByRole("combobox", { name: "Provider filter" }))
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["All providers", "Keenable", "Tavily"])
   })
 
   it("adds a total row that sums each unit column on its own", async () => {
-    installFetchStub((req) =>
-      req.url.startsWith(USAGE_PATH)
-        ? ok({
-            project_id: PROJECT_ALPHA_ID,
-            totals: [
-              { provider: "exa", operation: "search", total_units: "0.035", event_count: 6, unit_kind: "USD" },
-              { provider: "brave", operation: "search", total_units: "9", event_count: 9, unit_kind: "REQUEST" },
-            ],
-            recent_usage: [],
-            generated_at: "x",
-          })
-        : err(404, null)
+    installFetchStub(() =>
+      ok({
+        project_id: PROJECT_ALPHA_ID,
+        totals: [
+          { provider: "exa", operation: "search", total_units: "0.035", event_count: 6, unit_kind: "USD" },
+          { provider: "brave", operation: "search", total_units: "9", event_count: 9, unit_kind: "REQUEST" },
+        ],
+        recent_usage: [],
+        generated_at: "x",
+      })
     )
     render(page(PROJECT_ALPHA_ID))
 
     const totals = await screen.findByRole("table", { name: "Usage totals" })
     expect(within(totals).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
-      "Provider",
-      "Operation",
-      "Share",
-      "Calls",
-      "Cost",
+      "Provider", "Operation", "Share", "Calls", "Cost",
     ])
     const totalRow = within(totals).getByText("Total").closest("tr")!
     expect(within(totalRow).queryByText("Known cost")).not.toBeInTheDocument()
@@ -371,21 +289,19 @@ describe("ProjectUsagePage", () => {
   })
 
   it("shows estimated costs beside a legacy server's reported dollars", async () => {
-    installFetchStub((req) =>
-      req.url.startsWith(USAGE_PATH)
-        ? ok({
-            project_id: PROJECT_ALPHA_ID,
-            totals: [
-              { provider: "exa", operation: "search", total_units: "0.035", event_count: 6, unit_kind: "USD" },
-              {
-                provider: "brave", operation: "search", total_units: "9", event_count: 9, unit_kind: "REQUEST",
-                cost_usd: "0.045", cost_estimated: true, unpriced_event_count: 0,
-              },
-            ],
-            recent_usage: [],
-            generated_at: "x",
-          })
-        : err(404, null)
+    installFetchStub(() =>
+      ok({
+        project_id: PROJECT_ALPHA_ID,
+        totals: [
+          { provider: "exa", operation: "search", total_units: "0.035", event_count: 6, unit_kind: "USD" },
+          {
+            provider: "brave", operation: "search", total_units: "9", event_count: 9, unit_kind: "REQUEST",
+            cost_usd: "0.045", cost_estimated: true, unpriced_event_count: 0,
+          },
+        ],
+        recent_usage: [],
+        generated_at: "x",
+      })
     )
     render(page(PROJECT_ALPHA_ID))
 
@@ -406,31 +322,34 @@ describe("ProjectUsagePage", () => {
     expect(within(totalRow).getByRole("cell", { name: "Estimated $0.08" })).toHaveTextContent("~$0.08")
   })
 
-  it("shows the empty state in the totals table and retries a failed usage read", async () => {
-    const user = userEvent.setup()
-    let fail = true
-    installFetchStub((req) => {
-      if (!req.url.startsWith(USAGE_PATH)) return err(404, null)
-      if (fail) { fail = false; return err(503, { detail: "ledger offline" }) }
-      return ok({ project_id: PROJECT_ALPHA_ID, totals: [], recent_usage: [], generated_at: "x" })
-    })
+  it("shows the empty states of a window without calls and zero-lookup cache KPIs", async () => {
+    stubDashboard(
+      () => ok(metricsPayload({
+        total_lookups: 0, total_hits: 0, total_misses: 0, hit_rate: 0, hits_by_tier: {},
+        estimated_savings_usd: "0", quota_calls_avoided: 0, avg_hit_latency_ms: 0, avg_miss_latency_ms: 0,
+        speedup_factor: null, categories: [], timeline: [],
+      })),
+      () => ok({ project_id: PROJECT_ALPHA_ID, totals: [], recent_usage: [], generated_at: "x" }),
+    )
     render(page(PROJECT_ALPHA_ID))
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Usage is unavailable/)
-    await user.click(screen.getByRole("button", { name: "Retry" }))
     expect(await screen.findAllByText("No usage recorded for this project yet")).toHaveLength(1)
+    expect(screen.getByText("No provider calls in this window")).toBeInTheDocument()
+    expect(screen.getByText("No activity in this window")).toBeInTheDocument()
+    expect(await screen.findByText("No lookups in this window")).toBeInTheDocument()
+    expect(stat("Cache speed")).toHaveTextContent("Waiting for cache hits")
   })
 
   it("aborts the old project's read on a switch and ignores its late result", async () => {
     const alpha = deferred<Response>()
     const stub = installFetchStub((req) => {
-      if (!req.url.includes("/usage")) return err(404, null)
-      return req.url.includes(PROJECT_ALPHA_ID) ? alpha.promise : ok(usagePayload(PROJECT_BETA_ID, "exa"))
+      if (req.url.startsWith(USAGE_PATH)) return alpha.promise
+      return req.url.includes(PROJECT_ALPHA_ID) ? err(404, null) : ok(usagePayload(PROJECT_BETA_ID, "exa"))
     })
     const view = render(page(PROJECT_ALPHA_ID))
     view.rerender(page(PROJECT_BETA_ID))
 
-    expect(stub.requests[0]?.signal?.aborted).toBe(true)
+    expect(stub.requests.find((req) => req.url.startsWith(USAGE_PATH))?.signal?.aborted).toBe(true)
     const totals = await screen.findByRole("table", { name: "Usage totals" })
     expect(within(totals).getByText("Exa")).toBeInTheDocument()
 
@@ -439,24 +358,161 @@ describe("ProjectUsagePage", () => {
     expect(within(totals).queryByText("Tavily")).toBeNull()
   })
 
-  it("opens the read-only Cache tab from ?tab=cache for members and switches back to Provider totals", async () => {
+  it("opens a legacy ?tab=cache deep link as the unified view, scrolled to read-only cache operations", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
-    const user = userEvent.setup()
-    installFetchStub((req) => {
-      if (req.url.includes("/cache/metrics")) return ok(metricsPayload({ categories: [] }))
-      if (req.url.includes("/cache/entries")) return ok({ items: [], total: 0 })
-      return req.url === `${USAGE_PATH}?window=30d` ? ok(usagePayload(PROJECT_ALPHA_ID)) : err(404, null)
-    })
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    const stub = stubDashboard()
+    render(page(PROJECT_ALPHA_ID, { entry: `/p/${PROJECT_ALPHA_ID}/usage?tab=cache&window=90d`, permissions: PROJECT_MEMBER_PERMISSIONS }))
 
-    render(page(PROJECT_ALPHA_ID, { entry: `/p/${PROJECT_ALPHA_ID}/usage?tab=cache`, permissions: PROJECT_MEMBER_PERMISSIONS }))
-
-    expect(screen.getByRole("tab", { name: "Cache" })).toHaveAttribute("aria-selected", "true")
-    expect(await screen.findByText("75.0%")).toBeInTheDocument()
-    expect(screen.getByRole("heading", { name: "Cache performance" })).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /clear|purge|delete|pin/i })).toBeNull()
-
-    await user.click(screen.getByRole("tab", { name: "Provider totals" }))
-    expect(await screen.findByRole("table", { name: "Usage totals" })).toBeInTheDocument()
+    await screen.findByRole("list", { name: "Usage by provider" })
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1))
+    expect(scrollIntoView.mock.contexts[0]).toHaveProperty("id", "usage-cache")
+    expect(screen.getByRole("button", { name: "90d" })).toHaveAttribute("aria-pressed", "true")
+    expect(urls(stub, USAGE_PATH)).toEqual([`${USAGE_PATH}?window=90d`])
+    expect(urls(stub, METRICS_PATH)).toEqual([`${METRICS_PATH}?window=90d`])
+    expect(await screen.findByRole("table", { name: "Cache volatility categories" })).toBeInTheDocument()
+    expect(await screen.findByText("No cached entries yet")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /clear|purge|delete|pin|sweep/i })).toBeNull()
+    expect(screen.queryByRole("tab")).toBeNull()
     expect(consoleError).not.toHaveBeenCalled()
+    delete (Element.prototype as Partial<Element>).scrollIntoView
+  })
+
+  it("keeps usage on screen when cache metrics fail, avoids loading flashes, and skips cache reads without settings.read", async () => {
+    const user = userEvent.setup()
+    const pendingCache = deferred<Response>()
+    let metricCalls = 0
+    installFetchStub((req) => {
+      if (req.url.includes("/cache/metrics")) {
+        metricCalls += 1
+        if (metricCalls === 1) return pendingCache.promise
+        return ok(metricsPayload({ total_lookups: 5, total_hits: 4, total_misses: 1, hit_rate: 0.8, speedup_factor: 0.5, quota_calls_avoided: 1 }))
+      }
+      if (req.url.includes("/cache/entries")) return ok({ items: [], total: 0 })
+      if (req.url.startsWith(USAGE_PATH)) return ok(dashboardPayload())
+      return err(404, null)
+    })
+    const view = render(page(PROJECT_ALPHA_ID))
+    expect(await screen.findByRole("list", { name: "Usage by provider" })).toBeInTheDocument()
+    expect(stat("Processed calls")).toHaveTextContent("Loading cache figures…")
+    expect(stat("Processed calls")).not.toHaveTextContent("Live calls only")
+
+    pendingCache.resolve(err(503, { detail: "cache offline" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("Cache analytics are unavailable: cache offline")
+    expect(stat("Cache speed")).toHaveTextContent("—No cache figures for this view")
+    expect(stat("Estimated cache savings")).toHaveTextContent(/^Estimated cache savings—No cache figures for this view$/)
+    expect(screen.queryByRole("list", { name: "Spend" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Dec 13: $0.02 spent" })).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByText("80.0% hit rate")).toBeInTheDocument()
+    expect(stat("Cache speed")).toHaveTextContent("12 ms12 ms hit vs 210 ms live")
+    expect(stat("Estimated cache savings")).toHaveTextContent("1 upstream call avoided")
+
+    view.unmount()
+    const reads = installFetchStub((req) => (req.url.startsWith(`/api/v1/projects/${PROJECT_BETA_ID}/usage`) ? ok({
+      ...dashboardPayload(),
+      summary: { total_calls: 4, total_cost_usd: "0", total_provider_credits: "12", providers_count: 1, cost_estimated: false, unpriced_calls: 4 },
+    }) : err(404, null)))
+    render(page(PROJECT_BETA_ID, { entry: `/p/${PROJECT_BETA_ID}/usage?provider=all`, permissions: PROJECT_MEMBER_PERMISSIONS.filter((p) => p !== "settings.read") }))
+    expect(await screen.findByText("Cache analytics unavailable")).toBeInTheDocument()
+    await screen.findByRole("list", { name: "Usage by provider" })
+    expect(urls(reads, `/api/v1/projects/${PROJECT_BETA_ID}/usage`)).toEqual([`/api/v1/projects/${PROJECT_BETA_ID}/usage?window=30d`])
+    expect(reads.requests.some((req) => req.url.includes("/cache/"))).toBe(false)
+    expect(stat("Cache hits")).toHaveTextContent("—No cache figures for this view")
+    expect(stat("Live upstream calls")).toHaveTextContent("12 provider credits")
+    expect(stat("Live upstream calls")).not.toHaveTextContent("$0.00 spent")
+    expect(stat("Estimated cache savings")).not.toHaveTextContent("$0.00")
+    expect(screen.queryByRole("heading", { name: "Spend and traffic" })).toBeNull()
+  })
+
+  it("shows no fabricated cache figures while one provider is selected", async () => {
+    const user = userEvent.setup()
+    stubDashboard()
+    render(page(PROJECT_ALPHA_ID, { entry: `/p/${PROJECT_ALPHA_ID}/usage?provider=exa` }))
+    await screen.findByRole("list", { name: "Usage by provider" })
+    await screen.findByRole("table", { name: "Cache volatility categories" })
+
+    expect(stat("Estimated cache savings")).toHaveTextContent(/^Estimated cache savings—No cache figures for this view$/)
+    expect(stat("Processed calls")).toHaveTextContent("19Live calls only")
+    expect(screen.queryByRole("heading", { name: "Spend and traffic" })).toBeNull()
+    expect(screen.queryByRole("list", { name: "Traffic" })).toBeNull()
+    expect(screen.queryByText("Saved by cache")).toBeNull()
+    expect(screen.getByRole("button", { name: "Dec 13: $0.02 spent" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /saved by cache/ })).toBeNull()
+
+    await user.click(screen.getByRole("button", { name: "Calls" }))
+    // The chart header holds the title, the readout and the legend.
+    const chartHeader = screen.getByRole("heading", { name: "Daily calls" }).parentElement?.parentElement
+    expect(chartHeader).toHaveTextContent(/^Daily callsPoint at a column for its figuresLive$/)
+    const column = screen.getByRole("button", { name: "Dec 13: 4 live" })
+    fireEvent.focus(column)
+    expect(screen.getByText("Dec 13: 4 live")).toBeInTheDocument()
+    expect(screen.queryByText(/cached\)/)).toBeNull()
+  })
+
+  it("ranks the provider and operation breakdowns by the active metric", async () => {
+    const user = userEvent.setup()
+    const figures = (calls: number, cost: string, credits: string) => ({ calls, cost_usd: cost, provider_credits: credits })
+    const payload = {
+      ...dashboardPayload(),
+      totals: [
+        { provider: "tavily", operation: "search", total_units: "12", event_count: 4, unit_kind: "CREDIT" },
+        { provider: "brave", operation: "search", total_units: "9", event_count: 9, unit_kind: "REQUEST", cost_usd: "0.045", cost_estimated: true, unpriced_event_count: 0 },
+        { provider: "exa", operation: "search", total_units: "0.035", event_count: 12, unit_kind: "USD" },
+      ],
+      by_operation: [{ operation: "search", ...figures(12, "0.01", "2") }, { operation: "fetch", ...figures(7, "0.07", "9") }],
+    }
+    stubDashboard(undefined, () => ok(payload))
+    render(page(PROJECT_ALPHA_ID))
+    const totals = await screen.findByRole("table", { name: "Usage totals" })
+
+    expect(firstCells(totals)).toEqual(["Brave Search", "Exa", "Tavily"])
+    await user.click(screen.getByRole("button", { name: "Calls" }))
+    expect(firstCells(screen.getByRole("table", { name: "Usage totals" }))).toEqual(["Exa", "Brave Search", "Tavily"])
+    await user.click(screen.getByRole("button", { name: "Credits" }))
+    // Tied at no credits, Exa's 12 calls rank before Brave's 9.
+    expect(firstCells(screen.getByRole("table", { name: "Usage totals" }))).toEqual(["Tavily", "Exa", "Brave Search"])
+
+    await user.click(screen.getByRole("button", { name: "Operation" }))
+    expect(firstCells(screen.getByRole("table", { name: "Usage breakdown" }))).toEqual(["Fetch", "Search"])
+    await user.click(screen.getByRole("button", { name: "Calls" }))
+    expect(firstCells(screen.getByRole("table", { name: "Usage breakdown" }))).toEqual(["Search", "Fetch"])
+    await user.click(screen.getByRole("button", { name: "Cost" }))
+    expect(firstCells(screen.getByRole("table", { name: "Usage breakdown" }))).toEqual(["Fetch", "Search"])
+  })
+
+  it("centers the only tick of a single-bucket timeline under its column", async () => {
+    stubDashboard(undefined, () => ok({ ...dashboardPayload(), daily_buckets: dashboardPayload().daily_buckets.slice(1) }))
+    render(page(PROJECT_ALPHA_ID))
+    await screen.findByRole("list", { name: "Usage by provider" })
+    expect(screen.getByText("Dec 13", { selector: "span" }).parentElement).toHaveClass("justify-center")
+  })
+
+  it("scrolls ?tab=cache and #usage-cache links to the cache block even when usage fails, and recovers on Retry", async () => {
+    const user = userEvent.setup()
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    let usageCalls = 0
+    stubDashboard(undefined, () => {
+      usageCalls += 1
+      return usageCalls === 1 ? err(500, { detail: "usage offline" }) : ok(dashboardPayload())
+    })
+    const { unmount } = render(page(PROJECT_ALPHA_ID, { entry: `/p/${PROJECT_ALPHA_ID}/usage?tab=cache` }))
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Usage is unavailable: usage offline")
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1))
+    expect(scrollIntoView.mock.contexts[0]).toHaveProperty("id", "usage-cache")
+    expect(screen.queryByRole("list", { name: "Usage by provider" })).toBeNull()
+
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByRole("list", { name: "Usage by provider" })).toBeInTheDocument()
+    unmount()
+
+    render(page(PROJECT_ALPHA_ID, { entry: `/p/${PROJECT_ALPHA_ID}/usage?window=30d#usage-cache` }))
+    await screen.findByRole("list", { name: "Usage by provider" })
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(2))
+    expect(scrollIntoView.mock.contexts[1]).toHaveProperty("id", "usage-cache")
+    delete (Element.prototype as Partial<Element>).scrollIntoView
   })
 })

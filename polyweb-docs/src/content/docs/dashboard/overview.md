@@ -57,7 +57,7 @@ The **Overview** section summarises one project. It shows:
 
 - A **Get started** setup guide that automatically ticks off three milestones (a working provider, your first trace, and an agent-used API key), with **See an example** to preview a sample project and a dismiss button.
 - **Budget warnings** whenever any project pool reaches 80% or 100% of its budget, with a **Review limits** link.
-- A **Cache savings** headline showing how much the cache saved over the last 30 days, provider calls avoided, and cached speed-up, linking straight to **Usage → Cache**.
+- A **Cache savings** headline showing how much the cache saved over the last 30 days, provider calls avoided, and cached speed-up, linking straight to the cache section on **Usage**.
 - Totals for **Searches**, **Fetches**, and provider cost across all time.
 - **Recent activity**, with a **View all activity** link.
 - The **Search order** and **Fetch order** of providers, with a link to manage them.

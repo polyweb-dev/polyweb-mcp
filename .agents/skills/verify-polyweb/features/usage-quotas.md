@@ -1,10 +1,12 @@
 # Usage and quotas
 
-Usage shows what one project's calls consumed, per provider and operation, since the ledger began, and links to Activity for individual calls. Quotas is the installation-wide page for system administrators. It shows each provider's allowance left, the balance of each vault key, credit details, budgets, and limit history across all projects.
+Usage is one dashboard of what a project's calls cost and what the cache answered instead, over one shared time window (`?window=24h|7d|30d|90d|all`, default `30d`), and links to Activity for individual calls. Quotas is the installation-wide page for system administrators. It shows each provider's allowance left, the balance of each vault key, credit details, budgets, and limit history across all projects.
 
 ## Sub-features
 
-- `use-totals` shows section `Totals by provider` (`All time`) with table `Usage totals` (Provider, Operation, Calls, metered units).
+- `use-hero` shows the window's headline figure, the ranked `Usage by provider` list and the hourly (24h) or daily timeline; `Cost | Calls | Credits` switches the metric and `Provider filter` narrows the usage read.
+- `use-totals` shows the `Totals` KPI strip and section `Breakdown` with views `Provider` (table `Usage totals`: Provider, Operation, Share, Calls, metered units), `Operation` and `Day` (table `Usage breakdown`), each ranked by the active metric.
+- `use-cache` shows cache KPIs in `Totals`, section `Spend and traffic` (cost against cache savings, L1/L2/live traffic, tier breakdown), and the cache block `#usage-cache` (`Cache volatility categories`, `Cached entries`); a legacy `?tab=cache` link scrolls to that block. With a provider selected (or without cache figures) cache KPIs read `—` and `Spend and traffic` is left out.
 - `use-activity-link` opens Activity from `See every call in Activity`.
 - `use-error` shows `Usage is unavailable: …` with `Retry` when the read fails.
 - `quota-allowance` shows the `Allowance left` cards for measurable providers, each with `Refresh limits for <Provider>`.
@@ -29,7 +31,7 @@ Preconditions:
 - Alpha has recorded calls. Run the Playground recipes first so that the totals are not empty.
 - The admin is a system admin (seeded `admin1@example.com`). The member has `usage` permission in Alpha.
 
-- **Project totals.** Open project usage. Run `control-polyweb run '[{"goto":"/p/{alpha}/usage"},{"expect":{"role":"heading","name":"Usage"}},{"expect":{"text":"Totals by provider"}},{"expect":{"role":"table","name":"Usage totals"}},{"capture":"project-usage"}]'`. The table lists each provider and operation that Alpha used, with call counts that grow after each Playground search.
+- **Project totals.** Open project usage. Run `control-polyweb run '[{"goto":"/p/{alpha}/usage"},{"expect":{"role":"heading","name":"Usage"}},{"expect":{"role":"heading","name":"Breakdown"}},{"expect":{"role":"table","name":"Usage totals"}},{"capture":"project-usage"}]'`. The `Provider` breakdown table lists each provider and operation that Alpha used, with call counts that grow after each Playground search.
 - **Second view after a call.** Compare before and after one search. Run `control-polyweb run '[{"goto":"/p/{alpha}/usage"},{"capture":"usage-before"},{"goto":"/p/{alpha}/playground"},{"fill":{"role":"textbox","name":"Search query","value":"usage delta {run}"}},{"select":{"combobox":"Provider","option":"Tavily"}},{"click":{"role":"button","name":"Search","within":{"testId":"search-composer"}}},{"expect":{"role":"region","name":"Returned results"},"timeout":20000},{"goto":"/p/{alpha}/usage"},{"expect":{"role":"table","name":"Usage totals"}},{"capture":"usage-after"}]'`. In `usage-after.aria.yml`, the Tavily search `Calls` is one higher than in `usage-before.aria.yml`.
 - **Activity link.** Follow the header link. Run `control-polyweb run '[{"goto":"/p/{alpha}/usage"},{"click":{"role":"link","name":"See every call in Activity"}},{"expectUrl":"/p/{alpha}/activity"},{"expect":{"role":"heading","name":"Activity"}}]'`. Activity opens for the same project.
 - **Member usage.** Open usage as the member. Run `control-polyweb visit '/p/{alpha}/usage' --auth member`. The same `Usage totals` table renders without HTTP errors.
@@ -42,7 +44,7 @@ Preconditions:
 
 ## Gotchas
 
-- Project totals count calls `All time` for that project only. Another project's Playground runs do not change Alpha's table. Quotas aggregates every project.
+- Project totals count calls in the selected window (default `30d`; `All time` via `?window=all`) for that project only. Another project's Playground runs do not change Alpha's table. Quotas aggregates every project.
 - The mock reports synthetic credits and limits. After `stack.sh dev cli credits set <provider> 0` or the `credits-exhausted` scenario, the cards change on the next `Refresh limits`, not by themselves.
 - `Allowance left` uses a fixed two-column grid. At `1024x768` the cards are narrow. Check the overflow and clipping findings at that viewport, not only at `1440x900`.
 - `Credit details for` and `Actions for` exist only for providers that report those details. Match them with a regex and `nth`, and do not hard-code one provider.
