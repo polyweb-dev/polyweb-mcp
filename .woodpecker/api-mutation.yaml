@@ -59,7 +59,9 @@ steps:
           # is always written; a run cut short still fails this step. The report also
           # writes mutmut-baseline.json, from which the next run starts.
           status=0
-          timeout -s INT --kill-after=120 6000 .venv/bin/mutmut run --max-children "$$(nproc)" || status=$$?
+          mut_children=$$(( ($$(nproc) * 3) / 4 ))
+          [ "$$mut_children" -lt 1 ] && mut_children=1
+          timeout -s INT --kill-after=120 6000 .venv/bin/mutmut run --max-children "$$mut_children" || status=$$?
           .venv/bin/python scripts/ci/mutmut_report.py || status=1
           if (( status == 124 )); then
             echo "mutmut used its 100-minute budget; the report covers the mutants it reached."

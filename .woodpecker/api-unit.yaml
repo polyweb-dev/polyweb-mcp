@@ -33,66 +33,57 @@ steps:
           # Per-test CPU, memory and I/O as JUnit properties (tests/resource_metrics.py).
           # On unless a manual pipeline sets POLYWEB_TEST_METRICS=0.
           export POLYWEB_TEST_METRICS="$${POLYWEB_TEST_METRICS:-1}"
+          # Overlap git install with uv sync so pr-size and ci-script-tests are ready immediately.
+          git_pid=""
+          if ! command -v git >/dev/null; then
+            (apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates > /dev/null) &
+            git_pid=$$!
+          fi
           uv sync --frozen
+          [ -n "$$git_pid" ] && wait "$$git_pid"
           # Every check runs, also after an earlier check fails, so unit test results
-          # and coverage reports are always written. Each lint check writes its full
-          # output to test_reports/lint/. The step fails at the end if any check failed.
+          # and coverage reports are always written. Static checks run in parallel;
+          # pytest runs uncontended afterwards so per-test metrics stay clean.
           mkdir -p test_reports/lint
-          failed=""
-          check() {
-            local name=$$1 out=$$2 status
-            shift 2
-            echo "== $$name: $$*"
-            set +e
-            "$$@" 2>&1 | tee "$$out"
-            status=$${PIPESTATUS[0]}
-            set -e
-            if [ "$$status" -ne 0 ]; then
-              failed="$$failed $$name"
-              echo "== $$name failed (exit status $$status); output in $$out"
-            fi
-          }
-          check ruff-format test_reports/lint/ruff-format.txt \
+          source scripts/ci/check-parallel.sh
+          check_bg ruff-format test_reports/lint/ruff-format.txt \
             uv run --no-sync ruff format --check src tests scripts/ci scripts/crap_report.py
-          check ruff-check test_reports/lint/ruff-check.txt \
+          check_bg ruff-check test_reports/lint/ruff-check.txt \
             uv run --no-sync ruff check --output-format=concise src tests scripts/ci scripts/crap_report.py
-          # The same Ruff findings as JSON (rule code, file, line) for counts and triage.
           uv run --no-sync ruff check --exit-zero --output-format=json \
-            --output-file test_reports/lint/ruff-check.json src tests scripts/ci scripts/crap_report.py
-          check ty test_reports/lint/ty.txt uv run --no-sync ty check src
-          check ty-ci-scripts test_reports/lint/ty-ci-scripts.txt \
+            --output-file test_reports/lint/ruff-check.json src tests scripts/ci scripts/crap_report.py &
+          ruff_json_pid=$$!
+          check_bg ty test_reports/lint/ty.txt uv run --no-sync ty check src
+          check_bg ty-ci-scripts test_reports/lint/ty-ci-scripts.txt \
             uv run --no-sync ty check \
             scripts/ci/upload_gitea.py scripts/ci/fetch_crap_coverage.py scripts/ci/backend_coverage.py \
             scripts/ci/check_file_length.py scripts/ci/check_layer_boundaries.py \
             scripts/ci/check_pr_size.py scripts/ci/check_agent_context_budget.py \
             scripts/ci/check_required_ci.py
-          # 3000-line cap on production modules; Alembic revisions and tests are excluded.
-          check file-length test_reports/lint/python-file-lengths.txt \
+          check_bg file-length test_reports/lint/python-file-lengths.txt \
             uv run --no-sync python scripts/ci/check_file_length.py \
             --json-out test_reports/lint/python-file-lengths.json
-          # Package import boundaries for polyweb and polyweb_provider_mock (ast only).
-          check layer-boundaries test_reports/lint/python-layer-boundaries.txt \
+          check_bg layer-boundaries test_reports/lint/python-layer-boundaries.txt \
             uv run --no-sync python scripts/ci/check_layer_boundaries.py \
             --json-out test_reports/lint/python-layer-boundaries.json
-          # Ensure git is available for pr-size and ci-script-tests on every branch (including main).
-          command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates > /dev/null)
-          # 500-line cap on development code diff (tests, docs, and lockfiles excluded).
           if [ "$${CI_COMMIT_BRANCH:-}" != "main" ]; then
             pr_size_flags="--fetch-base"
             if [ "$${PR_SIZE_ALLOW_LARGE:-0}" = "1" ]; then
               pr_size_flags="$$pr_size_flags --allow-large"
             fi
-            check pr-size test_reports/lint/pr-size.txt \
+            check_bg pr-size test_reports/lint/pr-size.txt \
               uv run --no-sync python scripts/ci/check_pr_size.py \
               --base "origin/$${PR_SIZE_BASE:-main}" --head HEAD \
               --json-out test_reports/lint/pr-size.json $$pr_size_flags
           fi
-          check ci-script-tests test_reports/lint/ci-script-tests.txt \
+          check_bg ci-script-tests test_reports/lint/ci-script-tests.txt \
             uv run --no-sync python -m unittest discover -s scripts/ci -p "test_*.py"
-          check ci-worker-tests test_reports/lint/ci-worker-tests.txt \
+          check_bg ci-worker-tests test_reports/lint/ci-worker-tests.txt \
             uv run --no-sync python -m unittest discover -s scripts/gcp-ci-worker -p "test_*.py"
-          check ci-intel-tests test_reports/lint/ci-intel-tests.txt \
+          check_bg ci-intel-tests test_reports/lint/ci-intel-tests.txt \
             uv run --no-sync python -m unittest discover -s scripts/ci-intel -p "test_*.py"
+          wait_checks
+          wait "$$ruff_json_pid" || true
           # Coverage reports go to coverage/backend/unit, also after test failures.
           check pytest /dev/null \
             uv run python scripts/ci/backend_coverage.py run unit -- uv run pytest tests/unit -n auto -q --junitxml=test_reports/junit/api-unit.xml

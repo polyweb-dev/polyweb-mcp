@@ -77,6 +77,9 @@ RUNNING = True
 JOB_LIMIT_SECONDS = workers_config.DEFAULT_LIFETIME_MINUTES * 60
 # GCP deletes a VM at its lifetime; a worker still tracked this much later is stale.
 WORKER_MAX_AGE_MARGIN_SECONDS = 5 * 60
+# Seal reusable VMs before their fixed lifetime so Woodpecker never assigns them a
+# fresh workflow that run-and-log.sh would then kill with exit 124.
+AGING_SEAL_MARGIN_SECONDS = 18 * 60
 REAP_INTERVAL_SECONDS = 60
 REAP_LOOKBACK_SECONDS = 3 * 24 * 60 * 60
 REAP_MAX_PAGES = 5
@@ -807,10 +810,23 @@ def _reserve_pending_workers(
     return unmatched
 
 
+def is_aging(worker: dict[str, Any], now: float) -> bool:
+    """True once a worker has less than AGING_SEAL_MARGIN_SECONDS of lifetime left."""
+    lifetime = worker_lifetime_seconds(str(worker.get("profile") or ""))
+    created_at = float(worker.get("created_at", now))
+    return lifetime > AGING_SEAL_MARGIN_SECONDS and (
+        now - created_at >= lifetime - AGING_SEAL_MARGIN_SECONDS
+    )
+
+
 def seal_single_use_workers(
-    workers: dict[str, Any], busy: set[str], state: dict[str, Any], seal: Drain | None
+    workers: dict[str, Any],
+    busy: set[str],
+    state: dict[str, Any],
+    seal: Drain | None,
+    now: float | None = None,
 ) -> None:
-    """Stop Woodpecker giving a busy single-use worker a second workflow.
+    """Stop Woodpecker giving a busy single-use or aging worker a second workflow.
 
     Its current workflow continues; once it ends, manage_queue deletes the VM and a
     pending workflow of that size gets a fresh one with its full lifetime.
@@ -823,8 +839,13 @@ def seal_single_use_workers(
         return
     for name in busy:
         worker = workers[name]
-        if worker["profile"] in SINGLE_USE_PROFILES and seal(name) and not worker.get("sealed"):
-            worker.update(sealed=True, draining=True)
+        reason = (
+            "single_use"
+            if worker["profile"] in SINGLE_USE_PROFILES
+            else ("aging" if now is not None and is_aging(worker, now) else "")
+        )
+        if reason and seal(name) and not worker.get("sealed"):
+            worker.update(sealed=True, draining=True, seal_reason=reason)
             emit_telemetry(
                 "provisioner_event",
                 {
@@ -835,7 +856,7 @@ def seal_single_use_workers(
                     "vcpus": worker_cpus(str(worker.get("profile") or "")),
                     "region": str(worker.get("region") or ""),
                     "zone": str(worker.get("zone") or ""),
-                    "reason": "single_use",
+                    "reason": reason,
                 },
             )
             save_state(state)
@@ -895,7 +916,7 @@ def manage_queue(
                 },
             )
         worker.update(last_busy=now, seen_running=True)
-    seal_single_use_workers(workers, busy, state, seal)
+    seal_single_use_workers(workers, busy, state, seal, now=now)
     for name, worker in list(workers.items()):
         if name in busy:
             continue
@@ -904,11 +925,16 @@ def manage_queue(
             and now - worker.get("created_at", now) >= startup_timeout
         )
         idle = now - worker.get("last_busy", now) >= idle_timeout
-        # A sealed single-use worker has run its workflow: delete it now.
-        if expired or idle or worker.get("sealed"):
+        aging = is_aging(worker, now)
+        # A sealed (single-use or aging) worker finished its workflow: delete it now.
+        if expired or idle or aging or worker.get("sealed"):
             reason = (
-                "single_use_done"
+                f"{worker['seal_reason']}_done"
+                if worker.get("sealed") and worker.get("seal_reason")
+                else "single_use_done"
                 if worker.get("sealed")
+                else "aging_retire"
+                if aging
                 else "startup_timeout"
                 if expired
                 else "idle_timeout"

@@ -6,11 +6,11 @@
 [gcp]
 project = "polyweb-513423"
 image_project = "polyweb-513423"
-# Built by build-image.sh: 20 GB, Tailscale 1.106.4 to match the tailnet endpoint.
+# Built by build-image.sh: 30 GB, Tailscale 1.106.4, all 6 CI Docker images + /opt/ci-cache.
 # Before switching families, check CI_IMAGE_TAILSCALE_VERSION in the build output.
-image_family = "woodpecker-ci-worker-ts11064-20gb"
-# At least the image size. Workers use 5-9 GB at job start and write up to ~3 GB.
-boot_disk_size = "20GB"
+image_family = "woodpecker-ci-worker-ts11064-prebaked-30gb"
+# At least the image size (~7.3 GB used, ~21 GB free on 30 GB).
+boot_disk_size = "30GB"
 
 [woodpecker]
 server_url = "http://127.0.0.1:8000"
@@ -34,7 +34,7 @@ max_total_cpus = 200
 # availability and preemption rate. Sizes come from the run-and-log.sh step metrics
 # (POLYWEBMCP-69): each workflow gets the smallest machine with no wall-time loss.
 
-# Serial suites, ~1 busy core, < 1.2 GiB: api-bdd, api-live.
+# Serial & lightweight suites, ~1-2 busy cores, < 1.2 GiB: api-bdd, api-live, formal-tla, api-latency.
 [profiles.small]
 size_label = "small"
 vcpus = 4
@@ -44,8 +44,7 @@ candidates = [
   "n2-highcpu-4@asia-south2",
 ]
 
-# 2-5 busy cores, < 3.6 GiB: provider-mock, ui-bombadil, formal-tla; and
-# api-latency, whose client and server need separate physical cores.
+# 2-5 busy cores, < 3.6 GiB: provider-mock, ui-bombadil.
 [profiles.medium]
 size_label = "medium"
 vcpus = 8

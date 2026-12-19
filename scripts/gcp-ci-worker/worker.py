@@ -268,6 +268,11 @@ tailscale up \\
   --timeout=60s
 
 # Startup metadata can run again after a reboot. Replace the old container.
+ci_volumes=()
+if [ -d /opt/ci-cache ]; then
+  mkdir -p /var/cache/ci/uv /var/cache/ci/pnpm 2>/dev/null || true
+  ci_volumes=(-e WOODPECKER_BACKEND_DOCKER_VOLUMES=/opt/ci-cache:/opt/ci-cache:ro,/var/cache/ci/uv:/root/.cache/uv,/var/cache/ci/pnpm:/root/.local/share/pnpm/store)
+fi
 docker rm -f woodpecker-agent >/dev/null 2>&1 || true
 docker run -d \\
   --name woodpecker-agent \\
@@ -279,6 +284,7 @@ docker run -d \\
   -e {shlex.quote("WOODPECKER_AGENT_SECRET=" + agent_secret)} \\
   -e {shlex.quote("WOODPECKER_AGENT_LABELS=" + agent_labels)} \\
   -e WOODPECKER_MAX_WORKFLOWS=1 \\
+  ${{ci_volumes[@]+"${{ci_volumes[@]}}"}} \\
   woodpeckerci/woodpecker-agent:v3
 printf 'CI_WORKER_AGENT_STARTED uptime=%s\\n' "$(cut -d' ' -f1 /proc/uptime)"
 """

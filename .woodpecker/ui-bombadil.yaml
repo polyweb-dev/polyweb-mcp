@@ -53,18 +53,21 @@ steps:
             exit 2
           fi
 
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          export PATH="$HOME/.local/bin:$PATH"
-          npm install --global pnpm@12.15.0
+          export PATH="/opt/ci-cache/bin:/opt/ci-cache/npm-global/bin:$HOME/.local/bin:$PATH"
+          command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
+          command -v pnpm >/dev/null || npm install --global pnpm@12.15.0
+          [ -d /root/.local/share/pnpm/store ] && export pnpm_config_store_dir=/root/.local/share/pnpm/store
 
           BOMBADIL_VERSION="v0.8.0"
           BOMBADIL_SHA256="d9d1d2832cb23c874744a4f20526d2064ce8571c31f8ecd01ddf8e1c44da4814"
-          BOMBADIL_BIN="$HOME/.local/bin/bombadil"
-          mkdir -p "$HOME/.local/bin"
+          if ! command -v bombadil >/dev/null; then
+            BOMBADIL_BIN="$HOME/.local/bin/bombadil"
+            mkdir -p "$HOME/.local/bin"
           curl -fsSL -o "$BOMBADIL_BIN" \
             "https://github.com/antithesishq/bombadil/releases/download/$BOMBADIL_VERSION/bombadil-x86_64-linux"
-          echo "$BOMBADIL_SHA256  $BOMBADIL_BIN" | sha256sum -c -
-          chmod +x "$BOMBADIL_BIN"
+            echo "$BOMBADIL_SHA256  $BOMBADIL_BIN" | sha256sum -c -
+            chmod +x "$BOMBADIL_BIN"
+          fi
           bombadil --version
 
           CHROME="$(find /ms-playwright -maxdepth 4 -type f -name chrome 2>/dev/null | sort | head -n 1 || true)"
@@ -76,15 +79,21 @@ steps:
           echo "Using CHROME=$CHROME"
 
           test -f .env || cp .env.example .env
-          uv sync --frozen
-          uv sync --frozen --project polyweb-provider-mock
-
+          uv sync --frozen &
+          p_root=$$!
+          uv sync --frozen --project polyweb-provider-mock &
+          p_mock=$$!
           (
             cd polyweb-ui
             pnpm install --frozen-lockfile
-            pnpm typecheck:bombadil
-            pnpm build
-          )
+            pnpm typecheck:bombadil &
+            p_tc=$$!
+            pnpm build &
+            p_build=$$!
+            wait "$$p_tc" "$$p_build"
+          ) &
+          p_ui=$$!
+          wait "$$p_root" "$$p_mock" "$$p_ui"
 
           REPORT_DIR="$PWD/test_reports/ui-bombadil"
           RUN_DIR="/tmp/polyweb-bombadil"

@@ -66,19 +66,18 @@ Each workflow requests a size with its `size` label. The autoscaler starts the p
 
 | `size` label | Profile | vCPUs | Machines (Toronto, Las Vegas, Delhi) | Workflows |
 | --- | --- | --- | --- | --- |
-| `small` | `small` | 4 | `n2-highcpu-4`, `e2-highcpu-4`, `n2-highcpu-4` | `api-bdd`, `api-live` |
-| `medium` | `medium` | 8 | `n2-highcpu-8`, `e2-highcpu-8`, `n2-highcpu-8` | `api-latency`, `provider-mock`, `ui-bombadil`, `formal-tla` |
+| `small` | `small` | 4 | `n2-highcpu-4`, `e2-highcpu-4`, `n2-highcpu-4` | `api-bdd`, `api-live`, `api-latency`, `formal-tla` |
+| `medium` | `medium` | 8 | `n2-highcpu-8`, `e2-highcpu-8`, `n2-highcpu-8` | `provider-mock`, `ui-bombadil` |
 | `standard` | `standard` | 16 | `n2-highcpu-16`, `e2-highcpu-16`, `n2-highcpu-16` | `api-unit`, `api-integration`, `ui-quality`, `ui-bdd`, `code-quality-crap`, `image-builder` |
 | `heavy` | `mutation` | 64 | `n2-highcpu-64` in Toronto, Delhi, Milan | `api-mutation`, `ui-mutation` |
 
-The sizes come from the step metrics that `scripts/ci/run-and-log.sh` records (POLYWEBMCP-69).
-A workflow gets the smallest machine that covers its peak CPU and memory, so it costs less
-without taking longer. Small jobs are serial suites that keep about one core busy and stay
-under 1.2 GiB. Medium jobs keep 2 to 5 cores busy and peak below 3.6 GiB. `api-latency` uses
-one core too, but on 4 vCPUs (two physical cores) its client and server share a core and it
-ran 25% slower, so it runs on medium. Standard jobs are CPU bound; `ui-bdd` stays there
-because its Playwright scenarios took 25 s on 8 vCPUs with 8 or 12 workers, against 18 s on 16.
-Recheck the step metrics before moving a workflow to another size.
+The sizes come from the step metrics that `scripts/ci/run-and-log.sh` records (POLYWEBMCP-69)
+and live GCP rightsizing benchmarks. A workflow gets the smallest machine that covers its peak
+CPU and memory, so it costs less without taking longer. Small jobs keep 1–2.2 cores busy and
+stay under 1.2 GiB (`api-latency` matched 8-core wall time and p95 latency on `n2-highcpu-4`
+with `< 0.1 s` CPU stall). Medium jobs keep 2–5 cores busy and peak below 3.6 GiB. Standard jobs
+are CPU bound; `api-integration` stays on 16 vCPUs because 32-vCPU scaling is 1.46× for 1.89×
+hourly cost. Recheck the step metrics before moving a workflow to another size.
 
 The autoscaler budgets a profile's `vcpus`, not the machine actually created, so loading
 `workers.toml` rejects a candidate whose machine type has a different vCPU count. A worker

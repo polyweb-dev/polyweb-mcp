@@ -68,6 +68,7 @@ class BootstrapTests(unittest.TestCase):
         subprocess.run(["bash", "-n"], input=script, text=True, check=True)
         for command in ("apt-get", "curl ", "docker pull"):
             self.assertNotIn(command, script)
+        self.assertIn("WOODPECKER_BACKEND_DOCKER_VOLUMES=", script)
 
     def test_bootstrap_requires_a_shutdown_deadline(self):
         for lifetime in (0, -1, worker.MAX_LIFETIME_MINUTES + 1):
@@ -118,7 +119,7 @@ class ImageBuildTests(unittest.TestCase):
         # A worker boot disk cannot be smaller than its image (POLYWEBMCP-69).
         _, calls = self.run_builder("CI_IMAGE_BAKE_SUCCESS")
         create = next(c for c in calls if "instances" in c and "create" in c)
-        self.assertIn("--boot-disk-size=20GB", create)
+        self.assertIn("--boot-disk-size=30GB", create)
         capture = next(c for c in calls if "images" in c and "create" in c)
         self.assertIn("--family=woodpecker-ci-worker", capture)
 

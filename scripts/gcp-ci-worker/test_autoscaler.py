@@ -578,6 +578,37 @@ class SingleUseTests(unittest.TestCase):
         self.assertNotIn("sealed", state["workers"]["vm"])
         self.assertNotIn("sealed", state["workers"]["std"])
 
+    def test_aging_reusable_worker_is_sealed_while_busy_and_retired_immediately_after(self):
+        now = 10_000
+        aging_created = now - (
+            autoscaler.worker_lifetime_seconds("standard") - autoscaler.AGING_SEAL_MARGIN_SECONDS
+        )
+        state = {
+            "workers": {
+                "old-busy": worker("old-busy", "standard", created_at=aging_created, last_busy=now),
+                "old-idle": worker(
+                    "old-idle", "standard", created_at=aging_created, last_busy=now - 10, seen_running=True
+                ),
+            }
+        }
+        self.manage(
+            {"running": [task("standard", name="old-busy")], "pending": [task("standard")]},
+            state,
+            now=now,
+        )
+        # Idle aging VM is retired immediately; busy aging VM is sealed and kept until done.
+        self.destroy.assert_called_once_with("old-idle")
+        self.assertTrue(state["workers"]["old-busy"]["sealed"])
+        self.assertTrue(state["workers"]["old-busy"]["draining"])
+        self.seal.assert_called_once_with("old-busy")
+        # Pending workflow gets a fresh VM rather than reserving the aging draining VM.
+        self.spawn.assert_called_once()
+        # Next poll: busy aging VM finished -> retired without waiting for idle timeout.
+        self.manage({"running": [], "pending": []}, state, now=now + 10)
+        self.assertEqual(
+            [c.args[0] for c in self.destroy.call_args_list], ["old-idle", "old-busy"]
+        )
+
     def test_seal_marks_the_agent_no_schedule_with_its_name(self):
         calls = []
 

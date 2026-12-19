@@ -1,5 +1,5 @@
 labels:
-  size: medium
+  size: small
   provider: gcp
 
 when:
@@ -28,6 +28,10 @@ steps:
         echo "Free Disk:     $(df -h / | awk "NR==2 {print \$4}")"
         echo "=========================================================="
       - |
+        if [ -f /opt/ci-cache/tla/tla2tools-v1.7.4.jar ]; then
+          mkdir -p .tmp/tla-cache
+          cp -f /opt/ci-cache/tla/tla2tools-v1.7.4.jar .tmp/tla-cache/tla2tools-v1.7.4.jar
+        fi
         bash scripts/ci/run-and-log.sh formal-tla.log bash formal/tla/run-tlc.sh
 
   upload-artifacts:
