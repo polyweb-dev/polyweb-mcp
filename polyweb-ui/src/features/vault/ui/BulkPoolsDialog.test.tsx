@@ -49,7 +49,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
     expect(screen.getByRole("checkbox", { name: "Brave Search" })).toBeChecked()
-    await user.click(screen.getByRole("button", { name: "Create 2 pools" }))
+    await user.click(screen.getByRole("button", { name: "Share 2 keys" }))
     await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledTimes(2))
     expect(api.createKeyPool).toHaveBeenCalledWith("k-brave", expect.objectContaining({ project_id: "p1", budget: null }))
     expect(api.createKeyPool).toHaveBeenCalledWith("k-keenable", expect.objectContaining({
@@ -68,7 +68,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     )} projects={projects} onClose={vi.fn()} onSaved={onSaved} />)
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
-    await user.click(screen.getByRole("button", { name: "Create 2 pools" }))
+    await user.click(screen.getByRole("button", { name: "Share 2 keys" }))
     await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledTimes(1))
     expect(api.createKeyPool).toHaveBeenCalledWith("k-keenable", expect.anything())
     expect(await screen.findByText(/Brave Search: 2 keys \(First, Second\)/)).toBeInTheDocument()
@@ -92,7 +92,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     )} projects={projects} onClose={onClose} onSaved={onSaved} />)
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
-    await user.click(screen.getByRole("button", { name: "Create 2 pools" }))
+    await user.click(screen.getByRole("button", { name: "Share 2 keys" }))
     expect(await screen.findByText(/Keenable: set up as/)).toBeInTheDocument()
     await user.keyboard("{Escape}")
     expect(onSaved).toHaveBeenCalledWith("Set up 1 provider, 1 blocked", expect.objectContaining({ complete: false }))
@@ -108,7 +108,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     )} projects={[{ id: "p1", name: "Alpha", available_providers: ["keenable"] }]} onClose={vi.fn()} onSaved={onSaved} />)
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
-    await user.click(screen.getByRole("button", { name: "Create 2 pools" }))
+    await user.click(screen.getByRole("button", { name: "Share 2 keys" }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith("Set up 1 provider, 1 already assigned", expect.objectContaining({ complete: true })))
     expect(api.createKeyPool).toHaveBeenCalledTimes(1)
     expect(api.createKeyPool).toHaveBeenCalledWith("k-keenable", expect.objectContaining({ project_id: "p1" }))
@@ -133,7 +133,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     )} projects={projects} onClose={onClose} onSaved={onSaved} />)
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
-    await user.click(screen.getByRole("button", { name: "Create 2 pools" }))
+    await user.click(screen.getByRole("button", { name: "Share 2 keys" }))
     await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledTimes(1))
     // First write in flight: every way out of the dialog is inert.
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled()
@@ -178,7 +178,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
       )} projects={[{ id: "p9", name: longName, available_providers: ["brave"] }]} onClose={vi.fn()} onSaved={vi.fn()} />)
       await user.click(screen.getByRole("combobox", { name: "Project" }))
       await user.click(await screen.findByRole("option"))
-      await user.click(screen.getByRole("button", { name: "Create pool" }))
+      await user.click(screen.getByRole("button", { name: "Share key" }))
       await waitFor(() => expect(labelsSent).toHaveLength(1))
       unmount()
       return labelsSent[0] as string
@@ -190,7 +190,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     )} projects={[{ id: "p9", name: longName, available_providers: ["brave"] }]} onClose={vi.fn()} onSaved={vi.fn()} />)
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option"))
-    await user.click(screen.getByRole("button", { name: "Create pool" }))
+    await user.click(screen.getByRole("button", { name: "Share key" }))
     await waitFor(() => expect(labelsSent).toHaveLength(2))
     const second = labelsSent[1] as string
     expect(second.length).toBeLessThanOrEqual(100)
@@ -217,7 +217,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     )} projects={projects} onClose={onClose} onSaved={onSaved} />)
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
-    await user.click(screen.getByRole("button", { name: "Create 2 pools" }))
+    await user.click(screen.getByRole("button", { name: "Share 2 keys" }))
     await waitFor(() => expect(screen.getByText(/Brave Search: set up as/)).toBeInTheDocument())
     expect(await screen.findByText("Keenable: did not save — try again")).toBeInTheDocument()
     // The first attempt created the Brave pool; the retry skips it and
@@ -245,7 +245,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     ]} onClose={vi.fn()} onSaved={onSaved} />)
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Beta" }))
-    await user.click(screen.getByRole("button", { name: "Create pool" }))
+    await user.click(screen.getByRole("button", { name: "Share key" }))
     await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledTimes(1))
     expect(api.createKeyPool).toHaveBeenCalledWith("k-brave", expect.objectContaining({
       project_id: "p2",
@@ -266,7 +266,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     ]} onClose={vi.fn()} onSaved={vi.fn()} />)
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Beta" }))
-    await user.click(screen.getByRole("button", { name: "Create pool" }))
+    await user.click(screen.getByRole("button", { name: "Share key" }))
     await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledTimes(1))
     expect(api.createKeyPool).toHaveBeenCalledWith("k-brave", expect.objectContaining({ label: "Brave Search · Beta (2)" }))
   })
@@ -278,7 +278,7 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     )} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
-    await user.click(screen.getByRole("button", { name: "Create pool" }))
+    await user.click(screen.getByRole("button", { name: "Share key" }))
     await waitFor(() => expect(screen.getByText("Brave Search: already assigned")).toBeInTheDocument())
     expect(api.createKeyPool).not.toHaveBeenCalled()
     expect(screen.getByText("Everything is already assigned. Nothing changed")).toBeInTheDocument()
@@ -290,15 +290,92 @@ describe("BulkPoolsDialog (TASK-000065 AC#10)", () => {
     render(<BulkPoolsDialog rows={rowsOf({ key: vaultKey(), pools: [] })} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
     await user.click(screen.getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
-    await user.click(screen.getByRole("button", { name: "Create pool" }))
+    await user.click(screen.getByRole("button", { name: "Share key" }))
     expect(await screen.findByText("Brave Search: did not save — try again")).toBeInTheDocument()
     expect(screen.getByRole("alert")).toHaveTextContent("Nothing was set up. Resolve each provider above and try again")
     expect(screen.getByRole("dialog", { name: "Share keys with a project" })).toBeInTheDocument()
   })
 
   it("requires a project and at least one provider before saving", () => {
+    const two = [...projects, { id: "p2", name: "Beta", available_providers: ["brave"] }]
+    render(<BulkPoolsDialog rows={rowsOf({ key: vaultKey(), pools: [] })} projects={two} onClose={vi.fn()} onSaved={vi.fn()} />)
+    expect(screen.getByRole("button", { name: "Share key" })).toBeDisabled()
+    expect(within(screen.getByRole("dialog", { name: "Share keys with a project" })).getByText("Choose a project")).toBeInTheDocument()
+  })
+})
+
+describe("Follow-up repro: Share keys with a project (UX redesign #252/#262)", () => {
+  it("does not display 'No available projects' in the project picker when eligible projects exist", () => {
     render(<BulkPoolsDialog rows={rowsOf({ key: vaultKey(), pools: [] })} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
-    expect(screen.getByRole("button", { name: "Create pool" })).toBeDisabled()
-    expect(within(screen.getByRole("dialog", { name: "Share keys with a project" })).getByText("No available projects")).toBeInTheDocument()
+    expect(screen.getByRole("combobox", { name: "Project" })).not.toHaveTextContent("No available projects")
+  })
+
+  it("uses plain language instead of 'pool' jargon in the bulk share dialog", () => {
+    render(<BulkPoolsDialog rows={rowsOf({ key: vaultKey(), pools: [] })} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
+    const dialog = screen.getByRole("dialog", { name: "Share keys with a project" })
+    expect(dialog.textContent).not.toMatch(/\bpools?\b/i)
+  })
+
+  it("disables provider checkboxes after a run and does not offer Retry remaining when only non-retryable items remain", async () => {
+    const user = userEvent.setup()
+    render(<BulkPoolsDialog rows={rowsOf(
+      { key: vaultKey({ id: "k1", label: "First" }), pools: [] },
+      { key: vaultKey({ id: "k2", label: "Second" }), pools: [] },
+      { key: vaultKey({ id: "k-keenable", provider_type: "keenable", label: "Keenable key", auth_mode: "keyless", capacity: null }), pools: [] },
+    )} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
+    await user.click(screen.getByRole("combobox", { name: "Project" }))
+    await user.click(await screen.findByRole("option", { name: "Alpha" }))
+    await user.click(screen.getByRole("button", { name: "Share 2 keys" }))
+    expect(await screen.findByText(/Brave Search: 2 keys \(First, Second\)/)).toBeInTheDocument()
+    expect(screen.getByRole("checkbox", { name: "Brave Search" })).toBeDisabled()
+    expect(screen.queryByRole("button", { name: "Retry remaining" })).not.toBeInTheDocument()
+  })
+
+  it("preselects the only eligible project, and explains an empty picker instead of a dead end", () => {
+    const { unmount } = render(<BulkPoolsDialog rows={rowsOf({ key: vaultKey(), pools: [] })} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
+    expect(screen.getByRole("combobox", { name: "Project" })).toHaveTextContent("Alpha")
+    expect(screen.getByRole("button", { name: "Share key" })).toBeEnabled()
+    unmount()
+    render(<BulkPoolsDialog rows={rowsOf({ key: vaultKey(), pools: [] })} projects={[{ id: "p3", name: "Gamma", available_providers: ["exa"] }]} onClose={vi.fn()} onSaved={vi.fn()} />)
+    expect(screen.getByRole("combobox", { name: "Project" })).toHaveTextContent("No available projects")
+    expect(screen.getByText("No project allows every selected provider. Clear some providers to see more projects")).toBeInTheDocument()
+  })
+})
+
+describe("BulkPoolsDialog footer during a multi-provider run", () => {
+  it("keeps the pending create button while a later provider is still in flight", async () => {
+    const user = userEvent.setup()
+    // The first provider's pool resolves at once; the second is held open, so
+    // the run has one published outcome while a write is still pending.
+    let releaseSecond: (() => void) | undefined
+    const held = new Promise<void>((resolve) => { releaseSecond = resolve })
+    let call = 0
+    api.createKeyPool.mockImplementation(async (keyId: string, input: { label: string; project_id: string }) => {
+      call += 1
+      if (call === 2) await held
+      return keyPool({ credential_id: keyId, label: input.label, project_id: input.project_id })
+    })
+
+    render(<BulkPoolsDialog rows={rowsOf(
+      { key: vaultKey({ id: "k-brave", provider_type: "brave", label: "Brave key" }), pools: [] },
+      { key: vaultKey({ id: "k-keenable", provider_type: "keenable", label: "Keenable key", auth_mode: "keyless", capacity: null }), pools: [] },
+    )} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
+    await user.click(screen.getByRole("combobox", { name: "Project" }))
+    await user.click(await screen.findByRole("option", { name: "Alpha" }))
+    await user.click(screen.getByRole("button", { name: "Share 2 keys" }))
+
+    // Brave has already produced its outcome line, so `attempted` is true.
+    await waitFor(() => expect(screen.getByText(/Brave Search: set up as/)).toBeInTheDocument())
+    // The footer must not settle yet: the submit button stays mounted showing
+    // its pending label, and the dismiss button is still Cancel, not Done.
+    const saving = screen.getByRole("button", { name: "Saving…" })
+    expect(saving).toBeDisabled()
+    expect(saving).toHaveAttribute("aria-busy", "true")
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Done" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Retry remaining" })).not.toBeInTheDocument()
+
+    releaseSecond?.()
+    await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledTimes(2))
   })
 })

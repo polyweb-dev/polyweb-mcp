@@ -220,3 +220,10 @@ describe("KeylessDefaultsDialog (TASK-000065 AC#2/AC#10)", () => {
     expect(onSaved).toHaveBeenCalledWith("Free providers for Alpha: Set up 1 provider, 1 blocked", expect.objectContaining({ complete: false }))
   })
 })
+
+describe("Follow-up repro: Free providers for a project (UX redesign #252/#262)", () => {
+  it("does not display 'No available projects' in the project picker when eligible projects exist", () => {
+    render(<KeylessDefaultsDialog rows={[]} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
+    expect(screen.getByRole("combobox", { name: "Project" })).not.toHaveTextContent("No available projects")
+  })
+})

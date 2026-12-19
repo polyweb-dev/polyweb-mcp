@@ -57,7 +57,7 @@ describe("KeysPoolsPage", () => {
     const dialog = screen.getByRole("dialog", { name: "Share keys with a project" })
     await user.click(within(dialog).getByRole("combobox", { name: "Project" }))
     await user.click(await screen.findByRole("option", { name: "Alpha" }))
-    await user.click(within(dialog).getByRole("button", { name: "Create 2 pools" }))
+    await user.click(within(dialog).getByRole("button", { name: "Share 2 keys" }))
     // Both outcomes stay visible with named explanations; nothing auto-closes or reloads.
     expect(await within(dialog).findByText(/Brave Search: 2 keys \(First, Second\)/)).toBeInTheDocument()
     expect(await within(dialog).findByText(/Keenable: set up as/)).toBeInTheDocument()
