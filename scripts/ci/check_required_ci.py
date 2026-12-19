@@ -120,6 +120,26 @@ def required_suites_for_files(paths: Sequence[str]) -> list[str]:
     return sorted(suites - MANUAL_ONLY_SUITES)
 
 
+def crap_scopes_for_files(paths: Sequence[str]) -> list[str]:
+    """Return canonical CRAP_SCOPE tokens (`backend`, `ui`, `provider-mock`) for changed paths."""
+    scopes: set[str] = set()
+    for raw in paths:
+        path = re.sub(r"^(?:\./)+", "", raw.strip().replace("\\", "/")).lstrip("/")
+        if not path or path in _IGNORED_EXACT:
+            continue
+        if path in BACKEND_EXACT or (
+            path.startswith(("src/polyweb/", "alembic/", "tests/unit/", "tests/integration/"))
+            and not path.startswith("tests/integration/latency/")
+        ):
+            scopes.add("backend")
+        if not path.lower().endswith(".md"):
+            if path.startswith("polyweb-ui/"):
+                scopes.add("ui")
+            if path.startswith("polyweb-provider-mock/"):
+                scopes.add("provider-mock")
+    return [scope for scope in ("backend", "ui", "provider-mock") if scope in scopes]
+
+
 def _truncate(text: str, limit: int = MAX_DESCRIPTION_LEN) -> str:
     return text if len(text) <= limit else text[: limit - 3].rstrip(" ,;:") + "..."
 
@@ -319,6 +339,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     for f in ("--base", "--head-sha", "--from-status-sha", "--status-context", "--repo"):
         p.add_argument(f)
     p.add_argument("--list", action="store_true")
+    p.add_argument("--crap-scope", action="store_true")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--files", nargs="*")
     p.add_argument("--github-pr", type=int)
@@ -355,15 +376,21 @@ def _run_github(args: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        if args.list:
+        if args.list or args.crap_scope:
+            flag = "--crap-scope" if args.crap_scope else "--list"
             if args.files is None and not args.base:
-                sys.stderr.write("--list requires either --files or --base\n")
+                sys.stderr.write(f"{flag} requires either --files or --base\n")
                 return 2
             paths = (
                 list(args.files)
                 if args.files is not None
                 else git_changed_files(args.base, args.head)
             )
+            if args.crap_scope:
+                scopes = crap_scopes_for_files(paths)
+                if scopes:
+                    print(",".join(scopes))
+                return 0
             suites = required_suites_for_files(paths)
             if suites:
                 print("\n".join(suites))
@@ -373,7 +400,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (RuntimeError, urllib.error.URLError) as exc:
         sys.stderr.write(f"error: {exc}\n")
         return 1
-    sys.stderr.write("Specify one of --list, --github-pr, or --from-status-sha\n")
+    sys.stderr.write("Specify one of --list, --crap-scope, --github-pr, or --from-status-sha\n")
     return 2
 
 

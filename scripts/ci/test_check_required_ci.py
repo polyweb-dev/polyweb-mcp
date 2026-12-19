@@ -129,6 +129,28 @@ class RequiredCiTests(unittest.TestCase):
                 self.assertEqual(actual, expected)
                 self.assertTrue(gate.MANUAL_ONLY_SUITES.isdisjoint(actual))
 
+    def test_crap_scopes_for_files_and_cli(self) -> None:
+        cases: list[tuple[list[str], list[str]]] = [
+            (["README.md", "polyweb-ui/README.md", "tests/bdd/a.feature"], []),
+            (["src/polyweb/app.py"], ["backend"]),
+            (["polyweb-ui/src/App.tsx"], ["ui"]),
+            (["polyweb-provider-mock/src/app.py"], ["provider-mock"]),
+            (["tests/integration/latency/test_p95.py"], []),
+            (
+                ["polyweb-ui/src/a.ts", "src/polyweb/a.py", "polyweb-provider-mock/src/a.py"],
+                ["backend", "ui", "provider-mock"],
+            ),
+        ]
+        for paths, expected in cases:
+            with self.subTest(paths=paths):
+                self.assertEqual(gate.crap_scopes_for_files(paths), expected)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(
+                gate.main(["--crap-scope", "--files", "polyweb-ui/src/a.ts", "src/polyweb/a.py"]), 0
+            )
+        self.assertEqual(out.getvalue().strip(), "backend,ui")
+
     def test_evaluate_gate_states(self) -> None:
         self.assertEqual(gate.evaluate_gate([], []).state, "success")
         statuses: list[dict[str, object]] = [

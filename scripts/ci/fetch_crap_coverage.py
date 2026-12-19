@@ -8,13 +8,12 @@ fall back to fresh runs. Controls: CRAP_FULL=true, CRAP_SCOPE=backend|ui|provide
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import sys
 import tempfile
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,7 +23,9 @@ import upload_gitea
 
 ALL_SCOPES = ("backend", "ui", "provider-mock")
 SOURCES_PATH = Path("test_reports/crap/coverage-sources.json")
-MAX_SCANNED_SUITE, MAX_SCANNED_CRAP = 12, 6
+# Range reads inspect only the ZIP central directory + ci-metadata.json on misses,
+# so scanning 48 suite / 24 CRAP versions takes seconds and survives multi-PR bursts.
+MAX_SCANNED_SUITE, MAX_SCANNED_CRAP = 48, 24
 _CRAP_PKG = "polyweb-code-quality-crap"
 
 
@@ -146,29 +147,28 @@ def _is_valid_payload(is_sqlite: bool, payload: bytes) -> bool:
 
 
 def _extract_matching(
-    archive: bytes, package: str, spec: SuiteSpec, commit_sha: str, tree_hash: str
+    bundle: zipfile.ZipFile, package: str, spec: SuiteSpec, commit_sha: str, tree_hash: str
 ) -> tuple[dict[str, Any], str, bytes] | None:
     try:
-        with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
-            if not {spec.member, "ci-metadata.json"} <= set(bundle.namelist()):
-                return None
-            meta = json.loads(bundle.read("ci-metadata.json"))
-            if not isinstance(meta, dict):
-                return None
-            hashes, tree_key = meta.get("tree_hashes"), spec.scope.replace("-", "_")
-            if commit_sha and str(meta.get("CI_COMMIT_SHA") or "").strip() == commit_sha:
-                match = "commit"
-            elif tree_hash and isinstance(hashes, dict) and hashes.get(tree_key) == tree_hash:
-                match = "tree_hash"
-            else:
-                return None
-            status = str(meta.get("CI_PIPELINE_STATUS") or "")
-            if (
-                not suite_passed(bundle, package, spec.name, status)
-                or bundle.getinfo(spec.member).file_size > fetch_baseline.MAX_REPORT_BYTES
-            ):
-                return None
-            payload = bundle.read(spec.member)
+        if not {spec.member, "ci-metadata.json"} <= set(bundle.namelist()):
+            return None
+        meta = json.loads(bundle.read("ci-metadata.json"))
+        if not isinstance(meta, dict):
+            return None
+        hashes, tree_key = meta.get("tree_hashes"), spec.scope.replace("-", "_")
+        if commit_sha and str(meta.get("CI_COMMIT_SHA") or "").strip() == commit_sha:
+            match = "commit"
+        elif tree_hash and isinstance(hashes, dict) and hashes.get(tree_key) == tree_hash:
+            match = "tree_hash"
+        else:
+            return None
+        status = str(meta.get("CI_PIPELINE_STATUS") or "")
+        if (
+            not suite_passed(bundle, package, spec.name, status)
+            or bundle.getinfo(spec.member).file_size > fetch_baseline.MAX_REPORT_BYTES
+        ):
+            return None
+        payload = bundle.read(spec.member)
     except (zipfile.BadZipFile, ValueError, KeyError):
         return None
     return (
@@ -190,25 +190,35 @@ def _write_atomic(dest: Path, payload: bytes) -> None:
         raise
 
 
-def _fetch_one(
-    spec: SuiteSpec,
+def _scan_package(
+    package: str,
+    specs: list[SuiteSpec],
     root: Path,
     commit_sha: str,
-    tree_hash: str,
-    iter_pkg: Callable[[str], Iterator[tuple[str, bytes]]],
-) -> dict[str, Any]:
-    errors: list[str] = []
-    for package in spec.packages:
-        try:
-            for version, archive in iter_pkg(package):
-                found = _extract_matching(archive, package, spec, commit_sha, tree_hash)
+    hashes: dict[str, str],
+    token: str,
+    get: Callable[[str, str], bytes],
+    suites: dict[str, dict[str, Any]],
+    errors: dict[str, list[str]],
+) -> None:
+    pending = [spec for spec in specs if spec.name not in suites]
+    if not pending:
+        return
+    limit = MAX_SCANNED_CRAP if package == _CRAP_PKG else MAX_SCANNED_SUITE
+    try:
+        for version, bundle in fetch_baseline.archive_bundles(package, None, token, get, limit):
+            remaining: list[SuiteSpec] = []
+            for spec in pending:
+                tree_hash = hashes.get(spec.scope.replace("-", "_"), "")
+                found = _extract_matching(bundle, package, spec, commit_sha, tree_hash)
                 if found is None:
+                    remaining.append(spec)
                     continue
                 meta, match, payload = found
                 dests = (spec.member, spec.extra_dest) if spec.extra_dest else (spec.member,)
                 for rel in dests:
                     _write_atomic(root / rel, payload)
-                return {
+                suites[spec.name] = {
                     "reused": True,
                     "package": package,
                     "version": version,
@@ -216,9 +226,12 @@ def _fetch_one(
                     "commit": str(meta.get("CI_COMMIT_SHA") or ""),
                     "branch": str(meta.get("CI_COMMIT_BRANCH") or ""),
                 }
-        except (fetch_baseline.GiteaError, OSError, ValueError) as error:
-            errors.append(f"{package}: {error}")
-    return {"reused": False, "reason": "; ".join(errors) or "no matching passing artifact"}
+            pending = remaining
+            if not pending:
+                break
+    except (fetch_baseline.GiteaError, OSError, ValueError) as error:
+        for spec in pending:
+            errors[spec.name].append(f"{package}: {error}")
 
 
 def restore(
@@ -237,29 +250,41 @@ def restore(
         return {"commit": commit_sha, "scope": raw_scope, "error": str(error), "suites": suites}
     hashes = upload_gitea.tree_hashes(root)
     skip = "CRAP_FULL=true" if force_full else ("" if token else "GITEA_DOWNLOAD_TOKEN is missing")
-    iters: dict[str, Iterator[tuple[str, bytes]]] = {}
-    items: dict[str, list[tuple[str, bytes]]] = {}
-
-    def iter_pkg(package: str) -> Iterator[tuple[str, bytes]]:
-        cached = items.setdefault(package, [])
-        yield from cached
-        if package not in iters:
-            limit = MAX_SCANNED_CRAP if package == _CRAP_PKG else MAX_SCANNED_SUITE
-            iters[package] = fetch_baseline.archives(package, None, token, get, limit)
-        for item in iters[package]:
-            cached.append(item)
-            yield item
-
     suites: dict[str, dict[str, Any]] = {}
+    errors: dict[str, list[str]] = {spec.name: [] for spec in SUITES}
+    active: list[SuiteSpec] = []
     for spec in SUITES:
         if spec.scope not in enabled:
             suites[spec.name] = {"reused": False, "skipped": True, "reason": "outside CRAP_SCOPE"}
         elif skip:
             suites[spec.name] = {"reused": False, "reason": skip}
         else:
-            tree_hash = hashes.get(spec.scope.replace("-", "_"), "")
-            suites[spec.name] = _fetch_one(spec, root, commit_sha, tree_hash, iter_pkg)
-    return {"commit": commit_sha, "scopes": list(enabled), "tree_hashes": hashes, "suites": suites}
+            active.append(spec)
+
+    # Check each suite's dedicated package first, then scan the shared CRAP package once
+    # across all remaining suites, then fall back to provider-mock's dedicated package.
+    package_order = (
+        "polyweb-api-unit",
+        "polyweb-api-integration",
+        "polyweb-ui-quality",
+        _CRAP_PKG,
+        "polyweb-provider-mock",
+    )
+    for package in package_order:
+        matching_specs = [spec for spec in active if package in spec.packages]
+        if matching_specs:
+            _scan_package(
+                package, matching_specs, root, commit_sha, hashes, token, get, suites, errors
+            )
+
+    for spec in active:
+        if spec.name not in suites:
+            suites[spec.name] = {
+                "reused": False,
+                "reason": "; ".join(errors[spec.name]) or "no matching passing artifact",
+            }
+    ordered = {spec.name: suites[spec.name] for spec in SUITES}
+    return {"commit": commit_sha, "scopes": list(enabled), "tree_hashes": hashes, "suites": ordered}
 
 
 def main(argv: list[str] | None = None) -> int:
