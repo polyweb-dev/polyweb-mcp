@@ -70,7 +70,7 @@ function cacheRows(cache: ResultCacheView): ReactNode[] {
   const rows: ReactNode[] = []
   if (!cache.omitSource) rows.push(metaRow("Source", <CacheTierBadge variant="value" tier={cache.tier} />))
   if (cache.cached && cache.ageLabel) rows.push(metaRow("Age", <span title={cache.cachedAt}>{cache.ageLabel}</span>))
-  if (cache.cached && cache.ttlRemainingLabel) rows.push(metaRow("TTL left", cache.ttlRemainingLabel))
+  if (cache.cached && cache.ttlRemainingLabel) rows.push(metaRow("Expires in", cache.ttlRemainingLabel))
   if (cache.categoryLabel) rows.push(metaRow("Category", cache.categoryLabel))
   if (similarity) rows.push(metaRow("Similarity", similarity))
   if (cache.matchedQuery) rows.push(metaRow("Matched query", <span className="mono block truncate text-[var(--text)]" title={cache.matchedQuery}>{cache.matchedQuery}</span>, "col-span-2"))

@@ -18,8 +18,8 @@ describe("LatencyWaterfallValue", () => {
     render(<LatencyWaterfallValue durationMs={250} resultCount={5} />)
 
     expect(screen.getByText("250 ms")).toBeInTheDocument()
-    expect(screen.getByText("5 res")).toBeInTheDocument()
-    expect(screen.getByText("5 res").parentElement?.className).toContain("gap-x-2")
+    expect(screen.getByText("5 results")).toBeInTheDocument()
+    expect(screen.getByText("5 results").parentElement?.className).toContain("gap-x-2")
   })
 
   it("omits the result count when the caller records none", () => {
@@ -36,7 +36,7 @@ describe("LatencyWaterfallValue", () => {
     render(<LatencyWaterfallValue durationMs={830} resultCount={null} outcome="failed" />)
 
     expect(screen.getByText("830 ms")).toBeInTheDocument()
-    expect(screen.getByText("failed")).toBeInTheDocument()
+    expect(screen.getByText("Failed")).toBeInTheDocument()
   })
 
   it("omits the outcome when the caller records none", () => {
@@ -45,7 +45,7 @@ describe("LatencyWaterfallValue", () => {
     )
 
     expect(screen.getByText("130 ms")).toBeInTheDocument()
-    expect(screen.getByText("2 res")).toBeInTheDocument()
+    expect(screen.getByText("2 results")).toBeInTheDocument()
     expect(container).not.toHaveTextContent("success")
     expect(container).not.toHaveTextContent("failed")
   })

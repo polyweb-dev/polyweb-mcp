@@ -155,7 +155,7 @@ describe("SearchResultInspector", () => {
         />
       )
 
-      const sourceValue = screen.getByText("Exact")
+      const sourceValue = screen.getByText("Exact match")
       expect(sourceValue).toHaveClass("font-medium", "text-[var(--accent-seafoam)]")
       expect(sourceValue).not.toHaveClass("border")
       expect(sourceValue).not.toHaveClass("text-[11px]")

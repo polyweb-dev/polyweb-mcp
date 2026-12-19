@@ -1,5 +1,6 @@
 import type { TraceError, TraceOutcome, TraceRouting } from "@/domains/activity"
 import { formatCostTotal, providerIdentity } from "@/domains/providers"
+import { traceErrorCopy } from "./traceErrorCopy"
 
 const RAW_EXCEPTION = /^[A-Z][A-Za-z0-9]*(?:Error|Exception)$/
 const STABLE_CODE = /^[a-z0-9][a-z0-9:_-]{0,63}$/
@@ -11,7 +12,11 @@ const MODE_LABELS: Readonly<Record<string, string>> = {
 }
 
 export interface TraceErrorDisplay {
+  /** Plain-language reason shown in the UI. */
   message: string
+  /** Optional next step; never a raw backend message. */
+  hint: string | null
+  /** Stable machine code, kept for Technical identifiers only. */
   code: string | null
 }
 
@@ -36,15 +41,17 @@ function humanizeCode(code: string): string {
   return words === "" ? "The request failed" : words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-/** Project a trace error into a user-facing reason plus optional stable code (never raw exceptions). */
+/** Project a trace error into a plain-language reason (never raw codes or backend messages). */
 export function formatTraceErrorDisplay(error: TraceError): TraceErrorDisplay {
   const rawType = error.type.trim()
   const rawMessage = error.message.trim()
-  if (rawType === "cache_only_miss") return { message: "Not found in cache", code: null }
+  if (rawType === "cache_only_miss") return { message: "Not found in cache", hint: null, code: null }
   const code = STABLE_CODE.test(rawType) && !RAW_EXCEPTION.test(rawType) ? rawType : null
+  const copy = code !== null ? traceErrorCopy(code) : null
+  if (copy !== null) return { message: copy.title, hint: copy.hint, code }
   const hasMessage = rawMessage !== "" && rawMessage !== rawType && !RAW_EXCEPTION.test(rawMessage)
-  if (hasMessage) return { message: rawMessage, code }
-  return { message: code !== null ? humanizeCode(code) : "The request failed", code }
+  if (hasMessage) return { message: rawMessage, hint: null, code }
+  return { message: code !== null ? humanizeCode(code) : "The request failed", hint: null, code }
 }
 
 /** Format billing status and USD charge for the Activity list and Trace Detail. */

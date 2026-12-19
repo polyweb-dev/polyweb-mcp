@@ -146,6 +146,8 @@ function technicalSection(stage: TraceStage): ReactNode {
         {metaRow("Span", stage.spanId)}
         {metaRow("Parent", stage.parentSpanId ?? "—")}
         {metaRow("Provider ID", stage.providerId ?? "—")}
+        {stage.error !== null && metaRow("Error code", stage.error.type.trim() || "—")}
+        {stage.error !== null && metaRow("Error message", stage.error.message.trim() || "—")}
         {stage.events.length > 0 &&
           metaRow("Events", stage.events.map((event) => event.name).join(", "))}
       </dl>

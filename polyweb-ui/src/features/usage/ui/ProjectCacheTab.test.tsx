@@ -64,10 +64,10 @@ describe("ProjectCacheTab", () => {
     expect(screen.queryByText(/semi_static|exact_only/)).toBeNull()
     expect(document.querySelector('[role="progressbar"]')).toBeNull()
     const tierList = screen.getByRole("list", { name: "Retrieval tier breakdown" })
-    expect(within(tierList).getByText("Exact")).toBeInTheDocument()
+    expect(within(tierList).getByText("Exact match")).toBeInTheDocument()
     expect(within(tierList).getByText("Hybrid")).toBeInTheDocument()
     expect(within(tierList).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-      "Exact, 10 requests, 50%",
+      "Exact match, 10 requests, 50%",
       "Hybrid, 5 requests, 25%",
       "Live, 5 requests, 25%",
     ])

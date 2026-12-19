@@ -138,7 +138,7 @@ Then(
     const list = inspector.getByRole("list", { name: "Provider latency waterfall" })
     await expect(list.getByText("Brave Search", { exact: true }).first()).toBeVisible()
     await expect(list).toContainText(/187\s?ms/)
-    await expect(list).toContainText("2 res")
+    await expect(list).toContainText("2 results")
     // Non-selectable lanes: the shared renderer without onSelect renders no buttons.
     await expect(list.getByRole("button")).toHaveCount(0)
     await expect(list.locator('img[data-testid="provider-logo-brave"]')).toBeVisible()

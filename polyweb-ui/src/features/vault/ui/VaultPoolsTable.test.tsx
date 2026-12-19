@@ -43,6 +43,31 @@ const VAULT_KEY: VaultKey = {
 }
 
 describe("VaultPoolsTable", () => {
+  it("hides generated pool names, keeps edited ones, and mutes an unavailable project", () => {
+    render(
+      <table>
+        <tbody>
+          <VaultPoolsTable
+            pools={[
+              makePool({ id: "a", label: "Tavily · Alpha - Shared team", project_id: ALPHA_UUID }),
+              makePool({ id: "b", label: "Tavily keyless", project_id: ALPHA_UUID }),
+              makePool({ id: "c", label: "Night batch", project_id: ALPHA_UUID }),
+              makePool({ id: "d", label: "Tavily", project_id: UNAVAILABLE_UUID }),
+            ]}
+            projects={PROJECTS}
+            onAction={vi.fn()}
+          />
+        </tbody>
+      </table>
+    )
+
+    expect(screen.queryByText("Tavily · Alpha - Shared team")).not.toBeInTheDocument()
+    expect(screen.queryByText("Tavily keyless")).not.toBeInTheDocument()
+    expect(screen.getByText("Night batch")).toBeInTheDocument()
+    expect(screen.getByText("Unavailable project")).toHaveClass("text-[var(--muted)]")
+    expect(screen.getByText("Unavailable project")).not.toHaveClass("font-medium")
+  })
+
   it("displays a neutral unavailable label instead of a raw project UUID", () => {
     const { container } = render(
       <table>
