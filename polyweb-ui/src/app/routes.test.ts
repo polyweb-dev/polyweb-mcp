@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest"
 import {
   LEGACY_SECTION_PATHS,
   PROJECT_SECTIONS,
+  SETTINGS_ROUTE_IDS,
+  TAB_PATHS,
   canAccessProjectSection,
   canAccessRoute,
   isGatedRoute,
@@ -13,6 +15,7 @@ import {
   projectIdFromPath,
   projectPath,
   returnDestination,
+  workspaceRoutes,
 } from "@/app/routes"
 import type { TabId } from "@/app/routes"
 import {
@@ -103,6 +106,19 @@ describe("canAccessRoute", () => {
     expect(canAccessRoute("cache", systemAccessFixture([]))).toBe(false)
     expect(isGatedRoute("cache")).toBe(true)
     expect(isInternalPath("/system/cache")).toBe(true)
+  })
+
+  it("opens System Storage only with system.settings.write and keeps Cache beside it", () => {
+    expect(TAB_PATHS.storage).toBe("/system/storage")
+    expect(canAccessRoute("storage", systemAccessFixture(SYSTEM_ADMIN_PERMISSIONS))).toBe(true)
+    expect(canAccessRoute("storage", systemAccessFixture(["system.settings.write"]))).toBe(true)
+    expect(canAccessRoute("storage", systemAccessFixture(SETTINGS_READER_PERMISSIONS))).toBe(false)
+    expect(canAccessRoute("storage", systemAccessFixture([]))).toBe(false)
+    expect(canAccessRoute("storage", undefined)).toBe(false)
+    expect(isGatedRoute("storage")).toBe(true)
+    expect(isInternalPath("/system/storage")).toBe(true)
+    expect(SETTINGS_ROUTE_IDS).toEqual(expect.arrayContaining(["storage", "cache"]))
+    expect(workspaceRoutes.map((route) => route.path)).toEqual(expect.arrayContaining(["/system/storage", "/system/cache"]))
   })
 
   it("ignores project permissions that share a suffix with a system permission", () => {
@@ -299,7 +315,7 @@ describe("returnDestination", () => {
 })
 
 describe("isSettingsPath", () => {
-  it.each(["/account", "/account/keys", "/system/providers", "/system/quotas", "/system/cache", "/system/updates", "/account/"])(
+  it.each(["/account", "/account/keys", "/system/providers", "/system/quotas", "/system/storage", "/system/cache", "/system/updates", "/account/"])(
     "puts %s in the Settings area",
     (path) => {
       expect(isSettingsPath(path)).toBe(true)

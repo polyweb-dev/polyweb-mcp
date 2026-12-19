@@ -29,6 +29,7 @@ const SETTINGS_ITEMS: { id: TabId; label: string; keywords: string }[] = [
   { id: "accountKeys", label: "Provider keys", keywords: "vault pools credentials api key" },
   { id: "settings", label: "Provider catalog", keywords: "system providers failover" },
   { id: "quotas", label: "Quotas", keywords: "limits balance credits" },
+  { id: "storage", label: "Storage", keywords: "database postgres mysql sqlite vector qdrant telemetry otel traces logs" },
   { id: "cache", label: "Cache", keywords: "cached results storage" },
   { id: "updates", label: "Updates", keywords: "upgrade version release" },
 ]
