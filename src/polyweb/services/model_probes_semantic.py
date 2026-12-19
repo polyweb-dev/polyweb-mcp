@@ -183,6 +183,8 @@ async def _probe_embedding(
     try:
         vectors = await adapter.embed([query or _DEFAULT_EMBED_QUERY])
     except (httpx.HTTPError, OSError, ValueError, RuntimeError) as exc:
+        if isinstance(exc, ValueError) and "empty" in str(exc).lower():
+            return _ProbeOutcome(ok=False, error="Embedding endpoint returned an empty vector.")
         return _ProbeOutcome(ok=False, error=_format_probe_exception(exc, "Embedding"))
     finally:
         await adapter.aclose()
