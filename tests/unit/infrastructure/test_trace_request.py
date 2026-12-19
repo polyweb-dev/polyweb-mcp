@@ -160,11 +160,31 @@ def test_mask_text_review_round_cases(text: str, expected: str) -> None:
     assert mask_text(text) == expected
 
 
-def test_mask_text_is_linear_on_adversarial_input() -> None:
-    started = time.perf_counter()
-    for payload in ("a@" * 25_000, "1 " * 25_000, "a:" * 25_000, "+1 " * 16_000):
+def _growth(unit: str, small: int, large: int) -> float:
+    """How much masking slows down when the input grows by ``large / small``.
+
+    Wall-clock budgets fail on a slow or loaded CI machine while still passing
+    a quadratic implementation on a fast one, so these tests measure *growth*
+    instead: linear masking grows with the ratio of the sizes, quadratic with
+    its square.
+    """
+
+    def elapsed(repeats: int) -> float:
+        payload = unit * repeats
+        started = time.perf_counter()
         mask_text(payload)
-    assert time.perf_counter() - started < 1.0
+        return max(time.perf_counter() - started, 1e-6)
+
+    # Warm the pattern caches so the first call does not carry their cost.
+    mask_text(unit * small)
+    return elapsed(large) / elapsed(small)
+
+
+@pytest.mark.parametrize("unit", ["a@", "1 ", "a:", "+1 "])
+def test_mask_text_is_linear_on_adversarial_input(unit: str) -> None:
+    # Four times the input costs about four times as much when masking is
+    # linear, and about sixteen when it is not. The bound sits between them.
+    assert _growth(unit, 12_500, 50_000) < 8.0
 
 
 def test_mask_text_leaves_every_uuid_alone() -> None:
@@ -343,11 +363,10 @@ def test_mask_text_does_not_cross_a_line_after_a_header_name() -> None:
 
 
 def test_mask_text_is_linear_on_repeated_field_prefixes() -> None:
-    # Thousands of ``name:`` prefixes once cost 35s, because the multi-word
-    # name check sliced the whole text for each one.
-    started = time.perf_counter()
-    mask_text("a:" * 25_000)
-    assert time.perf_counter() - started < 1.0
+    # Thousands of ``name:`` prefixes once cost 35s for 25_000 of them, because
+    # the multi-word name check sliced the whole text for every one. That is
+    # quadratic, so growth -- not wall-clock -- is what pins the fix.
+    assert _growth("a:", 12_500, 50_000) < 8.0
 
 
 def test_masked_options_json_masks_personal_data_not_only_credentials() -> None:
