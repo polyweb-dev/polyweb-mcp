@@ -416,7 +416,7 @@ describe("KeysPoolsPage", () => {
     await waitFor(() => expect(api.copyKeyPool).toHaveBeenCalledWith("pool1", "p2", "Docs"))
   })
 
-  it("opens Copy pool as a side panel beside the list", async () => {
+  it("opens Copy to another project as a centred dialog, like every other dialog", async () => {
     api.listVaultKeys.mockResolvedValue([key])
     api.listKeyPools.mockResolvedValue([pool])
     api.listVaultProjects.mockResolvedValue([
@@ -429,7 +429,7 @@ describe("KeysPoolsPage", () => {
     await user.click(screen.getByRole("button", { name: "Actions for Research" }))
     await user.click(await screen.findByRole("button", { name: "Copy to another project" }))
     const dialog = screen.getByRole("dialog", { name: "Copy to another project" })
-    expect(dialog.closest("[data-placement]")).toHaveAttribute("data-placement", "side")
+    expect(dialog.closest("[data-placement]")).toHaveAttribute("data-placement", "center")
   })
 
   it("reports deleted pools and projects from the deletion response", async () => {
