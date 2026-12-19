@@ -1,12 +1,13 @@
 import { AlertTriangle } from "lucide-react"
 import {
-  CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CLASSIFIER_BACKENDS, CLASSIFIER_PRESETS, CachePresetSelect, CacheSecretSlot, CacheTestBadge, EMBEDDING_BACKENDS, EMBEDDING_PRESETS,
+  CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CLASSIFIER_BACKENDS, CLASSIFIER_PRESETS, CachePresetSelect, CacheTestBadge, EMBEDDING_BACKENDS, EMBEDDING_PRESETS,
   RERANK_BACKEND_OPTIONS, RERANK_BACKENDS, RERANK_PRESETS, classifierOptions, matchClassifierPreset, matchEmbeddingPreset, matchRerankPreset,
   type CachePreset, type CacheTestTarget, type CacheVaultSlot, type EmbeddingBackendKind, type RerankBackendKind, type SystemCacheConfig,
 } from "@/domains/cache"
 import { Button } from "@/shared/ui/button"
 import { Field } from "@/shared/ui/Field"
 import { NumericField } from "@/shared/ui/NumericField"
+import { SecretSlot } from "@/shared/ui/SecretSlot"
 import { Select, type SelectOption } from "@/shared/ui/select"
 import { TextField } from "@/shared/ui/TextField"
 import { BACKEND_OPTIONS, EMBEDDING_BACKEND_OPTIONS, NUMERIC_SPECS, RETRIEVAL_MODE_OPTIONS, pickEnum, type InfraErrorField } from "../model/systemCacheForm"
@@ -59,7 +60,7 @@ function renderPreset<T extends Partial<SystemCacheConfig>>(ctrl: SystemCacheCon
 }
 function renderSlot(ctrl: SystemCacheController, slot: CacheVaultSlot, id: string, label: string) {
   if (!ctrl.loaded) return null
-  return <CacheSecretSlot id={id} label={label} configured={ctrl.loaded.secrets[`${slot}_configured`]} hint={SLOT_HINTS[slot]} value={ctrl.secrets.values[slot]} clear={ctrl.secrets.clear[slot]} disabled={ctrl.busy} onChange={(value) => ctrl.updateSecret(slot, { value })} onClearChange={(clear) => ctrl.updateSecret(slot, { clear })} />
+  return <SecretSlot id={id} label={label} configured={ctrl.loaded.secrets[`${slot}_configured`]} hint={SLOT_HINTS[slot]} value={ctrl.secrets.values[slot]} clear={ctrl.secrets.clear[slot]} disabled={ctrl.busy} onChange={(value) => ctrl.updateSecret(slot, { value })} onClearChange={(clear) => ctrl.updateSecret(slot, { clear })} />
 }
 function renderProbeFooter(ctrl: SystemCacheController, target: CacheTestTarget, pushBottom = false) {
   const state = ctrl.probes[target], testing = state?.status === "testing"
