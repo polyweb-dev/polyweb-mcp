@@ -1,8 +1,8 @@
 /** Pure drafts, validation, dirty counting, and request builders for System > Storage. */
 import { ENDPOINT_URL_ERROR, isValidEndpointUrl } from "@/domains/cache"
 import type {
-  DeploymentMode, SqlEngine, SqlSslMode, SqlStorageUpdate, StorageConfigResponse, StorageConfigUpdate, StoragePillar, StorageTestRequest,
-  VectorEngine, VectorEngineOption, VectorStorageUpdate,
+  DeploymentMode, OtelMode, OtelProtocol, OtelStorageUpdate, SqlEngine, SqlSslMode, SqlStorageUpdate, StorageConfigResponse,
+  StorageConfigUpdate, StoragePillar, StorageTestRequest, TraceCaptureMode, VectorEngine, VectorEngineOption, VectorStorageUpdate,
 } from "@/domains/storage"
 
 export type SqlInputMode = "fields" | "dsn"
@@ -14,7 +14,12 @@ export interface VectorDraft {
   engine: VectorEngine; deployment_mode: DeploymentMode; endpoint_url: string; collection_name: string; tls_verify: boolean
   timeout_seconds: string; api_key: string; clear_api_key: boolean
 }
-export interface StorageDraft { sql: SqlDraft; vector: VectorDraft }
+export interface OtelDraft {
+  mode: OtelMode; deployment_mode: DeploymentMode; endpoint_url: string; protocol: OtelProtocol; sampling_ratio: string
+  default_trace_capture: TraceCaptureMode; retention_days: string; batch_export_interval_ms: string
+  api_key: string; clear_api_key: boolean; auth_headers: string; clear_auth_headers: boolean
+}
+export interface StorageDraft { sql: SqlDraft; vector: VectorDraft; otel: OtelDraft }
 export type PillarErrors = Partial<Record<string, string>>
 export type StorageErrors = Record<StoragePillar, PillarErrors>
 
@@ -25,7 +30,7 @@ const text = (v: string | number | null): string => (v === null ? "" : String(v)
 const orNull = (v: string): string | null => v.trim() || null
 
 export function draftFromConfig(c: StorageConfigResponse): StorageDraft {
-  const { sql, vector } = c
+  const { sql, vector, otel } = c
   return {
     sql: {
       engine: sql.engine, deployment_mode: sql.deployment_mode, input_mode: "fields", dsn: "", host: text(sql.host), port: text(sql.port),
@@ -35,6 +40,11 @@ export function draftFromConfig(c: StorageConfigResponse): StorageDraft {
     vector: {
       engine: vector.engine, deployment_mode: vector.deployment_mode, endpoint_url: text(vector.endpoint_url), collection_name: vector.collection_name,
       tls_verify: vector.tls_verify, timeout_seconds: text(vector.timeout_seconds), api_key: "", clear_api_key: false,
+    },
+    otel: {
+      mode: otel.mode, deployment_mode: otel.deployment_mode, endpoint_url: text(otel.endpoint_url), protocol: otel.protocol,
+      sampling_ratio: text(otel.sampling_ratio), default_trace_capture: otel.default_trace_capture, retention_days: text(otel.retention_days),
+      batch_export_interval_ms: text(otel.batch_export_interval_ms), api_key: "", clear_api_key: false, auth_headers: "", clear_auth_headers: false,
     },
   }
 }
@@ -60,6 +70,10 @@ const urlRule = (errors: PillarErrors, key: string, raw: string, required: boole
 export const usesDsn = (d: SqlDraft): boolean => d.engine !== "sqlite" && d.input_mode === "dsn"
 /** Only Qdrant mounts the endpoint, collection, key, TLS, and timeout fields. */
 export const usesVectorEndpoint = (d: VectorDraft): boolean => d.engine === "qdrant"
+/** External OTLP and Local + OTLP mount the collector connection fields. */
+export const exportsOtel = (d: OtelDraft): boolean => d.mode === "otlp" || d.mode === "dual"
+/** Every mode but Disabled mounts sampling, capture, and retention. */
+export const recordsOtel = (d: OtelDraft): boolean => d.mode !== "none"
 
 const SQL_POOL_KEYS = ["pool_size", "connect_timeout_seconds"] as const
 function activeSqlKeys(d: SqlDraft): ReadonlyArray<keyof SqlDraft> {
@@ -70,10 +84,15 @@ function activeSqlKeys(d: SqlDraft): ReadonlyArray<keyof SqlDraft> {
 const VECTOR_BASE_KEYS = ["engine", "deployment_mode"] as const
 const activeVectorKeys = (d: VectorDraft): ReadonlyArray<keyof VectorDraft> =>
   usesVectorEndpoint(d) ? [...VECTOR_BASE_KEYS, "endpoint_url", "collection_name", "tls_verify", "timeout_seconds", "api_key", "clear_api_key"] : VECTOR_BASE_KEYS
+const OTEL_RECORD_KEYS = ["sampling_ratio", "default_trace_capture", "retention_days"] as const
+const OTEL_EXPORT_KEYS = ["endpoint_url", "protocol", "batch_export_interval_ms", "api_key", "clear_api_key", "auth_headers", "clear_auth_headers"] as const
+const activeOtelKeys = (d: OtelDraft): ReadonlyArray<keyof OtelDraft> =>
+  ["mode", "deployment_mode", ...(recordsOtel(d) ? OTEL_RECORD_KEYS : []), ...(exportsOtel(d) ? OTEL_EXPORT_KEYS : [])]
 
 /** The deployment toggle lives with the server fields; without them the pillar runs locally. */
 const sqlDeployment = (d: SqlDraft): DeploymentMode => (d.engine === "sqlite" ? "local" : d.deployment_mode)
 const vectorDeployment = (d: VectorDraft): DeploymentMode => (usesVectorEndpoint(d) ? d.deployment_mode : "local")
+const otelDeployment = (d: OtelDraft): DeploymentMode => (exportsOtel(d) ? d.deployment_mode : "local")
 
 /** Connection URL mode always needs a URL; it must match the chosen engine's scheme. */
 function validateDsn(d: SqlDraft, errors: PillarErrors) {
@@ -104,8 +123,20 @@ export function validateVector(d: VectorDraft, engines: readonly VectorEngineOpt
   rangeRule(errors, "timeout_seconds", d.timeout_seconds, [0.5, 120, false])
   return errors
 }
+export function validateOtel(d: OtelDraft): PillarErrors {
+  const errors: PillarErrors = {}
+  if (recordsOtel(d)) {
+    rangeRule(errors, "sampling_ratio", d.sampling_ratio, [0, 1, false])
+    rangeRule(errors, "retention_days", d.retention_days, [1, 365])
+  }
+  if (exportsOtel(d)) {
+    urlRule(errors, "endpoint_url", d.endpoint_url, true)
+    rangeRule(errors, "batch_export_interval_ms", d.batch_export_interval_ms, [100, 60_000])
+  }
+  return errors
+}
 export const validateDraft = (d: StorageDraft, engines: readonly VectorEngineOption[]): StorageErrors =>
-  ({ sql: validateSql(d.sql), vector: validateVector(d.vector, engines) })
+  ({ sql: validateSql(d.sql), vector: validateVector(d.vector, engines), otel: validateOtel(d.otel) })
 
 /** Count active fields that differ from the saved draft; a typed secret or a cleared slot counts as one change each. */
 function countPillarChanges<T extends object>(saved: T, draft: T, keys: ReadonlyArray<keyof T>): number {
@@ -118,6 +149,7 @@ function countPillarChanges<T extends object>(saved: T, draft: T, keys: Readonly
 export const pillarChanges = (saved: StorageDraft, draft: StorageDraft): Record<StoragePillar, number> => ({
   sql: countPillarChanges(saved.sql, { ...draft.sql, deployment_mode: sqlDeployment(draft.sql) }, activeSqlKeys(draft.sql)),
   vector: countPillarChanges(saved.vector, { ...draft.vector, deployment_mode: vectorDeployment(draft.vector) }, activeVectorKeys(draft.vector)),
+  otel: countPillarChanges(saved.otel, { ...draft.otel, deployment_mode: otelDeployment(draft.otel) }, activeOtelKeys(draft.otel)),
 })
 /** Engine switch: SQLite keeps a file path without TLS; a server engine starts from an empty database name and `prefer` TLS. */
 export function switchSqlEngine(d: SqlDraft, engine: SqlEngine): Partial<SqlDraft> {
@@ -150,17 +182,26 @@ export function buildVectorPayload(d: VectorDraft): VectorStorageUpdate {
     ...secret("api_key", "clear_api_key", d.api_key, d.clear_api_key),
   }
 }
+const otelRecording = (d: OtelDraft): OtelStorageUpdate =>
+  recordsOtel(d) ? { sampling_ratio: Number(d.sampling_ratio), default_trace_capture: d.default_trace_capture, retention_days: Number(d.retention_days) } : {}
+const otelExport = (d: OtelDraft): OtelStorageUpdate => (exportsOtel(d) ? {
+  endpoint_url: orNull(d.endpoint_url), protocol: d.protocol, batch_export_interval_ms: Number(d.batch_export_interval_ms),
+  ...secret("api_key", "clear_api_key", d.api_key, d.clear_api_key), ...secret("auth_headers", "clear_auth_headers", d.auth_headers, d.clear_auth_headers),
+} : {})
+/** Credentials and the collector endpoint ride only with an exporting mode; the server rejects credentials without an endpoint. */
+export const buildOtelPayload = (d: OtelDraft): OtelStorageUpdate => ({ mode: d.mode, deployment_mode: otelDeployment(d), ...otelRecording(d), ...otelExport(d) })
 
 /** Send only the pillars that changed, so an untouched pillar never rewrites its stored settings. */
 export function buildStorageUpdate(revision: number, draft: StorageDraft, changes: Record<StoragePillar, number>): StorageConfigUpdate {
   return {
     expected_revision: revision, ...(changes.sql > 0 ? { sql: buildSqlPayload(draft.sql) } : {}),
-    ...(changes.vector > 0 ? { vector: buildVectorPayload(draft.vector) } : {}),
+    ...(changes.vector > 0 ? { vector: buildVectorPayload(draft.vector) } : {}), ...(changes.otel > 0 ? { otel: buildOtelPayload(draft.otel) } : {}),
   }
 }
 const PROBE_BUILDERS: Record<StoragePillar, (d: StorageDraft) => StorageTestRequest> = {
   sql: (d) => ({ pillar: "sql", sql: buildSqlPayload(d.sql) }),
   vector: (d) => ({ pillar: "vector", vector: buildVectorPayload(d.vector) }),
+  otel: (d) => ({ pillar: "otel", otel: buildOtelPayload(d.otel) }),
 }
 export const buildProbeRequest = (pillar: StoragePillar, draft: StorageDraft): StorageTestRequest => PROBE_BUILDERS[pillar](draft)
 

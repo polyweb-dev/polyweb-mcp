@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest"
 import type { StorageConfigResponse, VectorEngineOption } from "@/domains/storage"
 import {
-  buildProbeRequest, buildSqlPayload, buildStorageUpdate, buildVectorPayload, draftFromConfig, parseBounded, pillarChanges, previewCollection,
-  switchSqlEngine, validateSql, validateVector, type StorageDraft,
+  buildOtelPayload, buildProbeRequest, buildSqlPayload, buildStorageUpdate, buildVectorPayload, draftFromConfig, parseBounded, pillarChanges, previewCollection,
+  switchSqlEngine, validateOtel, validateSql, validateVector, type StorageDraft,
 } from "./storageForm"
 
 const ENGINES: VectorEngineOption[] = [
@@ -21,6 +21,10 @@ const CONFIG: StorageConfigResponse = {
   vector: {
     engine: "qdrant", deployment_mode: "local", endpoint_url: "http://qdrant:6333", collection_name: "polyweb_semantic_cache", tls_verify: true, timeout_seconds: 5,
     embedding_fingerprint: "jina:512", effective_collection_name: "polyweb_semantic_cache_a1b2", api_key_configured: true, available_engines: ENGINES,
+  },
+  otel: {
+    mode: "dual", deployment_mode: "cloud", endpoint_url: "https://otlp.example.com", protocol: "otlp_http", sampling_ratio: 1, default_trace_capture: "full",
+    retention_days: 30, batch_export_interval_ms: 5000, api_key_configured: true, auth_headers_configured: true,
   },
 }
 
@@ -42,13 +46,50 @@ describe("vector pillar: hidden endpoint fields", () => {
   })
 
   it("counts the engine switch as the only change", () => {
-    expect(pillarChanges(saved(), sqlite)).toEqual({ sql: 0, vector: 1 })
+    expect(pillarChanges(saved(), sqlite)).toEqual({ sql: 0, vector: 1, otel: 0 })
   })
 
   it("still validates every field while Qdrant is active, in plain language for roadmap engines", () => {
     const qdrant = { ...sqlite.vector, engine: "qdrant" as const }
     expect(Object.keys(validateVector(qdrant, ENGINES)).sort()).toEqual(["collection_name", "endpoint_url", "timeout_seconds"])
     expect(validateVector({ ...saved().vector, engine: "pinecone" }, ENGINES).engine).toBe("This vector engine is coming soon and cannot be activated yet")
+  })
+})
+
+describe("OTel pillar: hidden export and recording fields", () => {
+  const local = withDraft((d) => ({
+    ...d, otel: { ...d.otel, mode: "local", endpoint_url: "bad url", batch_export_interval_ms: "1", api_key: "otel-key", auth_headers: "X-Org: acme", clear_api_key: false, clear_auth_headers: false },
+  }))
+
+  it("ignores the hidden collector fields when switching from Local + OTLP to Local", () => {
+    expect(validateOtel(local.otel)).toEqual({})
+  })
+
+  it("never sends the hidden endpoint, key, or headers the server would reject without an endpoint", () => {
+    const body = buildOtelPayload(local.otel)
+    expect(body).toEqual({ mode: "local", deployment_mode: "local", sampling_ratio: 1, default_trace_capture: "full", retention_days: 30 })
+    for (const key of ["endpoint_url", "api_key", "auth_headers", "clear_api_key", "clear_auth_headers", "protocol", "batch_export_interval_ms"]) expect(body).not.toHaveProperty(key)
+  })
+
+  it("does not leak a hidden clear request either", () => {
+    const clearing = { ...local.otel, api_key: "", auth_headers: "", clear_api_key: true, clear_auth_headers: true }
+    expect(buildOtelPayload(clearing)).not.toHaveProperty("clear_api_key")
+    expect(buildOtelPayload(clearing)).not.toHaveProperty("clear_auth_headers")
+  })
+
+  it("sends only the mode once recording is disabled, skipping the hidden sampling and retention", () => {
+    const none = { ...local.otel, mode: "none" as const, sampling_ratio: "7", retention_days: "0" }
+    expect(validateOtel(none)).toEqual({})
+    expect(buildOtelPayload(none)).toEqual({ mode: "none", deployment_mode: "local" })
+  })
+
+  it("counts the mode and the implied local deployment, not the hidden secrets", () => {
+    expect(pillarChanges(saved(), local).otel).toBe(2)
+  })
+
+  it("sends multi-line auth headers verbatim while exporting", () => {
+    const dual = { ...saved().otel, auth_headers: "X-Org: acme\nX-Env: prod" }
+    expect(buildOtelPayload(dual).auth_headers).toBe("X-Org: acme\nX-Env: prod")
   })
 })
 
