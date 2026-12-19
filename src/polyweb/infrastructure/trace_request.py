@@ -6,13 +6,17 @@ kinds of value never leave the process unmasked:
 
 * Credentials. A credential-, header-, cookie- or token-shaped key keeps its
   place in the JSON with the value ``"[REDACTED]"``, so the shape of the
-  request stays readable. Inline secrets inside text (URL user info,
-  ``Authorization: Basic …``, ``access_token=…``, ``Bearer …`` and known key
-  formats such as ``pw_…``, ``fs_live_…``, ``sk-…`` or JWTs) are replaced the
-  same way.
+  request stays readable. Inline secrets inside text are redacted by the shared
+  engine in :mod:`polyweb.infrastructure.secret_redaction`, which trace masking
+  and provider-error logging both use.
 * Personal data inside text. Email addresses, payment card numbers (Luhn
   checked), US social security numbers, phone numbers and IP addresses become
   ``[EMAIL]``, ``[CARD]``, ``[SSN]``, ``[PHONE]`` and ``[IP]``.
+
+A URL hides both kinds behind percent-encoding, so each query parameter is also
+examined decoded, and a parameter whose decoded value holds a secret or
+personal data is redacted whole. Signature parameters of presigned cloud URLs
+are redacted by name.
 
 Every pattern is bounded, so masking stays linear on long input.
 
@@ -26,51 +30,56 @@ import math
 import re
 from collections.abc import Callable, Mapping
 from typing import Final
+from urllib.parse import unquote_plus
 
 from polyweb.infrastructure.observability import (
     is_sensitive_key,
     mark_scrubbed_json,
     scrubbed_json_dumps,
 )
+from polyweb.infrastructure.secret_redaction import (
+    REDACTED,
+    URL_BOUNDARY,
+    VENDOR_TOKEN_RE,
+    is_credential_name,
+    redact_credentials,
+)
 from polyweb.models.contracts import FetchRequest, SearchRequest
 
-REDACTED: Final = "[REDACTED]"
 # The stored request stays small: Activity lists decode it on every row.
 MAX_REQUEST_JSON_CHARS: Final = 32_768
 # (longest string, longest list) tried in turn until the JSON fits the cap.
 _LIMIT_TIERS: Final = ((2_048, 100), (256, 20), (64, 5))
+# A request nests only a few levels; deeper input is a schema, not a request,
+# and recursing it would raise inside the span annotation after the provider
+# has already been billed.
+_MAX_DEPTH: Final = 32
 
-# ``name:`` / ``name=`` prefixes, the name bare or quoted (``"api_key": …``).
-# The value is matched separately so a prefix inside an already-redacted value
-# is skipped, and ``&``/``#`` end a bare value.
-_FIELD_PREFIX_RE: Final = re.compile(r"(?<![\w.-])([\"']?)([A-Za-z][\w.-]{0,63})\1\s*([:=])\s*")
-_FIELD_VALUE_RE: Final = re.compile(
-    r"\"(?:[^\"\\\n]|\\.){0,4096}\"|'(?:[^'\\\n]|\\.){0,4096}'"
-    # A quote that never closes: the value runs to the line end.
-    r"|[\"'][^\n]{0,4096}"
-    r"|(?i:(?:apikey|basic|bearer|digest|negotiate|token)\s+)?[^\s,;&#\"'\\]{1,4096}"
-)
-# Up to the last ``@`` of the authority, so a password holding ``@`` is covered.
-_URL_USERINFO_RE: Final = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,15}://)[^\s/?#]+@")
 # Token counts (``max_tokens``), which are numbers, not credentials.
 _TOKEN_COUNT_RE: Final = re.compile(
     r"(?:max|min|maximum|minimum|input|output|prompt|completion|total|reasoning|cached"
     r"|numberof)+tokens"
 )
-_TOKEN_RES: Final = (
-    # A Bearer token must look like one, so prose ("the bearer of") survives.
-    r"(?i:\bbearer\s+(?:[\w.~+/=-]{16,}|[A-Za-z]{0,15}[\d._~+/=-][\w.~+/=-]{0,4096}))",
-    r"\bpw_[\w-]{8,}",
-    r"\bsk-[\w-]{12,}",
-    r"\bfs_live_[\w-]{12,}",
-    r"\btvly-[\w-]{12,}",
-    r"(?i:\bfc-[0-9a-f]{20,})",
-    r"\bgh[pousr]_\w{20,}",
-    r"\bxox[baprs]-[\w-]{16,}",
-    r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
-    r"\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}",
+
+_URL_RE: Final = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{0,15}://[^\s\"'<>`]+")
+# Userinfo up to the last ``@`` of the authority. ``"`` and ``,`` are excluded
+# so an ``@`` in a neighbouring JSON field cannot pull the host in with it.
+_URL_USERINFO_RE: Final = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,15}://)[^\s/?#\"',}\]]+@")
+_QUERY_PARAM_RE: Final = re.compile(r"([?&])([^=&#\s]{1,256})=([^&#\s]{0,4096})")
+# Signature and key-id parameters of presigned cloud URLs (AWS S3 v4, Azure
+# SAS, GCS v2). ``x-amz-credential`` and ``awsaccesskeyid`` already read as
+# credentials by name; these do not.
+_PRESIGNED_PARAMS: Final = frozenset(
+    {
+        "sig",
+        "signature",
+        "xamzsignature",
+        "xamzsecuritytoken",
+        "xgoogsignature",
+        "googleaccessid",
+    }
 )
-INLINE_TOKEN_RE: Final = re.compile("|".join(_TOKEN_RES))
+
 _EMAIL_RE: Final = re.compile(
     r"(?<![\w.%+-])[\w.%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,16}[A-Za-z]{2,63}\b"
 )
@@ -84,20 +93,14 @@ _PHONE_RE: Final = re.compile(
 _IPV4_RE: Final = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 _IPV6_RE: Final = re.compile(r"(?<![\w:])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
 
+INLINE_TOKEN_RE: Final = VENDOR_TOKEN_RE
+
 
 def _sensitive_name(name: str) -> bool:
     canonical = "".join(character for character in name.lower() if character.isalnum())
     if _TOKEN_COUNT_RE.fullmatch(canonical):
         return False
-    return "accesskey" in canonical or is_sensitive_key(name)
-
-
-def _quoted(marker: str, value: str) -> str:
-    """``marker`` in the quotes ``value`` had: none, an open quote, or a pair."""
-
-    opening = value[:1] if value[:1] in {'"', "'"} else ""
-    closing = opening if opening and len(value) > 1 and value.endswith(opening) else ""
-    return f"{opening}{marker}{closing}"
+    return is_credential_name(name) or is_sensitive_key(name)
 
 
 def _cut(value: str, longest: int) -> str:
@@ -114,25 +117,7 @@ def redact_inline_secrets(text: str) -> str:
     """Redact credentials inside text: URL userinfo, credential fields and known tokens."""
 
     text = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", text)
-    parts: list[str] = []
-    end = 0
-    for prefix in _FIELD_PREFIX_RE.finditer(text):
-        if prefix.start() < end or not _sensitive_name(prefix.group(2)):
-            continue
-        if not prefix.group(1) and prefix.group(3) == ":" and "cookie" in prefix.group(2).lower():
-            # A bare ``Cookie:`` header holds ``;``-separated pairs up to the line end.
-            value_end = text.find("\n", prefix.end())
-            value_end = len(text) if value_end < 0 else value_end
-            if value_end == prefix.end():
-                continue  # nothing after the header name
-        elif value := _FIELD_VALUE_RE.match(text, prefix.end()):
-            value_end = value.end()
-        else:
-            continue
-        parts.extend((text[end : prefix.end()], _quoted(REDACTED, text[prefix.end() : value_end])))
-        end = value_end
-    parts.append(text[end:])
-    return INLINE_TOKEN_RE.sub(REDACTED, "".join(parts))
+    return redact_credentials(text, URL_BOUNDARY, names_credential=_sensitive_name)
 
 
 def _digits(text: str) -> str:
@@ -165,10 +150,7 @@ def _ip(match: re.Match[str]) -> str:
     return "[IP]"
 
 
-def mask_text(text: str) -> str:
-    """Replace inline secrets and personal data inside one string."""
-
-    text = redact_inline_secrets(text)
+def _mask_personal_data(text: str) -> str:
     if "@" in text:
         text = _EMAIL_RE.sub("[EMAIL]", text)
     text = _IPV4_RE.sub(_ip, text)
@@ -179,10 +161,48 @@ def mask_text(text: str) -> str:
     return _PHONE_RE.sub(_phone, text)
 
 
+def _hides_secret(decoded: str) -> bool:
+    """True when a percent-decoded value holds a credential or personal data."""
+
+    return redact_inline_secrets(decoded) != decoded or _mask_personal_data(decoded) != decoded
+
+
+def _mask_query_param(match: re.Match[str]) -> str:
+    separator, name, value = match.group(1), match.group(2), match.group(3)
+    canonical = "".join(character for character in name.lower() if character.isalnum())
+    if canonical in _PRESIGNED_PARAMS or _sensitive_name(name):
+        return f"{separator}{name}={REDACTED}"
+    decoded = unquote_plus(value)
+    # Only act when decoding reveals something: a parameter that is already
+    # plain text is left to the normal text passes, which keep its wording.
+    if decoded != value and _hides_secret(decoded):
+        return f"{separator}{name}={REDACTED}"
+    return match.group(0)
+
+
+def _mask_urls(text: str) -> str:
+    """Redact credential-bearing query parameters inside every URL in ``text``.
+
+    Only the parameter's value is rewritten, so the rest of the URL keeps its
+    exact spelling and encoding.
+    """
+
+    if "://" not in text:
+        return text
+    return _URL_RE.sub(lambda m: _QUERY_PARAM_RE.sub(_mask_query_param, m.group(0)), text)
+
+
+def mask_text(text: str) -> str:
+    """Replace inline secrets and personal data inside one string."""
+
+    return _mask_personal_data(redact_inline_secrets(_mask_urls(text)))
+
+
 def mask_value(
     value: object,
     limits: tuple[int, int] | None = None,
     mask: Callable[[str], str] = mask_text,
+    depth: int = 0,
 ) -> object:
     """Mask a JSON value: credential keys keep their place, text is masked.
 
@@ -196,21 +216,35 @@ def mask_value(
         if longest and len(value) > longest:
             value = _cut(value, longest)
         return value
+    if isinstance(value, bytes | bytearray):
+        return mask_value(value.decode("utf-8", "replace"), limits, mask, depth)
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
+    if depth >= _MAX_DEPTH:
+        return "[nested too deeply]"
     if isinstance(value, Mapping):
         return {
             mask(str(key)): REDACTED
             if _sensitive_name(str(key))
-            else mask_value(item, limits, mask)
+            else mask_value(item, limits, mask, depth + 1)
             for key, item in value.items()
         }
     if isinstance(value, list | tuple):
-        items = [mask_value(item, limits, mask) for item in value[: most or None]]
+        items = [mask_value(item, limits, mask, depth + 1) for item in value[: most or None]]
         if most and len(value) > most:
             items.append(f"[{len(value) - most} more items]")
         return items
     return value
+
+
+def _capped_json(raw: object, mask: Callable[[str], str]) -> str:
+    """Mask ``raw`` and encode it, cutting strings and lists until it fits the cap."""
+
+    for limits in _LIMIT_TIERS:
+        encoded = _compact_json(mask_value(raw, limits, mask))
+        if len(encoded) <= MAX_REQUEST_JSON_CHARS:
+            return mark_scrubbed_json(encoded)
+    return mark_scrubbed_json(_compact_json({"truncated": "request too large to record"}))
 
 
 def masked_request_json(request: SearchRequest | FetchRequest) -> str:
@@ -221,22 +255,25 @@ def masked_request_json(request: SearchRequest | FetchRequest) -> str:
     credential keys instead of dropping them a second time.
     """
 
-    raw = request.model_dump(mode="json", exclude_none=True)
-    for limits in _LIMIT_TIERS:
-        encoded = _compact_json(mask_value(raw, limits))
-        if len(encoded) <= MAX_REQUEST_JSON_CHARS:
-            return mark_scrubbed_json(encoded)
-    return mark_scrubbed_json(_compact_json({"truncated": "request too large to record"}))
+    return _capped_json(request.model_dump(mode="json", exclude_none=True), mask_text)
 
 
 def masked_options_json(options: object) -> str:
-    """Return request options as JSON: credential keys dropped, inline secrets redacted.
+    """Return request options as JSON: credential keys dropped, text masked.
 
-    Strings are redacted before serializing, so the result is always valid JSON.
+    Masked and capped exactly like the request itself, so options cannot carry
+    personal data the request has masked, nor grow past the size cap.
+
+    Options come from a provider-specific schema that can nest far deeper than
+    a request, so a ``RecursionError`` is reported as a marker rather than
+    raised: this runs after the provider has answered and been billed, and a
+    trace detail is never worth failing the call for.
     """
 
-    cleaned = json.loads(scrubbed_json_dumps(options))
-    return mark_scrubbed_json(_compact_json(mask_value(cleaned, mask=redact_inline_secrets)))
+    try:
+        return _capped_json(json.loads(scrubbed_json_dumps(options)), mask_text)
+    except RecursionError:
+        return mark_scrubbed_json(_compact_json({"truncated": "options nested too deeply"}))
 
 
 def _compact_json(value: object) -> str:
