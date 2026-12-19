@@ -25,6 +25,7 @@ from polyweb.models.credentials import (
     CredentialAuthMode,
     CredentialOperation,
 )
+from polyweb.models.model_registry import MODELS_NAMESPACE
 from polyweb.models.project_permissions import effective_project_permissions
 from polyweb.models.projects import (
     API_KEY_ACTIONS,
@@ -368,38 +369,46 @@ def _decode_strict_settings_dict(raw: str) -> dict[str, Any]:
 
 def _read_trace_settings_sync(
     conn: sqlite3.Connection, *, project_id: UUID, namespace: str
-) -> tuple[StoredSettings | None, StoredSettings | None, bool]:
-    """Read raw project and system settings for trace policy; mark decode errors."""
+) -> tuple[
+    StoredSettings | None,
+    StoredSettings | None,
+    StoredSettings | None,
+    StoredSettings | None,
+    bool,
+]:
+    """Read raw project/system ``settings`` and ``models`` rows in one query; mark errors."""
 
     try:
         rows = conn.execute(
             """
             SELECT 'project' AS scope, namespace, schema_version, overrides AS doc, revision
             FROM project_settings
-            WHERE project_id = ? AND namespace = ?
+            WHERE project_id = ? AND namespace IN (?, ?)
             UNION ALL
             SELECT 'system' AS scope, namespace, schema_version, document AS doc, revision
             FROM system_settings
-            WHERE namespace = ?
+            WHERE namespace IN (?, ?)
             """,
-            (str(project_id), namespace, namespace),
+            (str(project_id), namespace, MODELS_NAMESPACE, namespace, MODELS_NAMESPACE),
         ).fetchall()
-        proj_stored: StoredSettings | None = None
-        sys_stored: StoredSettings | None = None
+        by_key: dict[tuple[str, str], StoredSettings] = {}
         for row in rows:
-            item = StoredSettings(
-                namespace=str(row["namespace"]),
+            ns = str(row["namespace"])
+            by_key[(str(row["scope"]), ns)] = StoredSettings(
+                namespace=ns,
                 schema_version=int(row["schema_version"]),
                 document=_decode_strict_settings_dict(str(row["doc"])),
                 revision=int(row["revision"]),
             )
-            if row["scope"] == "project":
-                proj_stored = item
-            else:
-                sys_stored = item
-        return proj_stored, sys_stored, False
+        return (
+            by_key.get(("project", namespace)),
+            by_key.get(("system", namespace)),
+            by_key.get(("project", MODELS_NAMESPACE)),
+            by_key.get(("system", MODELS_NAMESPACE)),
+            False,
+        )
     except Exception:
-        return None, None, True
+        return None, None, None, None, True
 
 
 @dataclass(frozen=True, slots=True)
@@ -412,6 +421,8 @@ class FastBoundaryRead:
     project_settings: StoredSettings | None
     system_settings: StoredSettings | None
     settings_failed: bool = False
+    project_models_settings: StoredSettings | None = None
+    system_models_settings: StoredSettings | None = None
 
 
 def read_execution_boundary_sync(
@@ -430,10 +441,12 @@ def read_execution_boundary_sync(
     )
     if context is None or not with_policy or status is ProjectStatus.ARCHIVED:
         return FastBoundaryRead(context, status, None, None, None)
-    proj_stored, sys_stored, failed = _read_trace_settings_sync(
+    proj_stored, sys_stored, proj_models, sys_models, failed = _read_trace_settings_sync(
         conn, project_id=project_id, namespace=settings_namespace
     )
-    return FastBoundaryRead(context, status, None, proj_stored, sys_stored, failed)
+    return FastBoundaryRead(
+        context, status, None, proj_stored, sys_stored, failed, proj_models, sys_models
+    )
 
 
 def read_api_key_boundary_sync(
@@ -487,10 +500,12 @@ def read_api_key_boundary_sync(
     status = ProjectStatus(row["project_status"])
     if not with_policy or status is ProjectStatus.ARCHIVED:
         return FastBoundaryRead(context, status, stored, None, None)
-    proj_stored, sys_stored, failed = _read_trace_settings_sync(
+    proj_stored, sys_stored, proj_models, sys_models, failed = _read_trace_settings_sync(
         conn, project_id=stored.project_id, namespace=settings_namespace
     )
-    return FastBoundaryRead(context, status, stored, proj_stored, sys_stored, failed)
+    return FastBoundaryRead(
+        context, status, stored, proj_stored, sys_stored, failed, proj_models, sys_models
+    )
 
 
 # --------------------------------------------------- runtime settings & health

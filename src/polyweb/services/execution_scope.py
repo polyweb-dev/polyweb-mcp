@@ -31,6 +31,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.models.cache import EffectiveCachePolicy
+from polyweb.models.model_registry import MODELS_NAMESPACE
 from polyweb.models.observability import ExecutionAttribution
 from polyweb.models.projects import (
     DEFAULT_INSTALLATION_ACCOUNT_ID,
@@ -414,10 +415,16 @@ def _decode_cache_policy(
     system_stored: StoredSettings | None,
     *,
     project_id: UUID | None = None,
+    system_models_stored: StoredSettings | None = None,
+    project_models_stored: StoredSettings | None = None,
 ) -> EffectiveCachePolicy:
     try:
         return project_cache_policy_from_stored(
-            project_stored, system_stored, project_id=project_id
+            project_stored,
+            system_stored,
+            project_id=project_id,
+            system_models_stored=system_models_stored,
+            project_models_stored=project_models_stored,
         )
     except Exception:
         logger.warning("cache policy could not be read; caching disabled for request")
@@ -431,7 +438,13 @@ def _cache_policy_from_boundary(boundary: FastBoundaryRead) -> EffectiveCachePol
         logger.warning("cache policy could not be read; caching disabled for request")
         return UNRESOLVED_CACHE_POLICY
     pid = boundary.context.project_id if boundary.context is not None else None
-    return _decode_cache_policy(boundary.project_settings, boundary.system_settings, project_id=pid)
+    return _decode_cache_policy(
+        boundary.project_settings,
+        boundary.system_settings,
+        project_id=pid,
+        system_models_stored=boundary.system_models_settings,
+        project_models_stored=boundary.project_models_settings,
+    )
 
 
 async def _policy_in_session(session: AsyncSession, context: ProjectContext) -> ProjectTracePolicy:
@@ -451,8 +464,11 @@ async def _policies_in_session(
 
     try:
         scoped = ProjectScopedRepository(session, context=context)
+        sys_repo = SystemSettingsRepository(session)
         project_stored = await scoped.settings(SETTINGS_NAMESPACE).read()
-        system_stored = await SystemSettingsRepository(session).get(SETTINGS_NAMESPACE)
+        project_models = await scoped.settings(MODELS_NAMESPACE).read()
+        system_stored = await sys_repo.get(SETTINGS_NAMESPACE)
+        system_models = await sys_repo.get(MODELS_NAMESPACE)
     except Exception:
         logger.warning("trace and cache policies could not be read; failing closed")
         return UNRESOLVED_TRACE_POLICY, UNRESOLVED_CACHE_POLICY
@@ -462,7 +478,11 @@ async def _policies_in_session(
         logger.warning("trace policy could not be read; payload capture is suppressed")
         trace_policy = UNRESOLVED_TRACE_POLICY
     return trace_policy, _decode_cache_policy(
-        project_stored, system_stored, project_id=context.project_id
+        project_stored,
+        system_stored,
+        project_id=context.project_id,
+        system_models_stored=system_models,
+        project_models_stored=project_models,
     )
 
 

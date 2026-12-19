@@ -35,7 +35,7 @@ from polyweb.services.secret_slots import (
     require_session_secret_store,
 )
 
-MODELS_NAMESPACE: Final = "models"
+MODELS_NAMESPACE: Final = mr.MODELS_NAMESPACE
 MODELS_SCHEMA_VERSION: Final = 1
 _DECISIONS_DEFAULT_TIMEOUT_MS: Final = 3000
 _LSYS: Final = {"embedding": "embedding", "rerank": "rerank", "decisions": "classifier"}

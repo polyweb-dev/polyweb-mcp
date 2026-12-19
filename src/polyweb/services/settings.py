@@ -47,6 +47,7 @@ from polyweb.models.cache import (
     cache_endpoint_origin,
     validate_cache_endpoint_url,
 )
+from polyweb.models.model_registry import MODELS_NAMESPACE
 from polyweb.models.projects import (
     DEFAULT_INSTALLATION_ACCOUNT_ID,
     CredentialOwnerScope,
@@ -257,11 +258,44 @@ def resolve_effective_cache_policy(
     )
 
 
-_MODELS_NAMESPACE: Final[str] = "models"
+_MODEL_SLOT_LEGACY_PREFIX: Final[dict[str, str]] = {
+    "embedding": "embedding",
+    "rerank": "rerank",
+    "decisions": "classifier",
+}
 
 
-def _slot_timeout_ms(stored: StoredSettings | None, slot: str) -> int | None:
+def _legacy_slot_key(
+    doc: SystemSettingsDocument | ProjectSettingsDocument, slot: str
+) -> list[object] | None:
+    px = _MODEL_SLOT_LEGACY_PREFIX[slot]
+    if isinstance(doc, SystemSettingsDocument):
+        src: object = doc.cache
+        dims = doc.cache.embedding_dimensions if slot == "embedding" else None
+        orig = None
+    else:
+        src = doc.cache_models
+        dims = None
+        orig = getattr(doc, f"cache_models_{px}_vault_origin")
+    be_e = getattr(src, f"{px}_backend")
+    if be_e is None:
+        return None
+    return [be_e.value, getattr(src, f"{px}_base_url"), getattr(src, f"{px}_model"), dims, orig]
+
+
+def _slot_timeout_ms(
+    stored: StoredSettings | None,
+    slot: str,
+    *,
+    doc: SystemSettingsDocument | ProjectSettingsDocument,
+) -> int | None:
     if stored is None or not isinstance(slots := stored.document.get("slots"), dict):
+        return None
+    expected_key = _legacy_slot_key(doc, slot)
+    if isinstance(doc, ProjectSettingsDocument) and expected_key is None:
+        return None
+    snap = stored.document.get("legacy_snapshot")
+    if isinstance(snap, dict) and snap.get(slot) != expected_key:
         return None
     entry = slots.get(slot)
     if not isinstance(entry, dict):
@@ -274,25 +308,27 @@ def _slot_timeout_ms(stored: StoredSettings | None, slot: str) -> int | None:
 
 def _overlay_models_policy(
     policy: EffectiveCachePolicy,
+    system: SystemSettingsDocument,
+    project: ProjectSettingsDocument,
     system_models_stored: StoredSettings | None,
     project_models_stored: StoredSettings | None = None,
 ) -> EffectiveCachePolicy:
-    """Propagate ``models``-namespace SSRF policy and per-slot timeouts into cache policy."""
+    """Propagate ``models``-namespace SSRF policy and fresh per-slot timeouts into cache policy."""
 
     updates: dict[str, object] = {}
     if system_models_stored is not None:
         raw_priv = system_models_stored.document.get("allow_private_endpoints")
         if isinstance(raw_priv, bool):
             updates["allow_private_endpoints"] = raw_priv
-    if (emb_t := _slot_timeout_ms(system_models_stored, "embedding")) is not None:
+    if (emb_t := _slot_timeout_ms(system_models_stored, "embedding", doc=system)) is not None:
         updates["embedding_timeout_ms"] = emb_t
-    rr_t = _slot_timeout_ms(project_models_stored, "rerank") or _slot_timeout_ms(
-        system_models_stored, "rerank"
+    rr_t = _slot_timeout_ms(project_models_stored, "rerank", doc=project) or _slot_timeout_ms(
+        system_models_stored, "rerank", doc=system
     )
     if rr_t is not None:
         updates["rerank_timeout_ms"] = rr_t
-    clf_t = _slot_timeout_ms(project_models_stored, "decisions") or _slot_timeout_ms(
-        system_models_stored, "decisions"
+    clf_t = _slot_timeout_ms(project_models_stored, "decisions", doc=project) or _slot_timeout_ms(
+        system_models_stored, "decisions", doc=system
     )
     if clf_t is not None:
         updates["classifier_timeout_ms"] = clf_t
@@ -311,13 +347,16 @@ def project_cache_policy_from_stored(
     """Resolve one project's effective cache policy from already-read settings documents."""
 
     system, _revision = _system_document(system_stored)
+    project = _project_document(project_stored)
     base = resolve_effective_cache_policy(
         system=system,
-        project=_project_document(project_stored),
+        project=project,
         runtime_settings=runtime_settings,
         project_id=project_id,
     )
-    return _overlay_models_policy(base, system_models_stored, project_models_stored)
+    return _overlay_models_policy(
+        base, system, project, system_models_stored, project_models_stored
+    )
 
 
 async def project_cache_policy_in_session(
@@ -331,10 +370,10 @@ async def project_cache_policy_in_session(
 
     scoped = ProjectScopedRepository(session, context=context, account_id=account_id)
     stored = await scoped.settings(SETTINGS_NAMESPACE).read()
-    proj_models = await scoped.settings(_MODELS_NAMESPACE).read()
+    proj_models = await scoped.settings(MODELS_NAMESPACE).read()
     sys_repo = SystemSettingsRepository(session)
     system_stored = await sys_repo.get(SETTINGS_NAMESPACE)
-    sys_models = await sys_repo.get(_MODELS_NAMESPACE)
+    sys_models = await sys_repo.get(MODELS_NAMESPACE)
     return project_cache_policy_from_stored(
         stored,
         system_stored,
@@ -775,6 +814,20 @@ class SettingsService:
                 return await self.read_system_settings_in_session(session, actor)
         except OperationalError as error:
             raise SettingsStorageUnavailable("the settings store is unavailable") from error
+
+    async def get_system_cache_policy(self, actor: UserPrincipal) -> EffectiveCachePolicy:
+        """Authorize ``system.settings.read`` and resolve installation cache + models policy."""
+
+        self._rollout.require_management()
+        try:
+            async with self._repository.session() as session:
+                system_doc = await self.read_system_settings_in_session(session, actor)
+                sys_models = await SystemSettingsRepository(session).get(MODELS_NAMESPACE)
+        except OperationalError as error:
+            raise SettingsStorageUnavailable("the settings store is unavailable") from error
+        empty_project = ProjectSettingsDocument()
+        base = resolve_effective_cache_policy(system=system_doc, project=empty_project)
+        return _overlay_models_policy(base, system_doc, empty_project, sys_models)
 
     async def verify_namespace_revisions_in_session(
         self, s: _Sess, expected_revisions: Mapping[str, int], *, project_id: UUID | None = None

@@ -158,7 +158,7 @@ async def test_execution_scope_cache_policy_and_fail_closed(tmp_path: Path, monk
             mp.setattr(scoped.ScopedProjectSettings, "read", _spy(r0, cnt, 0))
             mp.setattr(ps.SystemSettingsRepository, "get", _spy(g0, cnt, 1))
             await res(rs, h_pr, project_id=pid, action=_PA_S)
-        assert cnt == [1, 1] and not uc.cache_enabled
+        assert cnt == [2, 2] and not uc.cache_enabled
         async with rs.session() as s:
             for obj, attr, exc, et, ec_ in (
                 (es, "project_trace_policy_from_stored", ValueError("t"), True, False),

@@ -231,7 +231,10 @@ async def load_system_cache_policy(
     repository: SQLiteRepository, principal: UserPrincipal
 ) -> cm.EffectiveCachePolicy:
     """Authorize ``SYSTEM_SETTINGS_READ`` and resolve installation effective cache policy."""
-    system_doc = await ss.SettingsService(repository).get_system_settings(principal)
+    svc = ss.SettingsService(repository)
+    if hasattr(svc, "get_system_cache_policy"):
+        return await svc.get_system_cache_policy(principal)
+    system_doc = await svc.get_system_settings(principal)
     return ss.resolve_effective_cache_policy(system=system_doc, project=ProjectSettingsDocument())
 
 
