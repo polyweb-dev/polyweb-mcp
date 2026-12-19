@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -394,7 +395,12 @@ async def test_ttl_cache_refresh_ssrf_blocking_and_vault_secret_isolation(
 
 
 async def test_discovery_custom_v1_fallback_bounds_and_helper_coverage() -> None:
-    """Custom /v1/models fallback, 2 MiB & 500-model bounds, network errors, cache eviction, TEI."""
+    """Custom /v1/models fallback, 2 MiB & 500-model bounds, network errors, and cache eviction."""
+
+    class _ChunkedOverflowStream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b"{" + (b" " * (1024 * 1024))
+            yield b" " * (1024 * 1024 + 64)
 
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
@@ -404,6 +410,12 @@ async def test_discovery_custom_v1_fallback_bounds_and_helper_coverage() -> None
             return httpx.Response(200, json={"data": [{"id": "custom/embed-v1"}]})
         if url == "https://huge-cat.example.com/v1/models":
             return httpx.Response(200, content=b"{" + (b" " * (2 * 1024 * 1024 + 32)) + b"}")
+        if url == "https://chunked-huge.example.com/v1/models":
+            return httpx.Response(200, stream=_ChunkedOverflowStream())
+        if url == "https://gzip-bomb.example.com/v1/models":
+            return httpx.Response(
+                200, headers={"Content-Encoding": "gzip"}, content=b"\x1f\x8b\x08\x00"
+            )
         if url == "https://many-cat.example.com/v1/models":
             items = [{"id": f"m-{i:04d}"} for i in range(520, 0, -1)]
             return httpx.Response(200, json={"data": items})
@@ -426,6 +438,22 @@ async def test_discovery_custom_v1_fallback_bounds_and_helper_coverage() -> None
             http_client=http,
         )
         assert huge.ok is False and huge.error and "2 MiB" in huge.error
+
+        chunked = await disc.discover_provider_models(
+            capability="llm",
+            provider_preset="custom",
+            base_url="https://chunked-huge.example.com/v1",
+            http_client=http,
+        )
+        assert chunked.ok is False and chunked.error and "2 MiB" in chunked.error
+
+        gz = await disc.discover_provider_models(
+            capability="llm",
+            provider_preset="custom",
+            base_url="https://gzip-bomb.example.com/v1",
+            http_client=http,
+        )
+        assert gz.ok is False and gz.error and "2 MiB" in gz.error
 
         many = await disc.discover_provider_models(
             capability="llm",
@@ -556,6 +584,8 @@ async def test_discover_models_rbac_project_isolation_redirects_and_cache_keys(
         assert "sk-sys-secret-999999" not in sys_res.models[0].id
         assert sys_res.models[0].description is not None
         assert "sk-sys-secret-999999" not in sys_res.models[0].description
+        assert sys_res.models[0].pricing is not None
+        assert "sk-sys-secret-999999" not in sys_res.models[0].pricing["prompt"]
 
         # Project discovery without override checks SETTINGS_WRITE only and omits system key.
         proj_res = await disc.discover_models(

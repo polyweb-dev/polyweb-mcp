@@ -164,19 +164,27 @@ async def _send_get(
     return await client.send(req, auth=None, follow_redirects=False, stream=True)
 
 
+def _check_body_size(size: int, max_bytes: int) -> None:
+    if size > max_bytes:
+        raise CatalogTooLargeError()
+
+
 async def read_bounded_body(
     resp: httpx.Response, *, max_bytes: int = _MAX_DISCOVERY_BODY_BYTES
 ) -> bytes:
     """Stream an HTTP response body while enforcing a strict upper byte bound."""
-    raw_cl = resp.headers.get("content-length")
-    if raw_cl is not None:
-        stripped = raw_cl.strip()
-        if stripped.isdigit() and int(stripped) > max_bytes:
-            raise CatalogTooLargeError()
+    encoding = (resp.headers.get("content-encoding") or "").strip().lower()
+    if encoding not in ("", "identity"):
+        raise CatalogTooLargeError("unexpected compressed response body")
+    raw_cl = (resp.headers.get("content-length") or "").strip()
+    if raw_cl.isdigit():
+        _check_body_size(int(raw_cl), max_bytes)
+    if resp.is_stream_consumed:
+        _check_body_size(len(resp.content), max_bytes)
+        return resp.content
     buf = bytearray()
-    async for chunk in resp.aiter_bytes():
-        if len(buf) + len(chunk) > max_bytes:
-            raise CatalogTooLargeError()
+    async for chunk in resp.aiter_raw():
+        _check_body_size(len(buf) + len(chunk), max_bytes)
         buf.extend(chunk)
     return bytes(buf)
 
