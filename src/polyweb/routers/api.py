@@ -111,6 +111,7 @@ from polyweb.routers.control import register_control_routes
 from polyweb.routers.credential_oauth import OAUTH_HTTP_CLIENT_STATE
 from polyweb.routers.credentials import register_project_credential_read_routes
 from polyweb.routers.limits import err_meta, limit_denial_response, register_limit_routes
+from polyweb.routers.models import register_models_routes
 from polyweb.routers.observability import register_observability_routes
 from polyweb.routers.project_pools import router as project_pools_router
 from polyweb.routers.project_routing import register_project_routing_routes
@@ -374,6 +375,7 @@ def create_app(
     register_settings_routes(app)
     register_cache_routes(app)
     register_project_cache_routes(app)
+    register_models_routes(app)
     register_retention_routes(app)
     register_system_update_routes(app)
     register_project_credential_read_routes(app)
