@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import re
 import sqlite3
 import ssl
@@ -30,6 +31,11 @@ from polyweb.services.cache_policy import resolve_qdrant_collection_name
 _DSN_RE: Final[re.Pattern[str]] = re.compile(
     r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|sqlite)(?:\+[a-z0-9_]+)?://\S+"
 )
+_SQL_HOST_RE: Final[re.Pattern[str]] = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+)
+_SQL_HOST_ERR: Final[str] = "SQL host must be a valid single hostname or IP address"
 _MAX_SQL_PROBE_TIMEOUT_SECONDS: Final[int] = 10
 _OTLP_PROBE_TIMEOUT_SECONDS: Final[float] = 5.0
 _SQLITE_UNAVAILABLE_ERR: Final[str] = "SQLite database file is unavailable"
@@ -125,11 +131,44 @@ def _external_connect_args(cfg: sa.SqlStorageConfig) -> dict[str, Any]:
     return connect_args
 
 
+def _parse_sql_ip(raw: str) -> str | None:
+    bracketed = raw.startswith("[") and raw.endswith("]")
+    candidate = raw[1:-1] if bracketed else raw
+    if "%" in candidate:
+        raise ValueError(_SQL_HOST_ERR)
+    try:
+        addr = ipaddress.ip_address(candidate)
+    except ValueError:
+        if bracketed:
+            raise ValueError(_SQL_HOST_ERR) from None
+        return None
+    if bracketed and addr.version != 6:
+        raise ValueError(_SQL_HOST_ERR)
+    return candidate
+
+
+def _validate_single_sql_host(raw_host: str | None) -> str:
+    if raw_host is None:
+        raise ValueError(_SQL_HOST_ERR)
+    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch in "\u2028\u2029" for ch in raw_host):
+        raise ValueError(_SQL_HOST_ERR)
+    raw = raw_host.strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        raise ValueError(_SQL_HOST_ERR)
+    if (ip_host := _parse_sql_ip(raw)) is not None:
+        return ip_host
+    candidate = raw.removesuffix(".")
+    try:
+        ascii_host = candidate.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise ValueError(_SQL_HOST_ERR) from exc
+    if len(ascii_host) > 253 or not _SQL_HOST_RE.fullmatch(ascii_host):
+        raise ValueError(_SQL_HOST_ERR)
+    return ascii_host
+
+
 def _validate_sql_probe_target(cfg: sa.SqlStorageConfig, *, allow_private: bool) -> tuple[str, int]:
-    raw_host = (cfg.host or "").strip()
-    if not raw_host or any(ch.isspace() or ch in "/@?#\\%" for ch in raw_host):
-        raise ValueError("SQL host is required and must not contain invalid characters")
-    host = raw_host[1:-1] if raw_host.startswith("[") and raw_host.endswith("]") else raw_host
+    host = _validate_single_sql_host(cfg.host)
     port = cfg.port or sa.DEFAULT_SQL_PORTS.get(cfg.engine)
     if port is None or not (1 <= port <= 65535):
         raise ValueError("SQL port must be between 1 and 65535")

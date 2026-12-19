@@ -137,18 +137,50 @@ async def test_default_sql_probe_driver_mysql_ssl_timeout_cap_and_sqlite_hardeni
         "options": "-c statement_timeout=10000",
     }
 
-    # SSRF / missing-host rejection before create_engine is called.
-    for bad_host in (None, "127.0.0.1", "169.254.169.254", "metadata.google.internal"):
+    # SSRF / missing-host / libpq multi-host rejection before create_engine is called.
+    before = len(seen)
+    for bad_host in (
+        None,
+        "",
+        "127.0.0.1",
+        "169.254.169.254",
+        "metadata.google.internal",
+        "169.254.169.254,a",
+        ",169.254.169.254",
+        "pg.example.com,",
+        "pg.example.com,127.0.0.1",
+        "pg.example.com;sslmode=disable",
+        "pg.example.com 127.0.0.1",
+        "[127.0.0.1]",
+        "[not-an-ip]",
+        "fe80::1%eth0",
+        "a..b.example.com",
+        "-bad.example.com",
+        "pg.example.com\n",
+    ):
         blocked = await driver.probe(
             pg_cfg.model_copy(update={"host": bad_host}), password="pw-secret", expected_head="h"
         )
         assert blocked.reachable is False and "pw-secret" not in (blocked.error or "")
+    assert len(seen) == before
 
     priv_driver = sap.DefaultSqlProbeDriver(allow_private=True)
+    priv_blocked = await priv_driver.probe(
+        pg_cfg.model_copy(update={"host": "169.254.169.254,a"}),
+        password="pw-secret",
+        expected_head="h",
+    )
+    assert priv_blocked.reachable is False and "pw-secret" not in (priv_blocked.error or "")
+    assert len(seen) == before
+
     priv_ok = await priv_driver.probe(
         pg_cfg.model_copy(update={"host": "127.0.0.1"}), password=None, expected_head="h"
     )
     assert priv_ok.reachable is True
+    priv_v6 = await priv_driver.probe(
+        pg_cfg.model_copy(update={"host": "[::1]"}), password=None, expected_head="h"
+    )
+    assert priv_v6.reachable is True
 
     class _FailEngine(_FakeEngine):
         def connect(self) -> _FakeConn:
