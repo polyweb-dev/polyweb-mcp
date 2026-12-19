@@ -62,6 +62,7 @@ function useSystemModelsShell() {
   const [error, setError] = useState<string | null>(null)
   const mountedRef = useRef(true)
   const savingRef = useRef(false)
+  const refreshingRef = useRef(false)
   const reloadSeqRef = useRef(0)
 
   useEffect(() => {
@@ -78,19 +79,27 @@ function useSystemModelsShell() {
   const reload = () => {
     if (savingRef.current) return
     const seq = ++reloadSeqRef.current
+    refreshingRef.current = true
     setRefreshing(true)
     setError(null)
     setConflict(false)
     void resource.reload().then((fresh) => {
       if (!mountedRef.current || reloadSeqRef.current !== seq) return
       if (fresh !== undefined) { setSaved(null); setAllowDraft(null) }
+      else setError("Model settings could not be refreshed. Try again.")
     }).finally(() => {
-      if (mountedRef.current && reloadSeqRef.current === seq) setRefreshing(false)
+      if (reloadSeqRef.current === seq) {
+        refreshingRef.current = false
+        if (mountedRef.current) setRefreshing(false)
+      }
     })
   }
 
+  const isLocked = () => savingRef.current || refreshingRef.current
+
   const save = async () => {
-    if (!config || changeCount === 0 || savingRef.current) return
+    if (!config || changeCount === 0 || isLocked()) return
+    ++reloadSeqRef.current
     savingRef.current = true
     setSaving(true)
     setError(null)
@@ -111,7 +120,7 @@ function useSystemModelsShell() {
   }
 
   const discard = () => { setAllowDraft(null); setError(null); setConflict(false) }
-  return { resource, config, allowPrivate, setAllowDraft, changeCount, saving, busy, conflict, error, reload, save, discard }
+  return { resource, config, allowPrivate, setAllowDraft, changeCount, busy, conflict, error, reload, save, discard }
 }
 
 /** Installation-wide Model & Intelligence Registry screen (`/system/models`). */
@@ -131,7 +140,7 @@ export function SystemModelsPage() {
         <>
           {renderCapabilitySummary(s.config)}
           <PrivateEndpointsPanel checked={s.allowPrivate} disabled={s.busy} onChange={s.setAllowDraft} />
-          <SettingsSaveBar changeCount={s.changeCount} invalidCount={0} pending={s.saving} onDiscard={s.discard} onSave={() => void s.save()} />
+          <SettingsSaveBar changeCount={s.changeCount} invalidCount={0} pending={s.busy} onDiscard={s.discard} onSave={() => void s.save()} />
         </>
       )}
     </section>
