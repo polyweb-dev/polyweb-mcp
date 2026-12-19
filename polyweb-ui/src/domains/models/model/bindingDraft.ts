@@ -26,7 +26,9 @@ export type BindingErrors = Partial<Record<BindingField, string>>
 const DIMENSIONS_ERROR = "Enter a whole number from 64 to 4,096"
 const KEYLESS_PROTOCOLS: readonly ModelProtocol[] = ["none", "fastembed", "heuristic", "systemone_mock"]
 
-const usesEndpoint = (backend: ModelProtocol): boolean => !KEYLESS_PROTOCOLS.includes(backend)
+/** Whether a protocol talks to an HTTP endpoint (URL, key, and discovery apply). */
+export const usesEndpoint = (backend: ModelProtocol): boolean => !KEYLESS_PROTOCOLS.includes(backend)
+/** Whether a binding does real work: on, with a provider protocol (built-in rules do not count). */
 export const isBindingActive = (b: Pick<CapabilityBinding, "enabled" | "backend">): boolean =>
   b.enabled && b.backend !== "none" && b.backend !== "heuristic" && b.backend !== "systemone_mock"
 
@@ -36,12 +38,17 @@ function protocolFor(preset: ModelProviderPreset, capability: ActiveCapability):
   return capability === "decisions" ? "systemone_http" : "openai_compat"
 }
 
-const presetBaseUrl = (preset: ModelProviderPreset | null, capability: ActiveCapability): string | null =>
+/** HTTP protocols a slot accepts, offered by the editable Protocol field. */
+export const endpointProtocols = (capability: ActiveCapability): ModelProtocol[] => SLOT_PROTOCOLS[capability].filter(usesEndpoint)
+
+/** The endpoint a preset uses for one capability: its per-capability URL, else its default, else none. */
+export const presetBaseUrl = (preset: ModelProviderPreset | null, capability: ActiveCapability): string | null =>
   preset ? (preset.capability_base_urls[capability] ?? preset.default_base_url) : null
 
-const presetsFor = (presets: readonly ModelProviderPreset[], capability: ActiveCapability, mode: DeploymentMode): ModelProviderPreset[] =>
+/** Presets that serve a capability in one deployment mode, in backend order. */
+export const presetsFor = (presets: readonly ModelProviderPreset[], capability: ActiveCapability, mode: DeploymentMode): ModelProviderPreset[] =>
   presets.filter((p) => p.deployment_mode === mode && p.supported_capabilities.includes(capability))
-const findPreset = (presets: readonly ModelProviderPreset[], id: string): ModelProviderPreset | null => presets.find((p) => p.id === id) ?? null
+export const findPreset = (presets: readonly ModelProviderPreset[], id: string): ModelProviderPreset | null => presets.find((p) => p.id === id) ?? null
 
 export function draftFromBinding(binding: CapabilityBinding): BindingDraft {
   return {
@@ -51,7 +58,8 @@ export function draftFromBinding(binding: CapabilityBinding): BindingDraft {
   }
 }
 
-function applyPreset(draft: BindingDraft, preset: ModelProviderPreset, capability: ActiveCapability): BindingDraft {
+/** Prefill protocol and endpoint from a preset; every field stays editable afterwards. A new provider drops the model and typed key. */
+export function applyPreset(draft: BindingDraft, preset: ModelProviderPreset, capability: ActiveCapability): BindingDraft {
   if (draft.provider_preset === preset.id && draft.deployment_mode === preset.deployment_mode) return draft
   return {
     ...draft, enabled: true, deployment_mode: preset.deployment_mode, provider_preset: preset.id, backend: protocolFor(preset, capability),
@@ -59,7 +67,8 @@ function applyPreset(draft: BindingDraft, preset: ModelProviderPreset, capabilit
   }
 }
 
-function applyMode(draft: BindingDraft, mode: DeploymentMode, presets: readonly ModelProviderPreset[], capability: ActiveCapability): BindingDraft {
+/** Switch deployment mode and select its first matching provider. */
+export function applyMode(draft: BindingDraft, mode: DeploymentMode, presets: readonly ModelProviderPreset[], capability: ActiveCapability): BindingDraft {
   const first = presetsFor(presets, capability, mode)[0]
   return first ? applyPreset(draft, first, capability) : { ...draft, deployment_mode: mode, clear_api_key: false }
 }
@@ -89,12 +98,41 @@ function parseDimensions(raw: string): number | null {
   return Number.isSafeInteger(num) && num >= 64 && num <= 4096 ? num : null
 }
 
+const DEFAULT_DECISIONS_URL = "https://openrouter.ai"
+
+function effectiveEndpointUrl(capability: ActiveCapability, backend: ModelProtocol, baseUrl: string | null): string | null {
+  const cleanUrl = baseUrl?.trim() || null
+  if (!usesEndpoint(backend)) return null
+  if (cleanUrl !== null) return cleanUrl
+  return capability === "decisions" && backend === "systemone_http" ? DEFAULT_DECISIONS_URL : null
+}
+
 export function validateDraft(draft: BindingDraft, capability: ActiveCapability): BindingErrors {
   const errors: BindingErrors = {}
   if (!isBindingActive(draft)) return errors
-  if (usesEndpoint(draft.backend) && !isValidEndpointUrl(draft.base_url)) errors.base_url = ENDPOINT_URL_ERROR
+  const needsUrl = !(capability === "decisions" && draft.backend === "systemone_http")
+  if (usesEndpoint(draft.backend) && ((needsUrl && !draft.base_url.trim()) || !isValidEndpointUrl(draft.base_url))) {
+    errors.base_url = ENDPOINT_URL_ERROR
+  }
   if (capability === "embedding" && parseDimensions(draft.dimensions) === null) errors.dimensions = DIMENSIONS_ERROR
   return errors
+}
+
+function endpointOrigin(raw: string | null): string | null {
+  const text = raw?.trim()
+  if (!text) return null
+  try {
+    const url = new URL(text)
+    return url.protocol === "http:" || url.protocol === "https:" ? url.origin.toLowerCase() : null
+  } catch {
+    return null
+  }
+}
+
+export function storedKeyWillDrop(saved: CapabilityBinding | null, draft: BindingDraft, capability: ActiveCapability): boolean {
+  if (!saved?.api_key_configured || draft.api_key.trim() || draft.clear_api_key) return false
+  const savedOrigin = endpointOrigin(saved.vault_origin) ?? endpointOrigin(effectiveEndpointUrl(capability, saved.backend, saved.base_url))
+  return savedOrigin !== null && endpointOrigin(effectiveEndpointUrl(capability, draft.backend, draft.base_url)) !== savedOrigin
 }
 
 const clean = (value: string): string | null => value.trim() || null
@@ -129,3 +167,8 @@ export function embeddingFingerprintChanges(saved: CapabilityBinding, draft: Bin
   if (!isBindingActive(saved) && !isBindingActive(next)) return false
   return next.enabled !== base.enabled || next.backend !== base.backend || next.model !== base.model || next.dimensions !== base.dimensions
 }
+
+/** Type a new key; typing un-ticks a pending clear. */
+export const withKey = (draft: BindingDraft, value: string): BindingDraft => ({ ...draft, api_key: value, clear_api_key: value ? false : draft.clear_api_key })
+/** Tick or un-tick clearing the stored key; clearing drops any typed key. */
+export const withClear = (draft: BindingDraft, clear: boolean): BindingDraft => ({ ...draft, clear_api_key: clear, api_key: clear ? "" : draft.api_key })
