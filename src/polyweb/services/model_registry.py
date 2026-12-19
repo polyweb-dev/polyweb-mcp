@@ -290,6 +290,17 @@ class ModelRegistryService:
                 win = proj_slot
         return win, self._priv and spriv
 
+    async def resolve_probe_context(
+        self, slot: _S, *, project_id: UUID | None = None
+    ) -> tuple[_B, bool]:
+        """Resolve effective binding and SSRF policy without decrypting any vault secret."""
+        try:
+            async with self._repo.session() as s:
+                await begin_read_snapshot(s)
+                return await self._effective_in_session(s, slot, project_id=project_id)
+        except OperationalError as error:
+            raise ss.SettingsStorageUnavailable("the settings store is unavailable") from error
+
     async def resolve_effective_binding(
         self, slot: _S, *, project_id: UUID | None = None
     ) -> tuple[_B, str | None, bool]:
