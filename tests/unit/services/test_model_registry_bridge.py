@@ -195,7 +195,25 @@ async def test_legacy_binding_secret_resolution_and_adapter_builders() -> None:
         rerank_vault_slot="",
         vault_revision=2,
     )
-    assert br.binding_from_cache_policy(pol_empty, "rerank").vault_slot is None
+    empty_b = br.binding_from_cache_policy(pol_empty, "rerank")
+    assert empty_b.vault_slot is None and empty_b.vault_origin is None
+
+    # Valid project-overridden EffectiveCachePolicy preserves same-origin vault_origin.
+    pol_proj = cm.EffectiveCachePolicy(
+        rerank_backend=cm.RerankBackendKind.COHERE_V2,
+        rerank_base_url="https://api.cohere.com/v2",
+        rerank_vault_slot=f"cache.project.{_PID}.rerank.r1",
+        vault_revision=2,
+    )
+    proj_eff_b = br.binding_from_cache_policy(pol_proj, "rerank")
+    assert proj_eff_b.vault_origin == "https://api.cohere.com:443"
+    assert await br.resolve_binding_secret("rerank", proj_eff_b, scoped_vault) == "sk-proj-secret"
+    assert (
+        await br.resolve_binding_secret(
+            "rerank", proj_eff_b, scoped_vault, target_url="https://evil.example/v2"
+        )
+        is None
+    )
 
     emb_ad = br.build_embedder_from_binding(emb_b, "sk-emb-secret")
     rer_ad = br.build_reranker_from_binding(rer_b, "sk-rer-secret")

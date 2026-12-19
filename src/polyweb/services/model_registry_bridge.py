@@ -164,9 +164,15 @@ def binding_from_cache_policy(
     src: sm.SystemCacheDefaults | cm.EffectiveCachePolicy, slot: mr.ActiveCapabilitySlot
 ) -> mr.CapabilityBinding:
     """Convert a legacy cache policy/defaults slot into a CapabilityBinding."""
-    ov = getattr(src, f"{_LSYS[slot]}_vault_slot", None) if slot != "embedding" else None
+    px = _LSYS[slot]
+    ov = getattr(src, f"{px}_vault_slot", None) if slot != "embedding" else None
     vs = ov if ov is not None else model_vault_slot_name(slot, src.vault_revision)
-    res = _from_leg(src, slot, vs, None)
+    orig: str | None = None
+    if isinstance(src, cm.EffectiveCachePolicy) and ov:
+        be = getattr(src, f"{px}_backend")
+        if be is not None:
+            orig = _orig(slot, be.value, getattr(src, f"{px}_base_url"), be.value != "none")
+    res = _from_leg(src, slot, vs, orig)
     assert res is not None
     return res
 
@@ -388,7 +394,7 @@ async def _get_ns(s: AsyncSession, ns: str, pid: UUID | None = None) -> _ST:
 
 async def _commit_ns(
     s: AsyncSession,
-    tx: ca.SessionSecretStore | None,
+    tx: AsyncSecretStore | ca.SessionSecretStore | None,
     plans: tuple[_Plan, _Plan, tuple[int, int]],
     nb: _SMap,
     doc: _SD | _PD,
