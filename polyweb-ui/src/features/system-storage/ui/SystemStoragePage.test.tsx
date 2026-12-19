@@ -11,14 +11,26 @@ import { installFakeChannel, installImmediateLocks, removeLocks } from "@/test/b
 import { err, installAuthStub, installFetchStub, ok, type RecordedRequest } from "@/test/fetchMock"
 
 type View = StorageConfigResponse
+const CATALOG: View["vector"]["available_engines"] = [
+  { engine: "sqlite", label: "Embedded SQLite", status: "supported", supports_local: true, supports_cloud: false, requires_endpoint: false, description: "Local SQLite vectors." },
+  { engine: "qdrant", label: "Qdrant", status: "supported", supports_local: true, supports_cloud: true, requires_endpoint: true, description: "Local HTTP or Qdrant Cloud HTTPS." },
+  { engine: "pgvector", label: "pgvector", status: "adapter_ready", supports_local: true, supports_cloud: true, requires_endpoint: true, description: "PostgreSQL pgvector slot." },
+  { engine: "pinecone", label: "Pinecone", status: "adapter_ready", supports_local: false, supports_cloud: true, requires_endpoint: true, description: "Managed Pinecone slot." },
+  { engine: "weaviate", label: "Weaviate", status: "adapter_ready", supports_local: true, supports_cloud: true, requires_endpoint: true, description: "Local/Cloud Weaviate slot." },
+  { engine: "milvus", label: "Milvus", status: "adapter_ready", supports_local: true, supports_cloud: true, requires_endpoint: true, description: "Local/Cloud Milvus slot." },
+]
 
-function fixture(over: { revision?: number; sql?: Partial<View["sql"]> } = {}): View {
+function fixture(over: { revision?: number; sql?: Partial<View["sql"]>; vector?: Partial<View["vector"]> } = {}): View {
   return {
     revision: over.revision ?? 1,
     sql: {
       engine: "sqlite", deployment_mode: "local", host: null, port: null, database: "polyweb.db", username: null, ssl_mode: "disable", pool_size: 10,
       connect_timeout_seconds: 10, password_configured: false, active_engine: "sqlite", configured_engine: "sqlite", restart_required: false,
       redacted_dsn: "sqlite:///polyweb.db", ...over.sql,
+    },
+    vector: {
+      engine: "qdrant", deployment_mode: "local", endpoint_url: "http://qdrant:6333", collection_name: "polyweb_semantic_cache", tls_verify: true, timeout_seconds: 5,
+      embedding_fingerprint: "jina:512", effective_collection_name: "polyweb_semantic_cache_a1b2c3d4", api_key_configured: false, available_engines: CATALOG, ...over.vector,
     },
   }
 }
@@ -30,10 +42,11 @@ type Handler = (req: RecordedRequest) => Response | undefined
 function setup(initial: View, handler: Handler = () => undefined) {
   const user = userEvent.setup()
   const stub = installFetchStub((req) => handler(req) ?? (req.url === CONFIG && req.method === "GET" ? ok(initial) : err(404, { detail: "unexpected" })))
-  render(<MemoryRouter><SystemStoragePage /></MemoryRouter>)
+  render(<MemoryRouter><SystemStoragePage cachePath="/system/cache" /></MemoryRouter>)
   return { user, stub, puts: () => stub.requestsTo(CONFIG).filter((r) => r.method === "PUT"), probes: () => stub.requestsTo(PROBE) }
 }
 const saveBar = () => screen.getByRole("region", { name: "Unsaved changes" })
+const openTab = async (user: ReturnType<typeof userEvent.setup>, name: string) => user.click(screen.getByRole("tab", { name }))
 
 function LocationProbe() {
   return <div data-testid="location">{useLocation().pathname}</div>
@@ -46,13 +59,13 @@ afterEach(() => {
 })
 
 describe("SystemStoragePage", () => {
-  it("shows the SQL tab, scrubbed saved DSN, and cutover warning", async () => {
+  it("shows SQL and vector tabs, the scrubbed saved DSN, the cutover warning, and the cache maintenance link", async () => {
     setup(fixture({ sql: {
       engine: "postgresql", deployment_mode: "cloud", host: "db.neon.tech", port: 5432, database: "polyweb", username: "app", ssl_mode: "require",
       password_configured: true, configured_engine: "postgresql", restart_required: true, redacted_dsn: "postgresql://app:***@db.neon.tech:5432/polyweb?sslmode=require",
     } }))
     await screen.findByRole("heading", { name: "Storage" })
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["SQL database"])
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["SQL database", "Vector storage"])
     expect(screen.getByText("postgresql://app:***@db.neon.tech:5432/polyweb?sslmode=require")).toBeInTheDocument()
     expect(screen.getByText(/Restart required\. Polyweb still runs on Embedded SQLite; restart it to cut over to PostgreSQL/)).toBeInTheDocument()
     expect(screen.getByRole("radio", { name: /^PostgreSQL/ })).toBeChecked()
@@ -60,6 +73,7 @@ describe("SystemStoragePage", () => {
     expect(screen.getByLabelText("Host")).toHaveValue("db.neon.tech")
     expect(screen.getByText("Stored in vault")).toBeInTheDocument()
     expect(screen.getByLabelText("Password")).toHaveValue("")
+    expect(screen.getByRole("link", { name: "Open cache maintenance" })).toHaveAttribute("href", "/system/cache")
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull()
   })
 
@@ -168,6 +182,50 @@ describe("SystemStoragePage", () => {
 
     await user.type(screen.getByLabelText("Host"), "2")
     expect(screen.queryByText(/Alembic schema mismatch/)).toBeNull()
+  })
+
+  it("lists adapter-ready vector engines as disabled roadmap cards and saves only the Qdrant pillar with a preview of the effective collection", async () => {
+    const { user, puts } = setup(fixture(), (req) => (req.method === "PUT" ? ok(fixture({ revision: 2, vector: { deployment_mode: "cloud", collection_name: "team_cache", api_key_configured: true } })) : undefined))
+    await screen.findByRole("heading", { name: "Storage" })
+    await openTab(user, "Vector storage")
+
+    for (const name of [/^pgvector/, /^Pinecone/, /^Weaviate/, /^Milvus/]) {
+      const radio = screen.getByRole("radio", { name })
+      expect(radio).toBeDisabled()
+      expect(radio.closest("label")).toHaveTextContent("Coming soon")
+    }
+    expect(screen.getByRole("radio", { name: /^Qdrant/ })).toBeChecked()
+    expect(screen.getByText("polyweb_semantic_cache_a1b2c3d4")).toBeInTheDocument()
+
+    const collection = screen.getByLabelText("Collection name")
+    await user.clear(collection)
+    await user.type(collection, "team_cache")
+    expect(screen.getByText("team_cache_a1b2c3d4")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Cloud" }))
+    await user.type(screen.getByLabelText("API key"), "qdrant-key")
+    await user.click(screen.getByRole("switch", { name: "Verify TLS certificates" }))
+    expect(saveBar()).toHaveTextContent("4 unsaved changes")
+
+    await user.click(within(saveBar()).getByRole("button", { name: "Save changes" }))
+    await screen.findByText("Storage settings saved")
+    expect(puts()[0]?.body).toEqual({
+      expected_revision: 1,
+      vector: { engine: "qdrant", deployment_mode: "cloud", endpoint_url: "http://qdrant:6333", collection_name: "team_cache", tls_verify: false, timeout_seconds: 5, api_key: "qdrant-key" },
+    })
+  })
+
+  it("brings a hidden tab with a broken field forward when saving", async () => {
+    const { user, puts } = setup(fixture())
+    await screen.findByRole("heading", { name: "Storage" })
+    await openTab(user, "Vector storage")
+    const timeout = screen.getByLabelText("Timeout (s)")
+    await user.clear(timeout)
+    await user.type(timeout, "500")
+    await openTab(user, "SQL database")
+    await user.click(within(saveBar()).getByRole("button", { name: "Save changes" }))
+    expect(screen.getByRole("tab", { name: "Vector storage" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByText("Enter a number from 0.5 to 120")).toBeInTheDocument()
+    expect(puts()).toHaveLength(0)
   })
 
   it("shows a revision conflict and reloads fresh settings, dropping the draft", async () => {

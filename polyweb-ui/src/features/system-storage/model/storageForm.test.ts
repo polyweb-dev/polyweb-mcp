@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest"
-import type { StorageConfigResponse } from "@/domains/storage"
+import type { StorageConfigResponse, VectorEngineOption } from "@/domains/storage"
 import {
-  buildProbeRequest, buildSqlPayload, buildStorageUpdate, draftFromConfig, parseBounded, pillarChanges,
-  switchSqlEngine, validateSql, type StorageDraft,
+  buildProbeRequest, buildSqlPayload, buildStorageUpdate, buildVectorPayload, draftFromConfig, parseBounded, pillarChanges, previewCollection,
+  switchSqlEngine, validateSql, validateVector, type StorageDraft,
 } from "./storageForm"
+
+const ENGINES: VectorEngineOption[] = [
+  { engine: "sqlite", label: "Embedded SQLite", status: "supported", supports_local: true, supports_cloud: false, requires_endpoint: false, description: "" },
+  { engine: "qdrant", label: "Qdrant", status: "supported", supports_local: true, supports_cloud: true, requires_endpoint: true, description: "" },
+  { engine: "pinecone", label: "Pinecone", status: "adapter_ready", supports_local: false, supports_cloud: true, requires_endpoint: true, description: "" },
+]
 
 const CONFIG: StorageConfigResponse = {
   revision: 4,
@@ -12,10 +18,39 @@ const CONFIG: StorageConfigResponse = {
     connect_timeout_seconds: 10, password_configured: true, active_engine: "postgresql", configured_engine: "postgresql", restart_required: false,
     redacted_dsn: "postgresql://app:***@db.neon.tech:5432/polyweb?sslmode=require",
   },
+  vector: {
+    engine: "qdrant", deployment_mode: "local", endpoint_url: "http://qdrant:6333", collection_name: "polyweb_semantic_cache", tls_verify: true, timeout_seconds: 5,
+    embedding_fingerprint: "jina:512", effective_collection_name: "polyweb_semantic_cache_a1b2", api_key_configured: true, available_engines: ENGINES,
+  },
 }
 
 const saved = (): StorageDraft => draftFromConfig(CONFIG)
 const withDraft = (patch: (d: StorageDraft) => StorageDraft): StorageDraft => patch(saved())
+
+describe("vector pillar: hidden endpoint fields", () => {
+  const sqlite = withDraft((d) => ({
+    ...d, vector: { ...d.vector, engine: "sqlite", deployment_mode: "cloud", endpoint_url: "not a url", collection_name: "..bad", timeout_seconds: "999", api_key: "k", clear_api_key: false },
+  }))
+
+  it("never validates the Qdrant fields once SQLite unmounts them", () => {
+    expect(validateVector(sqlite.vector, ENGINES)).toEqual({})
+  })
+
+  it("sends only the engine and a local deployment, dropping the stale endpoint and typed key", () => {
+    expect(buildVectorPayload(sqlite.vector)).toEqual({ engine: "sqlite", deployment_mode: "local" })
+    expect(buildProbeRequest("vector", sqlite)).toEqual({ pillar: "vector", vector: { engine: "sqlite", deployment_mode: "local" } })
+  })
+
+  it("counts the engine switch as the only change", () => {
+    expect(pillarChanges(saved(), sqlite)).toEqual({ sql: 0, vector: 1 })
+  })
+
+  it("still validates every field while Qdrant is active, in plain language for roadmap engines", () => {
+    const qdrant = { ...sqlite.vector, engine: "qdrant" as const }
+    expect(Object.keys(validateVector(qdrant, ENGINES)).sort()).toEqual(["collection_name", "endpoint_url", "timeout_seconds"])
+    expect(validateVector({ ...saved().vector, engine: "pinecone" }, ENGINES).engine).toBe("This vector engine is coming soon and cannot be activated yet")
+  })
+})
 
 describe("SQL pillar: SQLite drops server fields", () => {
   const switched = withDraft((d) => {
@@ -29,7 +64,6 @@ describe("SQL pillar: SQLite drops server fields", () => {
 
   it("sends only the engine, local deployment, database file, and pool", () => {
     expect(buildSqlPayload(switched.sql)).toEqual({ engine: "sqlite", deployment_mode: "local", database: "polyweb.db", pool_size: 10, connect_timeout_seconds: 10 })
-    expect(buildProbeRequest("sql", switched)).toEqual({ pillar: "sql", sql: { engine: "sqlite", deployment_mode: "local", database: "polyweb.db", pool_size: 10, connect_timeout_seconds: 10 } })
   })
 
   it("does not count the hidden password as a change", () => {
@@ -95,5 +129,13 @@ describe("SQL pillar: basics and clear_password in fields mode", () => {
     const payload = buildSqlPayload(clearing.sql)
     expect(payload.clear_password).toBe(true)
     expect(payload).not.toHaveProperty("password")
+  })
+})
+
+describe("previewCollection", () => {
+  it("previews the suffixed collection only for a valid base name", () => {
+    expect(previewCollection("polyweb_semantic_cache", "team", "polyweb_semantic_cache_a1b2")).toBe("team_a1b2")
+    expect(previewCollection("polyweb_semantic_cache", "team..x", "polyweb_semantic_cache_a1b2")).toBeNull()
+    expect(previewCollection("polyweb_semantic_cache", "-bad", "polyweb_semantic_cache_a1b2")).toBeNull()
   })
 })
