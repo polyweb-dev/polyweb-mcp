@@ -103,9 +103,8 @@ type Sections = { routing: Record<string, unknown>; execution: Record<string, un
 interface StubProjectSettings {
   revision: number
   overrides: Sections
-  /** Reranker and classifier overrides of `/cache/models`; they share `revision`. */
-  cacheModels?: Record<string, unknown>
-  cacheModelKeys?: { rerank: boolean; classifier: boolean }
+  /** Capability overrides of `/models/config` (null inherits the system); they share `revision`. */
+  models?: Record<string, Record<string, unknown> | null>
 }
 
 interface FieldSpec {
@@ -732,65 +731,68 @@ async function handleProjectCredentials(
   )
 }
 
-const CACHE_MODEL_FIELDS = ["rerank_backend", "rerank_base_url", "rerank_model", "classifier_backend", "classifier_base_url", "classifier_model"] as const
-const CACHE_MODEL_SYSTEM_DEFAULTS = {
-  rerank_backend: "none", rerank_base_url: null, rerank_model: null,
-  classifier_backend: "heuristic", classifier_base_url: null, classifier_model: null,
+const MODEL_SLOTS = ["embedding", "rerank", "decisions", "llm"] as const
+const stubBinding = (over: Record<string, unknown>) => ({
+  enabled: false, deployment_mode: "custom", provider_preset: "custom", backend: "none", base_url: null, model: null, dimensions: null,
+  timeout_ms: 5000, api_key_configured: false, api_key_hint: null, vault_slot: null, vault_origin: null, ...over,
+})
+const MODEL_SYSTEM_DEFAULTS = {
+  revision: 1, vault_revision: 0, embedding: stubBinding({ dimensions: 512 }), rerank: stubBinding({}),
+  decisions: stubBinding({ enabled: true, deployment_mode: "local", backend: "heuristic" }), llm: null,
+  allow_private_endpoints: true, embedding_fingerprint: null,
 }
 
-function cacheModelsView(projectId: string) {
+function modelsView(projectId: string) {
   const doc = state.projectSettings[projectId]
-  const config = Object.fromEntries(CACHE_MODEL_FIELDS.map((k) => [k, doc?.cacheModels?.[k] ?? null]))
-  const keys = doc?.cacheModelKeys ?? { rerank: false, classifier: false }
-  return {
-    project_id: projectId, revision: doc?.revision ?? 0, config, system_defaults: CACHE_MODEL_SYSTEM_DEFAULTS,
-    secrets: { rerank_configured: keys.rerank, classifier_configured: keys.classifier },
-  }
+  const slots = Object.fromEntries(MODEL_SLOTS.map((slot) => [slot, doc?.models?.[slot] ?? null]))
+  return { project_id: projectId, revision: doc?.revision ?? 0, vault_revision: 0, ...slots, system_defaults: MODEL_SYSTEM_DEFAULTS }
 }
 
-const touchesCacheModelKey = (body: Record<string, unknown>): boolean =>
-  ["rerank", "classifier"].some((s) => typeof body[`${s}_api_key`] === "string" || body[`clear_${s}_api_key`] === true)
+const touchesModelKey = (body: Record<string, unknown>): boolean =>
+  MODEL_SLOTS.some((slot) => {
+    const b = body[slot]
+    return b !== null && typeof b === "object" && (typeof (b as Record<string, unknown>).api_key === "string" || (b as Record<string, unknown>).clear_api_key === true)
+  })
 
-async function putCacheModels(route: Route, body: Record<string, unknown> | null, projectId: string): Promise<void> {
+function savedBinding(raw: Record<string, unknown>, prev: Record<string, unknown> | null): Record<string, unknown> {
+  const { api_key: key, clear_api_key: clear, ...fields } = raw
+  const stored = clear === true ? false : typeof key === "string" || prev?.api_key_configured === true
+  return stubBinding({ ...fields, api_key_configured: stored, api_key_hint: stored ? "****stub" : null })
+}
+
+async function putModels(route: Route, body: Record<string, unknown> | null, projectId: string): Promise<void> {
   if (body === null || typeof body.expected_revision !== "number") return invalid(route, "expected_revision required")
-  const config = body.config
-  if (config === null || typeof config !== "object" || Array.isArray(config)) return invalid(route, "config required")
-  const unknown = Object.keys(config).find((k) => !CACHE_MODEL_FIELDS.some((f) => f === k))
+  const unknown = Object.keys(body).find((k) => k !== "expected_revision" && !MODEL_SLOTS.some((slot) => slot === k))
   if (unknown !== undefined) return invalid(route, `unknown field ${unknown}`)
   const doc = (state.projectSettings[projectId] ??= { revision: 0, overrides: { routing: {}, execution: {}, trace: {} } })
   if (body.expected_revision !== doc.revision) {
     return conflict(route, "SETTINGS_REVISION_CONFLICT", "Project settings changed since they were read.")
   }
-  const keys = { ...(doc.cacheModelKeys ?? { rerank: false, classifier: false }) }
-  for (const slot of ["rerank", "classifier"] as const) {
-    if (body[`clear_${slot}_api_key`] === true) keys[slot] = false
-    else if (typeof body[`${slot}_api_key`] === "string") keys[slot] = true
+  const models = { ...(doc.models ?? {}) }
+  for (const slot of MODEL_SLOTS) {
+    if (!(slot in body)) continue
+    const raw = body[slot]
+    models[slot] = raw !== null && typeof raw === "object" ? savedBinding(raw as Record<string, unknown>, models[slot] ?? null) : null
   }
-  doc.cacheModels = { ...(config as Record<string, unknown>) }
-  doc.cacheModelKeys = keys
+  doc.models = models
   doc.revision += 1
-  return json(route, cacheModelsView(projectId))
+  return json(route, modelsView(projectId))
 }
 
-async function handleCacheModels(
+async function handleModels(
   route: Route,
   req: ConfigRequest,
   projectId: string,
   permissions: string[]
 ): Promise<void> {
-  const base = `/api/v1/projects/${projectId}/cache/models`
+  const base = `/api/v1/projects/${projectId}/models/config`
   if (!permissions.includes("settings.read")) return empty(route, 403)
-  if (req.path === base && req.method === "GET") return json(route, cacheModelsView(projectId))
-  const write = (req.path === base && req.method === "PUT") || (req.path === `${base}/test-connection` && req.method === "POST")
-  if (!write) return empty(route, req.path === base || req.path === `${base}/test-connection` ? 405 : 404)
+  if (req.path !== base) return empty(route, 404)
+  if (req.method === "GET") return json(route, modelsView(projectId))
+  if (req.method !== "PUT") return empty(route, 405)
   if (!permissions.includes("settings.write")) return empty(route, 403)
-  if (req.body !== null && touchesCacheModelKey(req.body) && !permissions.includes("credentials.manage_private")) return empty(route, 403)
-  if (req.method === "PUT") return putCacheModels(route, req.body, projectId)
-  const target = req.body?.target === "classifier" ? "classifier" : "rerank"
-  return json(route, {
-    target, ok: true, latency_ms: 12, detail: `${target === "rerank" ? "Reranker" : "Classifier"} endpoint reachable`,
-    detected_dimensions: null, configured_dimensions: null, dimension_mismatch: false, tested_at: new Date(0).toISOString(),
-  })
+  if (req.body !== null && touchesModelKey(req.body) && !permissions.includes("credentials.manage_private")) return empty(route, 403)
+  return putModels(route, req.body, projectId)
 }
 
 async function handleBindings(route: Route, projectId: string, permissions: string[]): Promise<void> {
@@ -962,7 +964,7 @@ async function handleCopy(
  */
 export async function installProviderConfigRoutes(page: Page, bridge: ProjectAccessBridge): Promise<void> {
   const projectPattern = new RegExp(
-    `^/api/v1/projects/(${UUID})/(providers|bindings|credentials|settings|cache/models)(/.*)?$`
+    `^/api/v1/projects/(${UUID})/(providers|bindings|credentials|settings|models/config)(/.*)?$`
   )
   await page.route(
     (url) => projectPattern.test(url.pathname),
@@ -989,7 +991,7 @@ export async function installProviderConfigRoutes(page: Page, bridge: ProjectAcc
         if (req.method !== "GET" || req.path !== `/api/v1/projects/${projectId}/credentials`) return empty(route, 404)
         return handleProjectCredentials(route, projectId, access.permissions)
       }
-      if (resource === "cache/models") return handleCacheModels(route, req, projectId, access.permissions)
+      if (resource === "models/config") return handleModels(route, req, projectId, access.permissions)
       if (req.path.endsWith("/settings")) return handleSettings(route, req, projectId, access.permissions)
       if (/\/settings\/copy(\/preview)?$/.test(req.path)) {
         return handleCopy(route, req, projectId, access.permissions, bridge)

@@ -4,13 +4,14 @@ import { asRecord, decodeList, decodeOne, readEnum, readInt, readMembers, readSt
 import {
   CAPABILITY_SLOTS, DEPLOYMENT_MODES, MODEL_PROTOCOLS,
   type CapabilityBinding, type CapabilitySlot, type DiscoveredModel, type ModelConnectionTestRequest, type ModelConnectionTestResponse,
-  type ModelDiscoveryRequest, type ModelDiscoveryResponse, type ModelProtocol, type ModelProviderPreset,
-  type SystemModelsConfig, type SystemModelsConfigResponse, type SystemModelsConfigUpdate,
+  type ModelDiscoveryRequest, type ModelDiscoveryResponse, type ModelProtocol, type ModelProviderPreset, type ProjectModelsConfig,
+  type ProjectModelsConfigUpdate, type SystemModelsConfig, type SystemModelsConfigResponse, type SystemModelsConfigUpdate,
 } from "../model/modelsTypes"
 
 const SYSTEM_CONFIG_PATH = "/api/v1/system/models/config"
 const SYSTEM_DISCOVER_PATH = "/api/v1/system/models/discover"
 const SYSTEM_TEST_PATH = "/api/v1/system/models/test-connection"
+// Readers return undefined for a present value of the wrong type, which marks the whole payload invalid.
 type Read<T> = T | undefined
 const req = <T>(v: T | null): Read<T> => (v === null ? undefined : v)
 const readBool = (r: JsonRecord, k: string): Read<boolean> => (typeof r[k] === "boolean" ? r[k] : undefined)
@@ -69,6 +70,7 @@ const decodeBinding = (raw: unknown): CapabilityBinding | null => decodeShape<Ca
   timeout_ms: readMinInt(r, "timeout_ms", 1), api_key_configured: readBool(r, "api_key_configured"), api_key_hint: optStr(r, "api_key_hint"),
   vault_slot: optStr(r, "vault_slot"), vault_origin: optStr(r, "vault_origin"),
 }))
+/** A nullable binding: null stays null, a malformed object marks the payload invalid. */
 const optBinding = (r: JsonRecord, k: string): Read<CapabilityBinding | null> => (r[k] == null ? null : req(decodeBinding(r[k])))
 
 const decodeSystemConfig = (raw: unknown): SystemModelsConfig | null => decodeShape<SystemModelsConfig>(raw, (r) => ({
@@ -82,6 +84,12 @@ function decodeSystemResponse(raw: unknown): SystemModelsConfigResponse | null {
   if (config === null || row === null || !Array.isArray(row.presets)) return null
   return { ...config, presets: decodeList(row.presets, decodePreset, "model presets") }
 }
+
+const decodeProjectConfig = (raw: unknown): ProjectModelsConfig | null => decodeShape<ProjectModelsConfig>(raw, (r) => ({
+  project_id: req(readString(r, "project_id")), revision: readMinInt(r, "revision", 0), vault_revision: readMinInt(r, "vault_revision", 0),
+  embedding: optBinding(r, "embedding"), rerank: optBinding(r, "rerank"), decisions: optBinding(r, "decisions"), llm: optBinding(r, "llm"),
+  system_defaults: r.system_defaults == null ? null : req(decodeSystemConfig(r.system_defaults)),
+}))
 
 const decodeModel = (raw: unknown): DiscoveredModel | null => decodeShape<DiscoveredModel>(raw, (r) => ({
   id: req(readString(r, "id")), name: req(readString(r, "name")), provider: req(readString(r, "provider")), description: optStr(r, "description"),
@@ -110,6 +118,7 @@ const decodeConnectionTest = (raw: unknown): ModelConnectionTestResponse | null 
 const send = async <T>(path: string, decode: (raw: unknown) => T | null, label: string, init: RequestInit = {}): Promise<T> =>
   decodeOne(await requestJson<unknown>(path, init), decode, label)
 const json = (method: "PUT" | "POST", body: unknown, signal?: AbortSignal): RequestInit => ({ method, body: JSON.stringify(body), ...(signal ? { signal } : {}) })
+const projectPath = (projectId: string) => `/api/v1/projects/${encodeURIComponent(projectId)}/models/config`
 
 export const getSystemModelsConfig = (signal?: AbortSignal): Promise<SystemModelsConfigResponse> =>
   send(SYSTEM_CONFIG_PATH, decodeSystemResponse, "system models config", signal ? { signal } : {})
@@ -119,3 +128,7 @@ export const discoverModels = (request: ModelDiscoveryRequest, signal?: AbortSig
   send(SYSTEM_DISCOVER_PATH, decodeDiscovery, "model discovery", json("POST", request, signal))
 export const testModelConnection = (request: ModelConnectionTestRequest, signal?: AbortSignal): Promise<ModelConnectionTestResponse> =>
   send(SYSTEM_TEST_PATH, decodeConnectionTest, "model connection test", json("POST", request, signal))
+export const getProjectModelsConfig = (projectId: string, signal?: AbortSignal): Promise<ProjectModelsConfig> =>
+  send(projectPath(projectId), decodeProjectConfig, "project models config", signal ? { signal } : {})
+export const updateProjectModelsConfig = (projectId: string, update: ProjectModelsConfigUpdate): Promise<ProjectModelsConfig> =>
+  send(projectPath(projectId), decodeProjectConfig, "project models config", json("PUT", update))

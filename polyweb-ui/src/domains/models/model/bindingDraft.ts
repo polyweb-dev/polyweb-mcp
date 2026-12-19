@@ -151,7 +151,7 @@ export function toBindingUpdate(draft: BindingDraft, capability: ActiveCapabilit
   const update: CapabilityBindingUpdate = normalized(draft, capability)
   const key = draft.api_key.trim()
   if (draft.clear_api_key) return { ...update, clear_api_key: true }
-  return key && usesEndpoint(draft.backend) ? { ...update, api_key: key } : update
+  return draft.enabled && key && usesEndpoint(draft.backend) ? { ...update, api_key: key } : update
 }
 
 export function countDraftChanges(saved: CapabilityBinding | null, draft: BindingDraft, capability: ActiveCapability): number {
