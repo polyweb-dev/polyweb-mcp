@@ -119,3 +119,61 @@ async def test_search_caps_apply_at_the_rest_boundary(
         clear_config_cache()
         clear_quota_poll_cache()
         await repository.close()
+
+
+async def test_caps_do_not_narrow_what_a_later_caller_reads_from_cache(
+    tmp_path: Path, auth_secret: str, monkeypatch: Any
+) -> None:
+    """A tight cap must not shrink the cached entry a wider caller later reads.
+
+    This is the invariant the module docstring promises: capping runs after the
+    cache, so the cache keeps whole results and each caller gets the size it
+    asked for. If capping ever moved in front of the cache, the second call
+    here would be served the first call's 1k truncation.
+    """
+
+    clear_config_cache()
+    clear_quota_poll_cache()
+    repository = await SQLiteRepository.open(tmp_path / "caps-cache.db")
+    store = _execution_store(repository)
+    try:
+        adapter = _MarkdownAdapter("firecrawl")
+        secrets: dict[str, str] = {}
+        install_adapter_map(monkeypatch, [adapter], secrets=secrets)
+        app = create_app([adapter], repository=repository, secret_store=store)
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                headers = await _authed_headers(client, "caps-cache")
+                project = await seed_member_project(repository, headers)
+                await seed_provider_bindings(
+                    repository,
+                    project_id=project.project_id,
+                    actor_id=project.actor_id,
+                    store=store,
+                    providers=("firecrawl",),
+                    secrets=secrets,
+                )
+                pid = str(project.project_id)
+                payload = {"project_id": pid, "query": "cached pages"}
+
+                tight = await client.post(
+                    "/search", json={**payload, "max_chars_total": 1_000}, headers=headers
+                )
+                assert tight.status_code == 200
+                assert tight.json()["truncated"] is True
+                assert sum(_text_chars(tight.json())) == 1_000
+
+                wide = await client.post(
+                    "/search", json={**payload, "max_chars_total": 150_000}, headers=headers
+                )
+                assert wide.status_code == 200
+                assert wide.json().get("cache", {}).get("cached") is True
+                assert adapter.search_calls == 1
+                assert sum(_text_chars(wide.json())) == 150_000
+                await _drain_background_tasks()
+    finally:
+        await _drain_background_tasks()
+        clear_config_cache()
+        clear_quota_poll_cache()
+        await repository.close()

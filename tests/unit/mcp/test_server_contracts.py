@@ -367,6 +367,71 @@ async def test_local_call_without_deadline_runs_unbounded(body: _Body) -> None:
     assert body.execution.search.await_args.kwargs["deadline"] is None
 
 
+async def test_local_call_caps_the_response_it_returns(
+    monkeypatch: pytest.MonkeyPatch, body: _Body
+) -> None:
+    """The in-process MCP path has no REST boundary in front of it, so it caps its own result.
+
+    Only the forwarded path goes through the API's ``/search``; a local call
+    would hand an agent the provider's full payload if ``_local_call`` did not
+    apply the caps itself.
+    """
+
+    oversized = SearchResponse.model_validate(
+        {
+            "query": "weather",
+            "provider": "brave",
+            "usage": _USAGE,
+            "results": [{"title": "a", "url": "https://example.com/a", "snippet": "x" * 9_000}],
+        }
+    )
+    body.execution.search = AsyncMock(return_value=oversized)
+
+    out = await mcp_server._tool_body(
+        body.state(forwarded=False),
+        SearchRequest(query="weather", max_chars_total=4_000),
+        root_name="test",
+        attribution=body.attribution,
+        trace_policy=cast(Any, None),
+        context=body.context,
+        operation="search",
+        credential=_CREDENTIAL,
+        deadline_ms=None,
+    )
+
+    assert out["truncated"] is True
+    assert len(out["results"][0]["snippet"]) == 4_000
+    # The result stays identifiable after the cut.
+    assert out["results"][0]["url"] == "https://example.com/a"
+
+
+async def test_local_call_leaves_a_response_under_the_cap_untouched(body: _Body) -> None:
+    small = SearchResponse.model_validate(
+        {
+            "query": "weather",
+            "provider": "brave",
+            "usage": _USAGE,
+            "results": [{"title": "a", "url": "https://example.com/a", "snippet": "x" * 10}],
+        }
+    )
+    body.execution.search = AsyncMock(return_value=small)
+
+    out = await mcp_server._tool_body(
+        body.state(forwarded=False),
+        SearchRequest(query="weather", max_chars_total=4_000),
+        root_name="test",
+        attribution=body.attribution,
+        trace_policy=cast(Any, None),
+        context=body.context,
+        operation="search",
+        credential=_CREDENTIAL,
+        deadline_ms=None,
+    )
+
+    assert out.get("truncated") in (None, False)
+    assert len(out["results"][0]["snippet"]) == 10
+
+
 async def test_local_call_past_its_deadline_keeps_a_minimal_positive_budget(
     body: _Body,
 ) -> None:
