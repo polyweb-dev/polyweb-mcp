@@ -26,6 +26,7 @@ import { ProviderCardActions } from "./ProviderCardActions"
 import { ProviderCardMenu, type CardModal } from "./ProviderCardMenu"
 import { ProviderCardModals } from "./ProviderCardModals"
 import { ProviderLimitsCell } from "./ProviderLimitsCell"
+import { CreditLimitCell } from "./CreditLimitCell"
 import { BalanceCell } from "./BalanceCell"
 import { FigureLine } from "./FigureLine"
 import { creditProfile, emptyBalanceText, keyNotes, keySourceText, nativeFigure, providerBalance, providerNotes, shownBalance, type ProviderBalance } from "../model/balanceFigure"
@@ -74,6 +75,7 @@ interface TableRowsInput {
   refresh: ReactNode
   identity: ReactNode
   limitsFor: (key: KeyBalance | null, showTier: boolean) => ReactNode
+  creditFor: (key: KeyBalance | null) => ReactNode
   actions: ReactNode
   menu: ReactNode
   oauthActions: ReactNode
@@ -210,10 +212,31 @@ function allKeysNode(total: NonNullable<ProviderBalance>, details: (string | nul
   </div>
 }
 
+interface LimitSpans { credit: number; rate: number; showTier: boolean }
+
+/** The Credit / Balance limit and Rate limits cells a row starts; a span of 0 leaves the cell to an earlier row's span. */
+function limitCells(input: TableRowsInput, key: KeyBalance | null, at: LimitSpans): ReactNode {
+  return <>
+    {at.credit > 0 && <td rowSpan={at.credit} data-label="Credit / Balance limit" className="align-middle">{input.creditFor(key)}</td>}
+    {at.rate > 0 && <td rowSpan={at.rate} data-label="Rate limits" className="align-middle">{input.limitsFor(key, at.showTier)}</td>}
+  </>
+}
+
+/**
+ * The spans of one row's limit cells. Rate limits span keys of one rail; the
+ * credit cell spans them only when no key states its own allowance, which a
+ * provider-wide cap would otherwise hide.
+ */
+function limitSpans(rows: (KeyBalance | null)[], index: number, firstKeyed: number): LimitSpans {
+  const sameAuth = rows.length <= 1 || rows.every((k) => k?.authMode === rows[0]?.authMode)
+  const sharedCredit = sameAuth && rows.every((k) => k?.balance?.allowance == null)
+  const spanOf = (shared: boolean): number => (!shared ? 1 : index === 0 ? rows.length : 0)
+  return { credit: spanOf(sharedCredit), rate: spanOf(sameAuth), showTier: index === firstKeyed }
+}
+
 function keyTableRows(input: TableRowsInput): ReactNode {
   const rows: (KeyBalance | null)[] = input.keys.length ? input.keys : [null]
   const hasKeys = input.keys.length > 0
-  const sameAuth = rows.length <= 1 || rows.every((k) => k?.authMode === rows[0]?.authMode)
   const firstKeyed = rows.findIndex((k) => (k === null ? !input.keyless : k.authMode !== "keyless"))
   const lead = Math.max(firstKeyed, 0)
   return rows.map((key, index) => (
@@ -221,7 +244,7 @@ function keyTableRows(input: TableRowsInput): ReactNode {
       {index === 0 && <td rowSpan={rows.length} data-label="Provider" className="fs-cell-strong whitespace-nowrap align-middle md:w-px">{input.identity}</td>}
       <td data-label="Key" className="whitespace-nowrap align-middle">{keyLabel(key, input.keyStatus, input.keyless)}</td>
       <td data-label="Balance" className="align-middle">{input.balanceFor(key, index === lead)}</td>
-      {(!sameAuth || index === 0) && <td rowSpan={sameAuth ? rows.length : 1} data-label="Limits" className="align-middle">{input.limitsFor(key, index === firstKeyed)}</td>}
+      {limitCells(input, key, limitSpans(rows, index, firstKeyed))}
       {rowActionsCell({
         isFirst: index === 0,
         hasKeys,
@@ -274,13 +297,24 @@ function renderKeyBalanceCell(ctx: {
   }, lead)
 }
 
-function renderKeyLimitsCell(ctx: {
+interface LimitsCellCtx {
   providerId: string; providerName: string; limits: ProviderLimits; view: ProviderCardView; ceiling: string | null; rateTierSlot: ReactNode
-}, key: KeyBalance | null, showTier: boolean): ReactNode {
+}
+
+/** The rail one key row reads: its own auth mode, else the active rail. */
+function rowAuthOf(ctx: LimitsCellCtx, key: KeyBalance | null): ProviderAuthLimits {
   const mode = key === null ? null : (key.authMode === "keyless" ? "keyless" : "keyed")
-  const rowAuth = mode ? (ctx.limits.auths.find((a) => a.auth_mode === mode) ?? ctx.view.auth) : ctx.view.auth
-  const keylessRow = mode === "keyless" || rowAuth.auth_mode === "keyless"
-  return <ProviderLimitsCell providerId={ctx.providerId} providerName={ctx.providerName} view={ctx.view} auth={rowAuth}
+  return mode ? (ctx.limits.auths.find((a) => a.auth_mode === mode) ?? ctx.view.auth) : ctx.view.auth
+}
+
+function renderKeyCreditCell(ctx: LimitsCellCtx, key: KeyBalance | null): ReactNode {
+  return <CreditLimitCell providerName={ctx.providerName} view={ctx.view} auth={rowAuthOf(ctx, key)} keyBalance={key} />
+}
+
+function renderKeyLimitsCell(ctx: LimitsCellCtx, key: KeyBalance | null, showTier: boolean): ReactNode {
+  const rowAuth = rowAuthOf(ctx, key)
+  const keylessRow = key?.authMode === "keyless" || rowAuth.auth_mode === "keyless"
+  return <ProviderLimitsCell providerId={ctx.providerId} view={ctx.view} auth={rowAuth}
     confirmedCeiling={keylessRow ? null : ctx.ceiling} rateTierSlot={!keylessRow && showTier ? ctx.rateTierSlot : null} />
 }
 
@@ -346,13 +380,14 @@ export function ProviderUsageRow(props: ProviderUsageRowProps): ReactNode {
   const rateTierSlot = rateTierControl(props, keyedAuth, setConfirmedTier)
   const limitsCtx = { providerId, providerName, limits, view, ceiling, rateTierSlot }
   const limitsFor = (key: KeyBalance | null, showTier: boolean) => renderKeyLimitsCell(limitsCtx, key, showTier)
+  const creditFor = (key: KeyBalance | null) => renderKeyCreditCell(limitsCtx, key)
   const measured = measuredView(view)
   const renderTable = (keys: KeyBalance[], keyStatus: ReactNode, refresh: ReactNode, reload = () => Promise.resolve()) => {
     const menuManual = manualEligible && !free && !keys.some((key) => canSetKeyBalance(providerId, key))
     const menu = rowMenuNode(providerName, view, { menuManual, free }, (next) => { setActiveKey(null); setModal(next) })
     const total = providerTotal(provider, keys, view)
     return keyTableRows({
-      providerId, keys, keyStatus, refresh, identity: identityOf(total, keys), limitsFor, menu, oauthActions, measured,
+      providerId, keys, keyStatus, refresh, identity: identityOf(total, keys), limitsFor, creditFor, menu, oauthActions, measured,
       // Without keys, a provider the retired card measured keeps its own Refresh.
       actions: rowActionsNode(props, controller, props.keyBalances != null && (keys.length > 0 || !measured)), keyless: view.keyless, balanceFor: balanceFor(total), onSetKeyBalance: (key) => { setActiveKey({ key, reload }); setModal("manual") },
     })
