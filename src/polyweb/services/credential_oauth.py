@@ -171,6 +171,10 @@ class _PollState:
     client_secret: SecretStr | None
     #: The lease this poll holds on the flow while it waits on the vendor.
     lease_id: str | None = None
+    #: TRUE when this poll took over a lapsed lease whose holder never released
+    #: it. That holder may still be completing, so this poll's ``invalid_grant``
+    #: cannot be read as "the device code expired" (POLYWEBMCP-76).
+    reclaimed: bool = False
 
 
 def _poll_timing_key(credential_id: UUID, generation: int) -> str:
@@ -389,7 +393,23 @@ class CredentialOAuthService:
                     credential_id, target, state.grant, FLOW_ACCESS_DENIED, actor
                 )
             except DeviceCodeExpired:
-                return await self._end_flow(credential_id, target, state.grant, FLOW_EXPIRED, actor)
+                if state.reclaimed:
+                    # We took over a lapsed lease, so its holder may still be
+                    # redeeming this single-use device code; our invalid_grant
+                    # says nothing about the flow. Leave it pending -- it still
+                    # ends on its own deadline.
+                    return await self._release_poll(credential_id, state)
+                # The vendor answers polls in its own order, so the poll that is
+                # refused need not be the one that reclaimed: our lease may have
+                # lapsed and been taken by the poll now holding the tokens.
+                return await self._end_flow(
+                    credential_id,
+                    target,
+                    state.grant,
+                    FLOW_EXPIRED,
+                    actor,
+                    require_lease=state.lease_id,
+                )
             except (ParallelOAuthError, TimeoutError):
                 return await self._release_poll(credential_id, state)
         return await self._complete(actor, target, credential_id, state, tokens)
@@ -530,7 +550,14 @@ class CredentialOAuthService:
             session.add(RuntimeSettingRow(key=key, value_json=payload))
         else:
             row.value_json = payload
-        return replace(state, flow=replace(state.flow, interval=timing.interval), lease_id=lease_id)
+        return replace(
+            state,
+            flow=replace(state.flow, interval=timing.interval),
+            lease_id=lease_id,
+            # Every orderly exit clears the lease, so a lease still recorded here
+            # lapsed under its holder rather than being handed over.
+            reclaimed=timing.lease_id is not None,
+        )
 
     async def _release_poll(
         self, credential_id: UUID, state: _PollState
@@ -688,15 +715,29 @@ class CredentialOAuthService:
         grant: StoredOAuthGrant,
         reason: str,
         actor: UserPrincipal,
+        *,
+        require_lease: str | None = None,
     ) -> CredentialOAuthStatusRead:
         """End a device flow at its generation: no active flow, no stored tokens.
 
         The disconnect is a compare-and-set on the flow's token generation, so
         it never ends a newer flow; the flow's slots are tombstoned either way.
+
+        ``require_lease`` fences the ambiguous caller: a poll that read
+        ``invalid_grant`` only knows the single-use device code is gone, not who
+        spent it. If the lease it held is no longer the recorded one, another
+        poll took the flow and may be redeeming that very code, so this call
+        leaves the flow alone rather than disconnecting a grant that poll is
+        about to connect (POLYWEBMCP-76).
         """
 
         async def operation(session: AsyncSession) -> StoredOAuthGrant | None:
             grants = CredentialOAuthGrantRepository(session)
+            if require_lease is not None:
+                key = _poll_timing_key(credential_id, grant.token_generation)
+                row = await session.get(RuntimeSettingRow, key)
+                if _poll_timing(row, 0).lease_id != require_lease:
+                    return await self._target_grant(session, target, credential_id)
             await self._tombstone_generation(session, credential_id, grant.token_generation)
             changed = await grants.disconnect(
                 credential_id=credential_id,

@@ -58,6 +58,36 @@ async def test_concurrent_poll_cannot_kill_an_approved_flow(oauth_case, monkeypa
     await case.assert_no_leaks()
 
 
+async def test_reclaimed_lease_cannot_kill_an_approved_flow(oauth_case, monkeypatch):
+    """The lease lapses while its holder is still redeeming the device code.
+
+    A wall-clock jump, a scheduling pause, or a slow vendor-client teardown can
+    outlast the lease even though the holder goes on to receive tokens. The poll
+    that reclaims the lapsed lease then gets ``invalid_grant`` for the consumed
+    single-use code; reading that as "expired" and ending the flow would make the
+    holder's token CAS fail and revoke the tokens the user just approved.
+    """
+
+    case = oauth_case
+    case.stub.poll_script = ["success"]
+    vendor = _GatedVendor(monkeypatch)
+    await case.start()
+
+    first = asyncio.create_task(case.poll())
+    await vendor.entered.wait()
+    # Past the lease, not merely the interval: the holder's lease has lapsed.
+    case.clock[0] += timedelta(seconds=credential_oauth._POLL_LEASE_SECONDS + 1)
+    second = await case.poll()
+    assert second.status is OAuthGrantStatus.PENDING
+    assert vendor.calls == 2
+
+    vendor.release.set()
+    assert (await first).status is OAuthGrantStatus.CONNECTED
+    assert (await case.status()).status is OAuthGrantStatus.CONNECTED
+    assert case.stub.revoke_calls == 0
+    await case.assert_no_leaks()
+
+
 async def test_lapsed_lease_lets_a_later_poll_reach_the_vendor(oauth_case, monkeypatch):
     case = oauth_case
     case.stub.poll_script = ["authorization_pending", "success"]
