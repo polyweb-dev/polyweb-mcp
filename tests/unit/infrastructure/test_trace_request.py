@@ -9,6 +9,7 @@ import uuid
 import pytest
 
 from polyweb.infrastructure.trace_request import (
+    MAX_REQUEST_JSON_CHARS,
     mask_text,
     mask_value,
     masked_options_json,
@@ -27,7 +28,9 @@ from polyweb.models.contracts import FetchRequest, SearchRequest
         ("call 415-555-0100 today", "call [PHONE] today"),
         ("host 192.168.10.4 and ::1", "host [IP] and [IP]"),
         ("v6 fe80::1ff:fe23:4567:890a", "v6 [IP]"),
-        ("Bearer abc.def and api_key=s3cr3t", "[REDACTED] and api_key=[REDACTED]"),
+        # The scheme word stays: it tells an operator which credential was
+        # sent, and only the credential itself is secret.
+        ("Bearer abc.def and api_key=s3cr3t", "Bearer [REDACTED] and api_key=[REDACTED]"),
         ("key pw_abcdefgh123 and sk-abcdefghijkl", "key [REDACTED] and [REDACTED]"),
     ],
 )
@@ -189,7 +192,7 @@ def test_masked_request_json_cuts_long_lists_and_stays_valid_json() -> None:
         ("https://user:p@ss@localhost:8080/path", "https://[REDACTED]@localhost:8080/path"),
         ("https://" + "u" * 400 + ":pw@h/x", "https://[REDACTED]@h/x"),
         ("?cookie=abc&q=hello", "?cookie=[REDACTED]&q=hello"),
-        ("Authorization: ApiKey SECRETKEY99", "Authorization: [REDACTED]"),
+        ("Authorization: ApiKey SECRETKEY99", "Authorization: ApiKey [REDACTED]"),
         ("key FC-ABCDEF0123456789ABCDEF01", "key [REDACTED]"),
         ("auth_tokens=a1 refresh_tokens=b2", "auth_tokens=[REDACTED] refresh_tokens=[REDACTED]"),
         ("max_output_tokens=500", "max_output_tokens=500"),
@@ -260,3 +263,112 @@ def test_mask_text_review_round_three_cases(text: str, expected: str) -> None:
 def test_mask_value_does_not_split_a_marker_at_the_cut() -> None:
     cut = mask_value("a" * 2_043 + " sk-1234567890abcdef", (2_048, 100))
     assert isinstance(cut, str) and "[REDAC" not in cut and cut.endswith("…[10 more characters]")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Percent-encoding hides both credentials and personal data from a raw
+        # text scan, so each query parameter is also read decoded.
+        ("https://e.com/u?mail=ada%40example.com", "https://e.com/u?mail=[REDACTED]"),
+        (
+            "https://e.com/l?next=https%3A%2F%2Fa%3ASuperSecret123%40int.corp%2Fp",
+            "https://e.com/l?next=[REDACTED]",
+        ),
+        ("https://e.com/s?q=api_key%3DSUPER_SECRET_123", "https://e.com/s?q=[REDACTED]"),
+        ("https://e.com/c?auth=Bearer%20myOpaqueSecretToken1", "https://e.com/c?auth=[REDACTED]"),
+        ("https://e.com/c?q=Bearer+myOpaqueSecretToken12345", "https://e.com/c?q=[REDACTED]"),
+        ("https://e.com/u?phone=%2B1-415-555-0100", "https://e.com/u?phone=[REDACTED]"),
+        ("https://e.com/u?card=4111%201111%201111%201111", "https://e.com/u?card=[REDACTED]"),
+        # Presigned cloud URLs carry the credential in a signature parameter,
+        # which reads as neither a credential name nor a secret shape.
+        (
+            "https://a.blob.core.windows.net/c/b?sv=1&sig=aBcD1",
+            "https://a.blob.core.windows.net/c/b?sv=1&sig=[REDACTED]",
+        ),
+        (
+            "https://storage.googleapis.com/b/o?GoogleAccessId=svc&Signature=SIG1",
+            "https://storage.googleapis.com/b/o?GoogleAccessId=[REDACTED]&Signature=[REDACTED]",
+        ),
+        (
+            "https://s3.amazonaws.com/b/k?X-Amz-Signature=abc&X-Amz-Date=20240101",
+            "https://s3.amazonaws.com/b/k?X-Amz-Signature=[REDACTED]&X-Amz-Date=20240101",
+        ),
+    ],
+)
+def test_mask_text_masks_url_encoded_and_presigned_credentials(text: str, expected: str) -> None:
+    assert mask_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Embedded JSON arrives inside a query or a provider option with every
+        # quote backslash-escaped.
+        (r"{\"api_key\": \"SUPER_SECRET_123\"}", r"{\"api_key\": \"[REDACTED]\"}"),
+        (r"password=\"my_secret_password\"", r"password=\"[REDACTED]\""),
+        (r"{\"Authorization\": \"Basic dXNlcjpwYXNz\"}", r"{\"Authorization\": \"[REDACTED]\"}"),
+        (r"{\"x-api-key\": \"XKEY_SECRET\"}", r"{\"x-api-key\": \"[REDACTED]\"}"),
+        # Multi-word and digit-prefixed names.
+        ("api key: SUPER_SECRET_123", "api key: [REDACTED]"),
+        ("secret key: SUPER_SECRET_123", "secret key: [REDACTED]"),
+        ("2fa_token=987654", "2fa_token=[REDACTED]"),
+        ("2fa_secret=JBSWY3DPEHPK3PXP", "2fa_secret=[REDACTED]"),
+        # A quoted token after an auth scheme.
+        ('Authorization: Bearer "my_secret_token_12345"', 'Authorization: Bearer "[REDACTED]"'),
+        ('Bearer "my_secret_token_12345"', 'Bearer "[REDACTED]"'),
+    ],
+)
+def test_mask_text_review_round_four_cases(text: str, expected: str) -> None:
+    assert mask_text(text) == expected
+
+
+def test_mask_text_redacts_a_pem_private_key_block() -> None:
+    pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEoQIBAAKCAQ\n-----END RSA PRIVATE KEY-----"
+    assert mask_text(f"key: {pem} rest") == "key: [REDACTED] rest"
+
+
+def test_mask_text_redacts_a_secret_longer_than_the_old_regex_bound() -> None:
+    masked = mask_text("api_key=" + "A" * 4_100 + "TAIL_SECRET_LEAK")
+    assert masked == "api_key=[REDACTED]"
+
+
+def test_mask_text_keeps_a_neighbouring_json_field_out_of_url_userinfo() -> None:
+    text = '{"url":"https://example.com","email":"ada@example.com"}'
+    assert mask_text(text) == '{"url":"https://example.com","email":"[EMAIL]"}'
+
+
+def test_mask_text_does_not_cross_a_line_after_a_header_name() -> None:
+    assert mask_text("Set-Cookie:\nHost: example.com") == "Set-Cookie:\nHost: example.com"
+
+
+def test_mask_text_is_linear_on_repeated_field_prefixes() -> None:
+    # Thousands of ``name:`` prefixes once cost 35s, because the multi-word
+    # name check sliced the whole text for each one.
+    started = time.perf_counter()
+    mask_text("a:" * 25_000)
+    assert time.perf_counter() - started < 1.0
+
+
+def test_masked_options_json_masks_personal_data_not_only_credentials() -> None:
+    options = json.loads(masked_options_json({"location": "ada@example.com, +1 415 555 0100"}))
+    assert options["location"] == "[EMAIL], [PHONE]"
+
+
+def test_masked_options_json_caps_oversized_options() -> None:
+    encoded = masked_options_json(
+        {"domains": [f"host-{index}.example.com" for index in range(3_000)]}
+    )
+    assert len(encoded) <= MAX_REQUEST_JSON_CHARS
+    assert json.loads(encoded)["domains"][-1].endswith("more items]")
+
+
+def test_mask_value_stops_at_a_depth_limit_instead_of_recursing() -> None:
+    deep: object = "leaf"
+    for _ in range(200):
+        deep = {"next": deep}
+    assert "[nested too deeply]" in json.dumps(mask_value(deep))
+
+
+def test_mask_value_masks_bytes_as_text() -> None:
+    assert mask_value(b"api_key=SUPER_SECRET_123") == "api_key=[REDACTED]"
