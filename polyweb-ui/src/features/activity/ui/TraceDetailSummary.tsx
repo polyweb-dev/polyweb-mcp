@@ -16,9 +16,10 @@ const SUMMARY_GRID =
 
 /**
  * Internal dividers: the rail reads as one strip, not four floating cards.
- * Two columns below `sm` (each row closed by a divider, none left orphaned),
- * four columns from `sm` up; every cell is the same height and shares the
- * dialog's single inset.
+ * Two columns below `sm`, three from `sm`, five from `lg` (each row closed by
+ * a divider, none left orphaned); every cell is the same height and shares the
+ * dialog's single inset. A cache-hit strip runs to seven facts, so every
+ * breakpoint has to handle a wrapped row, not just the first one.
  */
 function divider(index: number): string {
   return cn(
@@ -26,8 +27,9 @@ function divider(index: number): string {
     index >= 2 && "border-t",
     index % 3 === 0 ? "sm:border-l-0" : "sm:border-l",
     index >= 3 ? "sm:border-t" : "sm:border-t-0",
-    index > 0 ? "lg:border-l" : "lg:border-l-0",
-    "lg:border-t-0 border-[var(--hairline)]"
+    index % 5 === 0 ? "lg:border-l-0" : "lg:border-l",
+    index >= 5 ? "lg:border-t" : "lg:border-t-0",
+    "border-[var(--hairline)]"
   )
 }
 

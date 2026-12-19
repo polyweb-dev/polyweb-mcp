@@ -1,3 +1,5 @@
+import { cn } from "cn"
+
 /** Each later row fades a little, down to this floor so a long list stays visible. */
 const MIN_ROW_OPACITY = 0.2
 
@@ -7,11 +9,12 @@ const MIN_ROW_OPACITY = 0.2
  * instead of a "Loading…" line, so the page does not jump when data lands.
  * The pulse runs on one wrapper, so it never fights a row's own fade.
  */
-export function LoadingRows({ label, rows = 3, className, rowClassName = "h-9" }: {
+export function LoadingRows({ label, rows = 3, className, rowClassName }: {
   label: string
   rows?: number
   className?: string
-  /** Size of each bar; defaults to a table row. Use a shorter bar for a line of text. */
+  /** Size of each bar; defaults to a table row height. Use a shorter bar
+   * for a line of text, or a width alone to keep the default height. */
   rowClassName?: string
 }) {
   return (
@@ -22,7 +25,7 @@ export function LoadingRows({ label, rows = 3, className, rowClassName = "h-9" }
           <div
             key={index}
             aria-hidden="true"
-            className={`${rowClassName} rounded-md bg-[var(--raised)]`}
+            className={cn("h-9 rounded-md bg-[var(--raised)]", rowClassName)}
             style={{ opacity: Math.max(MIN_ROW_OPACITY, 1 - index * 0.2) }}
           />
         ))}
