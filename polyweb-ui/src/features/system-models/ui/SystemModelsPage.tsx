@@ -1,148 +1,83 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useState } from "react"
 import { RefreshCw } from "lucide-react"
-import {
-  ACTIVE_CAPABILITIES, CAPABILITY_COPY, bindingSummary, getSystemModelsConfig, updateSystemModelsConfig,
-  type SystemModelsConfigResponse,
-} from "@/domains/models"
-import { isConflict, isForbidden } from "@/shared/api/conflict"
-import { errorMessage } from "@/shared/api/http"
-import { useScopedResource, type ScopedResource } from "@/shared/lib/useScopedResource"
+import { CAPABILITY_COPY, bindingSummary, isBindingActive, type ActiveCapability } from "@/domains/models"
 import { Button } from "@/shared/ui/button"
 import { PageHeader } from "@/shared/ui/PageHeader"
 import { SettingsSaveBar } from "@/shared/ui/SettingsSaveBar"
+import { Switch } from "@/shared/ui/Switch"
+import { MODELS_CONFLICT_MESSAGE, useSystemModelsController, type SystemModelsController } from "../model/useSystemModelsController"
+import { CapabilityTabs } from "./CapabilityTabs"
 import { PrivateEndpointsPanel } from "./PrivateEndpointsPanel"
 
-function renderCapabilitySummary(config: SystemModelsConfigResponse) {
+const ALERT_CLASS = "mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--status-danger)]/30 bg-[var(--elevated)] px-4 py-3 text-[13px] text-[var(--status-danger)]"
+
+function renderAlert(text: string, action?: { label: string; onClick: () => void; disabled?: boolean }) {
   return (
-    <div className="grid gap-3 md:grid-cols-3">
-      {ACTIVE_CAPABILITIES.map((cap) => {
-        const binding = config[cap]
-        const preset = config.presets.find((p) => p.id === binding.provider_preset) ?? null
-        return (
-          <div key={cap} className="fs-panel space-y-1 p-4">
-            <p className="text-[13px] font-medium text-[var(--text-strong)]">{CAPABILITY_COPY[cap].title}</p>
-            <p className="text-[12px] text-[var(--muted)]">{CAPABILITY_COPY[cap].description}</p>
-            <p className="pt-1 text-[12px] text-[var(--text)]">{bindingSummary(binding, preset?.label ?? null)}</p>
-          </div>
-        )
-      })}
+    <div role="alert" className={ALERT_CLASS}>
+      <span className="break-words">{text}</span>
+      {action && <Button type="button" size="form" variant="outline" disabled={action.disabled} onClick={action.onClick}>{action.label}</Button>}
     </div>
   )
 }
-
-function renderAlertBanner(message: string, actionLabel: string, busy: boolean, onAction: () => void) {
+function renderStatus(ctrl: SystemModelsController) {
+  if (ctrl.loaded === null) {
+    return ctrl.resource.status === "error"
+      ? renderAlert("Could not load model settings", { label: "Retry", onClick: ctrl.reload, disabled: ctrl.busy })
+      : <p role="status" className="text-[13px] text-[var(--muted)]">Loading model settings…</p>
+  }
   return (
-    <div role="alert" className="fs-panel flex flex-wrap items-center justify-between gap-3 p-4 text-[13px] text-[var(--status-danger)]">
-      <span>{message}</span>
-      <Button variant="outline" size="form" disabled={busy} onClick={onAction}>{actionLabel}</Button>
+    <>
+      {ctrl.conflict && renderAlert(MODELS_CONFLICT_MESSAGE, { label: "Reload settings", onClick: ctrl.reload, disabled: ctrl.busy })}
+      {ctrl.error !== null && renderAlert(ctrl.error)}
+      {ctrl.notice !== null && <p role="status" className="mb-4 text-[13px] text-[var(--status-healthy)]">{ctrl.notice}</p>}
+    </>
+  )
+}
+function renderTextInput(id: string, label: string, value: string, opts: { disabled: boolean; error?: string; onChange: (v: string) => void }) {
+  return (
+    <div className="space-y-1">
+      <label htmlFor={id} className="fs-label">{label}</label>
+      <input id={id} type="text" value={value} disabled={opts.disabled} onChange={(e) => opts.onChange(e.target.value)} className="fs-input font-mono text-[12px]" />
+      {opts.error && <p role="alert" className="text-[12px] text-[var(--status-danger)]">{opts.error}</p>}
     </div>
   )
 }
-
-function renderLoadState(config: SystemModelsConfigResponse | null, resource: ScopedResource<SystemModelsConfigResponse>, busy: boolean, onRetry: () => void) {
-  if (config !== null) return null
-  if (resource.status === "error") {
-    return renderAlertBanner(`Model settings could not be loaded: ${errorMessage(resource.error, "Unavailable")}`, "Retry", busy, onRetry)
-  }
-  return <p role="status" className="text-[13px] text-[var(--muted)]">Loading model settings…</p>
-}
-
-function formatSaveError(err: unknown): string {
-  return isForbidden(err) ? "You do not have permission to change model settings." : errorMessage(err, "Could not save model settings")
-}
-
-function useSystemModelsShell() {
-  const load = useCallback((signal: AbortSignal) => getSystemModelsConfig(signal), [])
-  const resource = useScopedResource<SystemModelsConfigResponse>({ scopeKey: "system-models", load })
-  const [saved, setSaved] = useState<SystemModelsConfigResponse | null>(null)
-  const [allowDraft, setAllowDraft] = useState<boolean | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [refreshing, setRefreshing] = useState(false)
-  const [conflict, setConflict] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const mountedRef = useRef(true)
-  const savingRef = useRef(false)
-  const refreshingRef = useRef(false)
-  const reloadSeqRef = useRef(0)
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
-  }, [])
-
-  const loaded = resource.status === "ready" ? resource.data : null
-  const config = saved ?? loaded
-  const allowPrivate = allowDraft ?? (config ? config.allow_private_endpoints : true)
-  const changeCount = config !== null && allowPrivate !== config.allow_private_endpoints ? 1 : 0
-  const busy = saving || refreshing
-
-  const reload = () => {
-    if (savingRef.current) return
-    const seq = ++reloadSeqRef.current
-    refreshingRef.current = true
-    setRefreshing(true)
-    setError(null)
-    setConflict(false)
-    void resource.reload().then((fresh) => {
-      if (!mountedRef.current || reloadSeqRef.current !== seq) return
-      if (fresh !== undefined) { setSaved(null); setAllowDraft(null) }
-      else setError("Model settings could not be refreshed. Try again.")
-    }).finally(() => {
-      if (reloadSeqRef.current === seq) {
-        refreshingRef.current = false
-        if (mountedRef.current) setRefreshing(false)
-      }
-    })
-  }
-
-  const isLocked = () => savingRef.current || refreshingRef.current
-
-  const save = async () => {
-    if (!config || changeCount === 0 || isLocked()) return
-    ++reloadSeqRef.current
-    savingRef.current = true
-    setSaving(true)
-    setError(null)
-    setConflict(false)
-    try {
-      const next = await updateSystemModelsConfig({ expected_revision: config.revision, allow_private_endpoints: allowPrivate })
-      if (!mountedRef.current) return
-      setSaved(next)
-      setAllowDraft(null)
-    } catch (err) {
-      if (!mountedRef.current) return
-      if (isConflict(err)) setConflict(true)
-      else setError(formatSaveError(err))
-    } finally {
-      savingRef.current = false
-      if (mountedRef.current) setSaving(false)
-    }
-  }
-
-  const discard = () => { setAllowDraft(null); setError(null); setConflict(false) }
-  return { resource, config, allowPrivate, setAllowDraft, changeCount, busy, conflict, error, reload, save, discard }
-}
-
-/** Installation-wide Model & Intelligence Registry screen (`/system/models`). */
-export function SystemModelsPage() {
-  const s = useSystemModelsShell()
+function renderCapabilityDraftBody(ctrl: SystemModelsController, capability: ActiveCapability) {
+  if (!ctrl.loaded || !ctrl.view) return null
+  const draft = ctrl.view.drafts[capability], saved = ctrl.loaded[capability], copy = CAPABILITY_COPY[capability]
+  const errs = ctrl.view.errors[capability], active = isBindingActive(draft)
+  const preset = ctrl.loaded.presets.find((p) => p.id === saved.provider_preset) ?? null
   return (
-    <section className="flex flex-1 flex-col space-y-6 pb-24">
-      <PageHeader
-        title="Models"
-        description="Shared embeddings, reranking, and decisions models across every project"
-        actions={<Button variant="outline" size="form" disabled={s.busy} onClick={s.reload}><RefreshCw className="size-3.5" aria-hidden />Refresh</Button>}
-      />
-      {renderLoadState(s.config, s.resource, s.busy, s.reload)}
-      {s.conflict && renderAlertBanner("Model settings changed in another session. Reload the latest configuration before saving again.", "Reload settings", s.busy, s.reload)}
-      {s.error && <p role="alert" className="text-[13px] text-[var(--status-danger)]">{s.error}</p>}
-      {s.config !== null && (
-        <>
-          {renderCapabilitySummary(s.config)}
-          <PrivateEndpointsPanel checked={s.allowPrivate} disabled={s.busy} onChange={s.setAllowDraft} />
-          <SettingsSaveBar changeCount={s.changeCount} invalidCount={0} pending={s.busy} onDiscard={s.discard} onSave={() => void s.save()} />
-        </>
+    <section aria-label={copy.title} className="fs-panel space-y-4 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="space-y-1"><h3 className="text-[14px] font-semibold text-[var(--text-strong)]">{copy.title}</h3><p className="text-[12px] text-[var(--muted)]">{copy.description}</p></div>
+        <Switch id={`models-${capability}-enabled`} checked={active} disabled={ctrl.busy} onChange={(on) => ctrl.setEnabled(capability, on)} label={active ? "Enabled" : "Off"} />
+      </div>
+      <p className="text-[12px] text-[var(--text)]">{bindingSummary(saved, preset?.label ?? null)}</p>
+      {active && (
+        <div className="space-y-3">
+          {renderTextInput(`models-${capability}-model`, "Model ID", draft.model, { disabled: ctrl.busy, onChange: (model) => ctrl.setDraft(capability, { ...draft, model }) })}
+          {draft.backend !== "fastembed" && renderTextInput(`models-${capability}-url`, "Endpoint URL", draft.base_url, { disabled: ctrl.busy, error: errs.base_url, onChange: (base_url) => ctrl.setDraft(capability, { ...draft, base_url }) })}
+          {capability === "embedding" && renderTextInput(`models-${capability}-dims`, "Dimensions", draft.dimensions, { disabled: ctrl.busy, error: errs.dimensions, onChange: (dimensions) => ctrl.setDraft(capability, { ...draft, dimensions }) })}
+        </div>
       )}
     </section>
+  )
+}
+/** Dedicated system-wide model page (`/system/models`, admin-only): embeddings, reranking, and Decisions bindings. */
+export function SystemModelsPage() {
+  const ctrl = useSystemModelsController(), [tab, setTab] = useState<ActiveCapability>("embedding")
+  return (
+    <div className="flex flex-1 flex-col">
+      <PageHeader title="Models" description="Embedding, reranking, and Decisions models every project uses unless it overrides them" actions={<Button type="button" variant="outline" pending={ctrl.refreshing} pendingLabel="Refreshing…" disabled={ctrl.saving} onClick={ctrl.reload} className="gap-1.5"><RefreshCw aria-hidden="true" className="size-3.5" />Refresh</Button>} />
+      {renderStatus(ctrl)}
+      {ctrl.view !== null && (
+        <div className="space-y-6 pb-24">
+          <CapabilityTabs value={tab} drafts={ctrl.view.drafts} onChange={setTab}>{renderCapabilityDraftBody(ctrl, tab)}</CapabilityTabs>
+          <PrivateEndpointsPanel checked={ctrl.view.allowPrivate} disabled={ctrl.busy} onChange={ctrl.setAllowPrivate} />
+        </div>
+      )}
+      <SettingsSaveBar changeCount={ctrl.view?.changeCount ?? 0} invalidCount={ctrl.view?.invalidCount ?? 0} pending={ctrl.busy} onDiscard={ctrl.discard} onSave={ctrl.save} />
+    </div>
   )
 }
