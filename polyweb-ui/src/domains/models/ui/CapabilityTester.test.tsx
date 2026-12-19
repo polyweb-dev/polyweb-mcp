@@ -56,4 +56,29 @@ describe("CapabilityTester", () => {
     await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument())
     expect(screen.getByRole("alert").textContent).not.toContain(DRAFT.api_key)
   })
+
+  it("resets to idle when draft is edited and reverted mid-probe, and renders ok:false failure readouts", async () => {
+    let calls = 0
+    installFetchStub(() => {
+      calls += 1
+      if (calls === 1) return new Promise<Response>(() => {})
+      return ok({
+        ok: false, capability: "embedding", latency_ms: 12, dimensions: null, configured_dimensions: 1024,
+        dimension_mismatch: false, score: null, decision: null, details: null, error: "upstream refused",
+        tested_at: "2026-01-01T00:00:00Z",
+      })
+    })
+    const { rerender } = render(<CapabilityTester idPrefix="r" capability="embedding" draft={DRAFT} />)
+    await userEvent.click(screen.getByRole("button", { name: "Embed sample" }))
+    expect(screen.getByRole("button", { name: /Testing/i })).toBeDisabled()
+
+    rerender(<CapabilityTester idPrefix="r" capability="embedding" draft={{ ...DRAFT, model: "other/model" }} />)
+    rerender(<CapabilityTester idPrefix="r" capability="embedding" draft={DRAFT} />)
+    const runBtn = screen.getByRole("button", { name: "Embed sample" })
+    expect(runBtn).not.toBeDisabled()
+
+    await userEvent.click(runBtn)
+    expect(await screen.findByText("Failed")).toBeInTheDocument()
+    expect(screen.getByText("upstream refused")).toBeInTheDocument()
+  })
 })
