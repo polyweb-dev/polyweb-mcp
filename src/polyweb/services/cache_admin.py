@@ -15,7 +15,7 @@ from __future__ import annotations
 import inspect
 import logging
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import partial
 from ipaddress import ip_address
 from typing import Final, Protocol, runtime_checkable
@@ -54,6 +54,7 @@ type _PDoc = pm.ProjectSettingsDocument
 
 type ConfigUpdatedCallback = Callable[[sm.SystemSettingsDocument], Awaitable[None] | None]
 type _Origin = tuple[str, str, int]
+type SlotPlan = Mapping[str, tuple[str | None, bool]]
 type _SlotPlan = dict[str, tuple[str | None, bool]]
 type _BeforeCommitHook = Callable[
     [AsyncSession, sm.SystemSettingsDocument, sm.SystemSettingsDocument | None],
@@ -92,7 +93,7 @@ _PCT_HEX_RE: Final[re.Pattern[str]] = re.compile(r"%[0-9A-F]{2}")
 
 
 @runtime_checkable
-class _SessionSecretStore(Protocol):
+class SessionSecretStore(Protocol):
     """Session-scoped encrypted secret store matching ``EncryptedDbSecretStore``."""
 
     async def get_in_session(self, session: AsyncSession, name: str) -> str | None: ...
@@ -308,20 +309,22 @@ def _plan_vault_actions(
     return plan
 
 
-def _require_session_secret_store(secret_store: AsyncSecretStore | None) -> _SessionSecretStore:
+def require_session_secret_store(
+    secret_store: AsyncSecretStore | SessionSecretStore | None,
+) -> SessionSecretStore:
     if secret_store is None:
         raise SettingsStorageUnavailable("encrypted secret store is not configured")
-    if not isinstance(secret_store, _SessionSecretStore):
+    if not isinstance(secret_store, SessionSecretStore):
         raise SettingsStorageUnavailable(
             "transactional secret store is required for atomic cache config updates"
         )
     return secret_store
 
 
-async def _apply_vault_plan(
+async def apply_vault_plan(
     session: AsyncSession,
-    store: _SessionSecretStore,
-    plan: _SlotPlan,
+    store: SessionSecretStore,
+    plan: SlotPlan,
     *,
     prev_rev: int,
     next_rev: int,
@@ -343,7 +346,7 @@ async def _apply_vault_plan(
 
 
 def _make_before_commit(
-    secret_store: _SessionSecretStore,
+    secret_store: SessionSecretStore,
     fallback_prev_cfg: sm.SystemCacheDefaults,
     update: ca.CacheSystemConfigUpdate,
 ) -> _BeforeCommitHook:
@@ -354,7 +357,7 @@ def _make_before_commit(
     ) -> None:
         prev_cache = prev_doc.cache if prev_doc is not None else fallback_prev_cfg
         plan = _plan_vault_actions(prev_cache, saved_doc.cache, update)
-        await _apply_vault_plan(
+        await apply_vault_plan(
             session,
             secret_store,
             plan,
@@ -365,7 +368,7 @@ def _make_before_commit(
     return _before_commit
 
 
-async def _notify_config_updated(
+async def notify_config_updated(
     callback: ConfigUpdatedCallback | None, saved: sm.SystemSettingsDocument
 ) -> None:
     if callback is None:
@@ -430,7 +433,7 @@ async def update_system_cache_config(
     plan = _plan_vault_actions(current.cache, sanitized_cache, update)
     needs_bump = any(val is not None or tomb for val, tomb in plan.values())
     hook = (
-        _make_before_commit(_require_session_secret_store(secret_store), current.cache, update)
+        _make_before_commit(require_session_secret_store(secret_store), current.cache, update)
         if needs_bump
         else None
     )
@@ -454,7 +457,7 @@ async def update_system_cache_config(
             "SETTINGS_CONFLICT",
             "the settings operation conflicts with existing data",
         ) from error
-    await _notify_config_updated(on_config_updated, saved)
+    await notify_config_updated(on_config_updated, saved)
 
     new_fp = _config_fingerprint(saved.cache)
     return ca.CacheSystemConfigResponse(
@@ -508,7 +511,7 @@ async def _plan_proj(
         chg = (ps != no) if ps is not None else (pc != no)
         old_n = project_vault_slot_name(pid, sl, vr)
         has = ps is not None
-        if not has and chg and isinstance(store, _SessionSecretStore):
+        if not has and chg and isinstance(store, SessionSecretStore):
             has = _strip_or_none(await store.get_in_session(s, old_n)) is not None
         tomb = clr or (chg and nv is None and has)
         plan[sl] = (None if tomb else nv, tomb)
@@ -547,9 +550,9 @@ async def update_project_cache_models(
             await require_perms((PermissionAction.CREDENTIALS_MANAGE_PRIVATE,))
         nv = pv + 1 if bump else pv
         if bump:
-            tx_s = _require_session_secret_store(secret_store)
+            tx_s = require_session_secret_store(secret_store)
             fn = partial(project_vault_slot_name, project_id)
-            await _apply_vault_plan(
+            await apply_vault_plan(
                 s, tx_s, plan, prev_rev=pv, next_rev=nv, slots=PROJECT_VAULT_SLOTS, slot_fn=fn
             )
         u_map = {
@@ -604,19 +607,27 @@ async def resolve_probe_secret(
 # Preserve the symbol name cited by formal/tla/CacheAdminVaultCAS.tla:13.
 _resolve_probe_secret = resolve_probe_secret
 config_fingerprint = _config_fingerprint
+_apply_vault_plan = apply_vault_plan
+_notify_config_updated = notify_config_updated
+_require_session_secret_store = require_session_secret_store
 
 
 __all__ = [
     "PROJECT_VAULT_SLOTS",
     "VAULT_SLOTS",
     "ConfigUpdatedCallback",
+    "SessionSecretStore",
+    "SlotPlan",
+    "apply_vault_plan",
     "clean_secret",
     "config_fingerprint",
     "get_project_cache_models",
     "get_system_cache_config",
+    "notify_config_updated",
     "project_slot_url",
     "project_vault_slot_name",
     "require_bool",
+    "require_session_secret_store",
     "require_system_write",
     "resolve_probe_secret",
     "sanitize_detail",

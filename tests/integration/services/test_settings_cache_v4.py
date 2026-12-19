@@ -39,6 +39,7 @@ from polyweb.services.authorization import (
 from polyweb.services.projects import ProjectService
 from polyweb.services.settings import (
     _RESOLUTION_CACHE,
+    SettingsNotFound,
     SettingsRevisionConflict,
     SettingsService,
     SettingsValidationError,
@@ -711,5 +712,116 @@ async def test_secret_only_vault_bump_audit_and_resolution_cache_rollback_consis
         _RESOLUTION_CACHE.clear()
         after_fresh = await service.get_project_settings(admin, project_id)
         assert after_fresh == after_cached
+    finally:
+        await boot.repository.close()
+
+
+@pytest.mark.asyncio
+async def test_transactional_settings_read_and_mutate_in_session(tmp_path: Path) -> None:
+    """In-session reads and mutate_system_settings_document enforce CAS and audit changes."""
+
+    boot = await bootstrap_fresh_alpha(tmp_path / "settings-tx-helpers.db")
+    try:
+        admin = temp_principal(boot.admin_user)
+        project_id = boot.default_project.id
+        service = SettingsService(boot.repository)
+
+        # Warm _RESOLUTION_CACHE before mutating so invalidation is verified.
+        cached_before = await service.get_project_settings(admin, project_id)
+        assert cached_before.system_revision == 0
+
+        async def _transform(
+            _session: AsyncSession,
+            current: SystemSettingsDocument,
+        ) -> tuple[SystemSettingsDocument, list[str]]:
+            next_cache = current.cache.model_copy(
+                update={
+                    "lookup_timeout_ms": 325,
+                    "vault_revision": current.cache.vault_revision + 1,
+                }
+            )
+            return current.model_copy(update={"cache": next_cache}), ["models.embedding"]
+
+        saved = await service.mutate_system_settings_document(
+            admin, expected_revision=0, transform=_transform
+        )
+        assert saved.revision == 1
+        assert saved.cache.lookup_timeout_ms == 325
+        assert saved.cache.vault_revision == 1
+        cached_after = await service.get_project_settings(admin, project_id)
+        assert cached_after.system_revision == 1
+        assert cached_after.effective_settings["cache.lookup_timeout_ms"] == 325
+
+        with pytest.raises(SettingsRevisionConflict):
+            await service.mutate_system_settings_document(
+                admin, expected_revision=0, transform=_transform
+            )
+        with pytest.raises(SettingsValidationError):
+            await service.mutate_system_settings_document(
+                admin, expected_revision=True, transform=_transform
+            )
+
+        async def _regress_vault(
+            _session: AsyncSession,
+            current: SystemSettingsDocument,
+        ) -> tuple[SystemSettingsDocument, list[str]]:
+            bad_cache = current.cache.model_copy(update={"vault_revision": 0})
+            return current.model_copy(update={"cache": bad_cache}), []
+
+        with pytest.raises(SettingsValidationError):
+            await service.mutate_system_settings_document(
+                admin, expected_revision=1, transform=_regress_vault
+            )
+
+        async def _abort_tx(
+            session: AsyncSession,
+            current: SystemSettingsDocument,
+        ) -> tuple[SystemSettingsDocument, list[str]]:
+            await SystemSettingsRepository(session).compare_and_set(
+                namespace="models",
+                schema_version=1,
+                document={"sentinel": "must-rollback"},
+                expected_revision=0,
+            )
+            raise RuntimeError("abort transform")
+
+        with pytest.raises(RuntimeError, match="abort transform"):
+            await service.mutate_system_settings_document(
+                admin, expected_revision=1, transform=_abort_tx
+            )
+        after_abort = await service.get_project_settings(admin, project_id)
+        assert after_abort.system_revision == 1
+        assert after_abort.effective_settings["cache.lookup_timeout_ms"] == 325
+
+        outsider_user = await create_temp_user(
+            boot.repository, email=temp_email("settings-tx-outsider")
+        )
+        outsider = temp_principal(outsider_user)
+        with pytest.raises(AuthorizationDenied):
+            await service.mutate_system_settings_document(
+                outsider, expected_revision=1, transform=_transform
+            )
+
+        async with boot.repository.session() as session:
+            assert await SystemSettingsRepository(session).get("models") is None
+            with pytest.raises(AuthorizationDenied):
+                await service.read_system_settings_in_session(session, outsider)
+            with pytest.raises(SettingsNotFound):
+                await service.read_project_settings_document_in_session(
+                    session, outsider, project_id
+                )
+            sys_doc = await service.read_system_settings_in_session(session, admin)
+            proj_doc, proj_rev, proj_sys = await service.read_project_settings_document_in_session(
+                session, admin, project_id
+            )
+            events = await AuditRepository(session).list_system_events(account_id=boot.account_id)
+
+        assert sys_doc.revision == 1
+        assert proj_rev == 0
+        assert proj_doc.revision == 1
+        assert proj_sys.revision == 1
+        assert events[0].detail["revision"] == 1
+        assert "cache.vault_revision" in events[0].detail["fields"]
+        assert "models.embedding" in events[0].detail["fields"]
     finally:
         await boot.repository.close()
