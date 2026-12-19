@@ -96,7 +96,7 @@ export function ProjectsPage() {
       )}
       {canCreate && (
         <Modal isOpen={creating} onClose={() => { if (!createPending) setCreating(false) }} title="New project" maxWidth="md">
-          <ProjectCreateForm onCreated={() => setCreating(false)} onPendingChange={setCreatePending} />
+          <ProjectCreateForm onCreated={() => setCreating(false)} onCancel={() => setCreating(false)} onPendingChange={setCreatePending} />
         </Modal>
       )}
     </section>

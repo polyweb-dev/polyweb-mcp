@@ -30,7 +30,7 @@ function DialogOverlay({
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/80 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 isolate z-50 bg-[var(--scrim)] duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
         className
       )}
       {...props}
@@ -85,7 +85,7 @@ function DialogContent({
 }) {
   return (
     <DialogPortal>
-      <DialogOverlay className={placement === "side" ? "bg-black/40 supports-backdrop-filter:backdrop-blur-none" : undefined} />
+      <DialogOverlay className={placement === "side" ? "bg-[var(--scrim-side)] supports-backdrop-filter:backdrop-blur-none" : undefined} />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         data-placement={placement}

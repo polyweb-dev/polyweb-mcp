@@ -27,6 +27,11 @@
   /* The on-state track of operational switches: a neutral step, so a table of
      switches never becomes a wall of accent. Blue stays for focus and primary. */
   --control-on: #5d6575;
+  /* The thumb of an on switch: white on the track in both themes. */
+  --control-thumb: #ffffff;
+  /* Backdrops behind a centred dialog and behind a side panel. */
+  --scrim: rgb(0 0 0 / 0.8);
+  --scrim-side: rgb(0 0 0 / 0.4);
 
   /* Three restrained accents: provider/time keys and JSON keys (cyan),
      Polyweb processing and JSON strings (seafoam), rank/score emphasis and
@@ -143,6 +148,7 @@ body {
 @theme inline {
   --font-heading: var(--font-sans);
   --font-sans: var(--sans);
+  --font-mono: var(--mono);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -472,6 +478,9 @@ input[type="radio"] {
   --hairline: rgba(0, 0, 0, 0.06);
   --signal-ink: #0060ad;
   --control-on: #6b7385;
+  /* A light page needs a lighter wash than black, or it turns muddy grey. */
+  --scrim: rgb(17 19 24 / 0.35);
+  --scrim-side: rgb(17 19 24 / 0.2);
   --accent-cyan: #0a7bb5;
   --accent-seafoam: #0c7c66;
   --accent-gold: #9a6b12;

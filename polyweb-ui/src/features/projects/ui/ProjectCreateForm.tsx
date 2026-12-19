@@ -41,9 +41,11 @@ function serverErrors(message: string): CreateErrors {
  * for it, which returns to the project), otherwise it notes the project was created and asks to refresh
  * the list to open it, since the refreshed list may not be ready yet.
  */
-export function ProjectCreateForm({ onCreated, onPendingChange }: {
+export function ProjectCreateForm({ onCreated, onCancel, onPendingChange }: {
   /** Called before opening a newly created project, so a dialog can close. */
   onCreated?: () => void
+  /** Shows Cancel beside Create project, as every other dialog does. */
+  onCancel?: () => void
   /** Reports a running create, so the dialog can stay open until it settles. */
   onPendingChange?: (pending: boolean) => void
 } = {}) {
@@ -136,6 +138,7 @@ export function ProjectCreateForm({ onCreated, onPendingChange }: {
         <FormActions
           start={note === null ? undefined : <span role="status">{note}</span>}
         >
+          {onCancel && <Button type="button" variant="outline" size="form" disabled={pending} onClick={onCancel}>Cancel</Button>}
           <Button type="submit" size="form" disabled={pending}>
             Create project
           </Button>

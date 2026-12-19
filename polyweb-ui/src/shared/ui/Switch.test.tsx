@@ -198,10 +198,17 @@ describe("Switch contract", () => {
     const sw = screen.getByRole("switch", { name: "Demo" })
     expect(sw).toBeChecked()
     expect(sw).toBeDisabled()
-    expect(sw).toHaveClass("bg-[var(--signal)]", "disabled:opacity-70")
+    expect(sw).toHaveClass("bg-[var(--control-on)]", "disabled:opacity-70")
     expect(sw.parentElement).not.toHaveClass("opacity-45")
     rerender(<Switch checked={false} disabled onChange={() => {}} ariaLabel="Demo" />)
     expect(sw).not.toBeChecked()
     expect(sw).toHaveClass("bg-transparent", "disabled:opacity-45")
+  })
+
+  it("repro #248: uses a light/high-contrast thumb instead of --text-strong (which is near-black in Light theme)", () => {
+    render(<Switch checked onChange={() => {}} ariaLabel="Demo" />)
+    const thumb = screen.getByRole("switch", { name: "Demo" }).querySelector("span")
+    expect(thumb).not.toBeNull()
+    expect(thumb?.className).not.toContain("bg-[var(--text-strong)]")
   })
 })
