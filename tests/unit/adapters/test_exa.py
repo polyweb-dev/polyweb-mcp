@@ -659,12 +659,13 @@ async def test_search_normalizes_results_and_metadata() -> None:
     assert response.total_results == 2
 
 
-async def test_search_snippet_joins_highlights_then_falls_back_to_text() -> None:
+async def test_search_snippet_joins_highlights_then_falls_back_to_text_then_summary() -> None:
     sdk = _FakeSDK()
     sdk.search_response = _response(
         [
             _result(highlights=["First highlight.", "Second highlight."], text="full text"),
             _result(highlights=[], text="fallback text"),
+            _result(highlights=[], text=None, summary="a summary"),
             _result(highlights=None, text=None),
         ]
     )
@@ -681,7 +682,10 @@ async def test_search_snippet_joins_highlights_then_falls_back_to_text() -> None
     assert "highlights" not in response.results[0].metadata
     assert response.results[1].snippet == "fallback text"
     assert "text" not in response.results[1].metadata
-    assert response.results[2].snippet == ""
+    # The third fallback: summary becomes the snippet, so it is not repeated either.
+    assert response.results[2].snippet == "a summary"
+    assert "summary" not in response.results[2].metadata
+    assert response.results[3].snippet == ""
 
 
 async def test_search_without_highlights_is_a_bare_search() -> None:
