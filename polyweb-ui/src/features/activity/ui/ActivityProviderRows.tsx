@@ -104,7 +104,9 @@ function messageRow(
 function attemptStatus(attempt: TraceProviderAttempt): ReactNode {
   if (attempt.error === null) return <TraceStatusPill outcome={attempt.outcome} />
   const display = formatTraceErrorDisplay(attempt.error)
-  const title = display.hint ?? display.message
+  // The message is truncated on screen, so the tooltip carries it in
+  // full, with the hint after it rather than in place of it.
+  const title = display.hint === null ? display.message : `${display.message} — ${display.hint}`
   return (
     <span className="flex min-w-0 max-w-[180px] flex-col leading-4 xl:max-w-[310px]">
       <TraceStatusPill outcome={attempt.outcome} />

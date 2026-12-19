@@ -68,6 +68,7 @@ const COPY: Readonly<Record<string, TraceErrorCopy>> = {
   forbidden: NOT_ALLOWED,
   policy_denied: NOT_ALLOWED,
   not_found: { title: "Result not found", hint: null },
+  request_rejected: { title: "The request was rejected", hint: "Polyweb could not accept this request as sent." },
   execution_failed: FAILED,
   server_error: FAILED,
 }

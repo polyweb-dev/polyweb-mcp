@@ -40,7 +40,7 @@ export function LatencyWaterfallValue({
       {outcome !== undefined && (
         <>
           {" "}
-          <span className="text-[12px] text-[var(--muted)]">{OUTCOME_LABELS[outcome] ?? "Failed"}</span>
+          <span className="text-[12px] text-[var(--muted)]">{Object.hasOwn(OUTCOME_LABELS, outcome) ? OUTCOME_LABELS[outcome] : "Failed"}</span>
         </>
       )}
     </span>
