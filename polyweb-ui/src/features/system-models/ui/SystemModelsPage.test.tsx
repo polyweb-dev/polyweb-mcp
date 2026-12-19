@@ -82,7 +82,7 @@ describe("SystemModelsPage controller & tabs", () => {
     expect(await screen.findByText(/do not have permission/i)).toBeInTheDocument()
   })
 
-  it("disables save during refresh and surfaces post-save refresh failure", async () => {
+  it("keeps Endpoint URL and Dimensions mounted across invalid/valid edits and surfaces post-save refresh failure", async () => {
     let getCount = 0
     const deferred: { resolve?: (res: Response) => void } = {}
     installFetchStub((req) => {
@@ -93,14 +93,33 @@ describe("SystemModelsPage controller & tabs", () => {
     })
     render(<SystemModelsPage />)
     expect(await screen.findByText("OpenRouter · baai/bge-m3")).toBeInTheDocument()
+
+    const urlInput = screen.getByLabelText("Endpoint URL")
+    await userEvent.clear(urlInput)
+    await userEvent.type(urlInput, "ftp://bad")
+    expect(screen.getByRole("alert")).toHaveTextContent(/http/i)
+    await userEvent.clear(urlInput)
+    await userEvent.type(urlInput, "https://new.example/v1")
+    expect(urlInput).toHaveValue("https://new.example/v1")
+    expect(urlInput).toHaveFocus()
+
+    const dimsInput = screen.getByLabelText("Dimensions")
+    await userEvent.clear(dimsInput)
+    await userEvent.type(dimsInput, "12")
+    expect(screen.getByRole("alert")).toHaveTextContent(/64|4096|dimension/i)
+    await userEvent.clear(dimsInput)
+    await userEvent.type(dimsInput, "1024")
+    expect(dimsInput).toHaveValue("1024")
+    expect(dimsInput).toHaveFocus()
+
+    await userEvent.click(screen.getByRole("button", { name: /Discard/i }))
     const toggle = screen.getByRole("switch", { name: /Allow private network endpoints/i })
     await userEvent.click(toggle)
     await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
     await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"))
 
-    await userEvent.click(toggle)
     await userEvent.click(screen.getByRole("button", { name: /Refresh/i }))
-    expect(screen.getByRole("button", { name: /Saving|Save changes/i })).toBeDisabled()
+    expect(screen.getByRole("button", { name: /Refreshing/i })).toBeDisabled()
     deferred.resolve?.(err(503, { detail: "unavailable" }))
     expect(await screen.findByRole("alert")).toHaveTextContent(/could not be refreshed/i)
   })
