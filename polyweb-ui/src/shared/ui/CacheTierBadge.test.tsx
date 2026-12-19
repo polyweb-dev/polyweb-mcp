@@ -22,7 +22,7 @@ describe("CacheTierBadge", () => {
     expect(hitValue).toHaveAttribute("title", "matched query")
 
     const liveValue = screen.getByText("Live")
-    expect(liveValue).toHaveClass("text-[var(--muted)]", "tnum")
+    expect(liveValue).toHaveClass("text-[var(--text-strong)]", "tnum")
     expect(liveValue).not.toHaveClass("border")
     expect(liveValue).not.toHaveClass("text-[11px]")
     expect(liveValue).toHaveAttribute("title", "Bypassed by Live cache mode")

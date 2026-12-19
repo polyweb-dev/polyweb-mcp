@@ -1,4 +1,5 @@
 import { useMemo } from "react"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 import type { ReactNode } from "react"
 import { usePolyweb } from "@/context/usePolyweb"
 import { PageHeader } from "@/shared/ui/PageHeader"
@@ -65,7 +66,7 @@ export function QuotaPage({
       )}
 
       {usageLoading && (
-        <p className="text-[13px] text-[var(--muted)]" role="status">Loading usage…</p>
+        <LoadingRows label="Loading usage…" rows={4} />
       )}
 
       <ProviderLimitsCards

@@ -16,9 +16,10 @@ const SUMMARY_GRID =
 
 /**
  * Internal dividers: the rail reads as one strip, not four floating cards.
- * Two columns below `sm` (each row closed by a divider, none left orphaned),
- * four columns from `sm` up; every cell is the same height and shares the
- * dialog's single inset.
+ * Two columns below `sm`, three from `sm`, five from `lg` (each row closed by
+ * a divider, none left orphaned); every cell is the same height and shares the
+ * dialog's single inset. A cache-hit strip runs to seven facts, so every
+ * breakpoint has to handle a wrapped row, not just the first one.
  */
 function divider(index: number): string {
   return cn(
@@ -26,8 +27,9 @@ function divider(index: number): string {
     index >= 2 && "border-t",
     index % 3 === 0 ? "sm:border-l-0" : "sm:border-l",
     index >= 3 ? "sm:border-t" : "sm:border-t-0",
-    index > 0 ? "lg:border-l" : "lg:border-l-0",
-    "lg:border-t-0 border-[var(--hairline)]"
+    index % 5 === 0 ? "lg:border-l-0" : "lg:border-l",
+    index >= 5 ? "lg:border-t" : "lg:border-t-0",
+    "border-[var(--hairline)]"
   )
 }
 
@@ -63,26 +65,23 @@ function providerCell(trace: TraceDetail, attempt: TraceProviderAttempt | null, 
   return <ProviderBadge providerId={identity.id} name={identity.name} logoClassName="size-3.5" className="whitespace-nowrap" />
 }
 
-function cacheFact(label: string, value: ReactNode): ReactNode {
-  return (
-    <div key={label} className="min-w-0">
-      <dt className="text-[10px] leading-4 text-[var(--muted)]">{label}</dt>
-      <dd className="min-w-0 text-[13px] leading-5 text-[var(--text-strong)] tnum [overflow-wrap:anywhere]">{value}</dd>
-    </div>
-  )
+type CacheFact = readonly [label: string, value: ReactNode]
+
+function cacheFact(label: string, value: ReactNode): CacheFact {
+  return [label, value]
 }
 
-function hitCacheFacts(trace: TraceDetail): ReactNode[] {
+function hitCacheFacts(trace: TraceDetail): (CacheFact | false)[] {
   const sim = formatSimilarityPercent(trace.cacheSimilarity)
   return [
     (trace.cacheSavingsUsd ?? 0) > 0 && cacheFact("Saved", <span className="font-medium text-[var(--accent-seafoam)]">{formatCacheSavingsUsd(trace.cacheSavingsUsd)}</span>),
     (trace.cacheAgeSeconds !== undefined || trace.cachedAt !== undefined) && cacheFact("Age", <span title={trace.cachedAt}>{formatCacheAge(trace.cacheAgeSeconds, trace.cachedAt)}</span>),
     trace.cacheTtlRemainingSeconds !== undefined && cacheFact("TTL left", formatCacheDuration(trace.cacheTtlRemainingSeconds)),
     sim !== undefined && cacheFact("Similarity", sim),
-  ].filter(Boolean)
+  ]
 }
 
-function sourceFact(trace: TraceDetail): ReactNode {
+function sourceFact(trace: TraceDetail): CacheFact | null {
   if (trace.error?.type === "cache_only_miss" && trace.cacheHitTier !== "bypass") {
     return cacheFact("Source", <span title="Not found in cache under Cached mode" className="whitespace-nowrap text-[var(--muted)]">Not in cache</span>)
   }
@@ -97,9 +96,19 @@ function cacheProvenanceStrip(trace: TraceDetail, isCached: boolean): ReactNode 
     trace.cacheHitTier !== "bypass" && trace.cacheCategory !== undefined && cacheFact("Category", formatVolatilityLabel(trace.cacheCategory)),
     trace.cacheMode !== undefined && cacheFact("Cache mode", formatCacheModeLabel(trace.cacheMode)),
     bypass !== undefined && cacheFact("Bypass reason", bypass),
-  ].filter(Boolean)
+  ].filter((item): item is CacheFact => Array.isArray(item))
   if (items.length === 0) return null
-  return <dl aria-label="Cache provenance" className="flex min-w-0 flex-wrap items-start gap-x-5 gap-y-1.5 border-t border-[var(--hairline)] px-2.5 py-1.5 xl:px-3">{items}</dl>
+  // Same grid, cell padding and type as the rows above, so the columns line up.
+  return (
+    <dl aria-label="Cache provenance" className={cn(SUMMARY_GRID, "border-t border-[var(--hairline)]")}>
+      {items.map(([label, value], index) => (
+        <div key={label} className={cn("min-w-0 px-2.5 py-1.5 xl:px-3", divider(index))}>
+          <dt className="text-[10px] leading-4 text-[var(--muted)]">{label}</dt>
+          <dd className="min-w-0 text-[12px] leading-4 text-[var(--text-strong)] tnum [overflow-wrap:anywhere]">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  )
 }
 
 type MetaCell = readonly [label: string, value: ReactNode, spanClass: string, title?: string]

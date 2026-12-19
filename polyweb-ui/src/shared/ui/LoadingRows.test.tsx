@@ -23,4 +23,18 @@ describe("LoadingRows", () => {
       .filter((el) => el.style.opacity !== "")
     expect(colliding).toHaveLength(0)
   })
+
+  it("keeps the label for screen readers and shows bars rather than loading text", () => {
+    render(<LoadingRows label="Loading provider owner…" rows={1} rowClassName="h-6" />)
+    const status = screen.getByRole("status")
+    expect(status.querySelector(".sr-only")).toHaveTextContent("Loading provider owner…")
+    expect(status.querySelector('[aria-hidden="true"]')).toHaveClass("h-6")
+  })
+
+  it("keeps the default bar height when a caller overrides only the width", () => {
+    const { container } = render(<LoadingRows label="Loading…" rows={1} rowClassName="max-w-80" />)
+    const bar = container.querySelector('[aria-hidden="true"]')
+    expect(bar).toHaveClass("max-w-80")
+    expect(bar).toHaveClass("h-9")
+  })
 })
