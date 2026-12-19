@@ -208,6 +208,11 @@ async def test_metrics_cleanup_entries_and_cross_tenant_isolation(monkeypatch: M
         assert rm.json()["active_scope"] == "project"
         assert (await cli.get(f"{_PB}/metrics", params={"window_hours": 168})).status_code == 200
         assert st.m[-1]["bucket_seconds"] == 86_400
+        for win, exp_sec, exp_bkt in (("90d", 7_776_000, 86_400), ("all", None, 86_400)):
+            rw = await cli.get(f"{_PB}/metrics", params={"window": win})
+            assert rw.status_code == 200 and rw.json()["window"] == win
+            assert (st.m[-1]["window_seconds"], st.m[-1]["bucket_seconds"]) == (exp_sec, exp_bkt)
+        assert (await cli.get(f"{_PB}/metrics", params={"window": "bad"})).status_code == 422
         assert (await cli.get(f"{_PB}/metrics", params={"window_hours": 0})).status_code == 422
         rc = await cli.post(f"{_PB}/cleanup")
         assert st.ev[-2:] == ["flush", "cleanup"] and st.c[-1]["scope"] == _SC_A
@@ -221,7 +226,7 @@ async def test_metrics_cleanup_entries_and_cross_tenant_isolation(monkeypatch: M
         st.rows.clear()
         p3 = {"category": "dynamic", "offset": (1 << 63) - 1}
         assert (await cli.get(f"{_PB}/entries", params=p3)).json() == {"items": [], "total": 0}
-    assert accts == [_AA] * 3 and repo.sql == ["BEGIN"] * 3
+    assert accts == [_AA] * 5 and repo.sql == ["BEGIN"] * 5
 
 
 @mark.asyncio

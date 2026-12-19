@@ -116,6 +116,12 @@ async def test_empty_snapshot_noop_batch_and_lock_free_reads(tmp_path: Path) -> 
         assert wall.generated_at.tzinfo is UTC and len(snap.timeline) == 1
         assert snap.timeline[0].bucket_start == BASE_NOW and len(snap.categories) == 4
         assert all(c.entries == 0 for c in snap.categories)
+        for hour, minute in ((0, 30), (12, 0), (23, 30)):
+            ts = datetime(2026, 12, 10, hour, minute, tzinfo=UTC)
+            empty_all = await store.get_metrics_snapshot(
+                window_seconds=None, bucket_seconds=86_400, now=ts
+            )
+            assert (empty_all.window_hours, empty_all.total_lookups) == (24, 0)
 
 
 async def test_batch_events_sql_groupby_snapshot_buckets_and_window_bounds(tmp_path: Path) -> None:
@@ -167,6 +173,21 @@ async def test_batch_events_sql_groupby_snapshot_buckets_and_window_bounds(tmp_p
         assert (snap.timeline[2].url_hits, snap.timeline[2].savings_usd) == (1, Decimal("0.002"))
         qp = _sql(db_path, "SELECT query_preview FROM cache_events WHERE query_preview IS NOT NULL")
         assert len(qp[0]) == 160
+        # 90d and all-time windows include older events while still excluding future rows.
+        await store.record_events_batch(
+            [
+                ev(HT.EXACT, True, -(60 * 86_400), usd="0.01"),
+                ev(HT.EXACT, True, -(120 * 86_400), usd="0.02"),
+            ]
+        )
+        s90 = await store.get_metrics_snapshot(
+            window_seconds=90 * 86_400, bucket_seconds=86_400, now=BASE_NOW
+        )
+        assert (s90.window_hours, s90.total_hits) == (2160, 7)
+        s_all = await store.get_metrics_snapshot(
+            window_seconds=None, bucket_seconds=86_400, now=BASE_NOW
+        )
+        assert s_all.total_hits == 8 and s_all.window_hours >= 120 * 24
 
 
 async def test_bug08_hot_queries_excludes_zero_hits_and_orders_deterministically(

@@ -251,8 +251,31 @@ async def test_metrics_cleanup_redaction_and_domain_errors(monkeypatch: MonkeyPa
         assert b["max_entries"] == 50_000 and b["active_backend"] == "qdrant"
         assert b["active_retrieval_mode"] == "hybrid" and b["active_scope"] == "project"
         assert st.m_calls[-1]["scope"] is None and st.m_calls[-1]["bucket_seconds"] == 3_600
-        assert (await cli.get(_MET, params={"window_hours": 168})).status_code == 200
+        assert b["window"] == "24h"
+        r168 = await cli.get(_MET, params={"window_hours": 168})
+        assert r168.status_code == 200 and r168.json()["window"] == "7d"
         assert st.m_calls[-1]["bucket_seconds"] == 86_400
+        r12 = await cli.get(_MET, params={"window_hours": 12})
+        assert r12.status_code == 200 and r12.json()["window"] is None
+        assert (st.m_calls[-1]["window_seconds"], st.m_calls[-1]["bucket_seconds"]) == (
+            12 * 3_600,
+            3_600,
+        )
+        for win, exp_sec, exp_bkt in (
+            ("24h", 86_400, 3_600),
+            ("7d", 604_800, 86_400),
+            ("30d", 2_592_000, 86_400),
+            ("90d", 7_776_000, 86_400),
+            ("all", None, 86_400),
+        ):
+            rw = await cli.get(_MET, params={"window": win})
+            assert rw.status_code == 200 and rw.json()["window"] == win
+            assert (st.m_calls[-1]["window_seconds"], st.m_calls[-1]["bucket_seconds"]) == (
+                exp_sec,
+                exp_bkt,
+            )
+        assert (await cli.get(_MET, params={"window_hours": 2160})).status_code == 200
+        assert (await cli.get(_MET, params={"window": "bogus"})).status_code == 422
         st.ev.clear()
         rc = await cli.post(_CLN)
         assert rc.status_code == 200 and st.ev == ["flush", "cleanup"]

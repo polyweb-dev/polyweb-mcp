@@ -524,7 +524,21 @@ async def test_project_dashboard_omits_other_private_credentials_quota_and_healt
         dashboard = client.get(f"/api/v1/projects/{pid}/dashboard", headers=headers)
         usage = client.get(f"/api/v1/projects/{pid}/usage", headers=headers)
         assert dashboard.status_code == usage.status_code == 200
-        assert set(dashboard.json()) == {"project_id", "totals", "recent_usage", "generated_at"}
+        expected_keys = {
+            "project_id",
+            "totals",
+            "recent_usage",
+            "generated_at",
+            "window",
+            "window_start",
+            "window_end",
+            "summary",
+            "by_provider",
+            "by_operation",
+            "daily_buckets",
+        }
+        assert set(dashboard.json()) == expected_keys
+        assert dashboard.json()["window"] == "all" and dashboard.json()["window_start"] is None
         assert dashboard.json()["totals"] == usage.json()["totals"]
         assert dashboard.json()["totals"][0]["provider"] == "own-provider"
         assert dashboard.json()["totals"][0]["event_count"] == 1
@@ -535,3 +549,180 @@ async def test_project_dashboard_omits_other_private_credentials_quota_and_healt
         foreign = client.get(f"/api/v1/projects/{other}/usage", headers=headers)
         assert foreign.status_code == 200
         assert foreign.json()["totals"][0]["provider"] == "other-private-provider"
+
+
+async def test_project_usage_window_and_provider_filtering(
+    repository: SQLiteRepository, auth_secret: str
+) -> None:
+    from datetime import UTC, timedelta
+    from decimal import Decimal
+
+    from polyweb.models.contracts import (
+        AGGREGATED_PROVIDER,
+        CostSource,
+        UnitKind,
+        UsageCost,
+        UsageEvent,
+        UsageOperation,
+        UsageStatus,
+    )
+    from polyweb.models.observability import ExecutionAttribution
+
+    now = datetime.now(UTC)
+
+    def _ev(
+        prov: str,
+        op: UsageOperation,
+        units: str,
+        kind: UnitKind,
+        delta: timedelta,
+        status: UsageStatus = UsageStatus.SUCCESS,
+    ) -> UsageEvent:
+        return UsageEvent(
+            provider=prov,
+            operation=op,
+            units=Decimal(units),
+            unit_kind=kind,
+            status=status,
+            observed_at=now - delta,
+        )
+
+    with _client(repository) as client:
+        pair = register_and_login(client, temp_email("usage-windows"))
+        owner = account_id_from_pair(pair)
+        headers = raw_auth_headers(pair["access_token"])
+        pid, other = await _seed(repository, owner), await _seed(repository, owner)
+        own = ExecutionAttribution(project_id=pid, actor_type=ActorType.HUMAN, actor_id=owner)
+        foreign = ExecutionAttribution(project_id=other, actor_type=ActorType.HUMAN, actor_id=owner)
+        rep, est = CostSource.REPORTED, CostSource.ESTIMATED
+        seeded: list[tuple[ExecutionAttribution, UsageEvent, UsageCost | None]] = [
+            (
+                own,
+                _ev("exa", UsageOperation.SEARCH, "0.01", UnitKind.USD, timedelta(hours=2)),
+                UsageCost(usd=Decimal("0.01"), source=rep),
+            ),
+            (
+                own,
+                _ev("tavily", UsageOperation.FETCH, "3", UnitKind.CREDIT, timedelta(days=3)),
+                UsageCost(usd=Decimal("0.03"), source=est),
+            ),
+            (
+                own,
+                _ev("exa", UsageOperation.SEARCH, "0.02", UnitKind.USD, timedelta(days=20)),
+                UsageCost(usd=Decimal("0.02"), source=rep),
+            ),
+            (
+                own,
+                _ev("tavily", UsageOperation.SEARCH, "5", UnitKind.CREDIT, timedelta(days=60)),
+                UsageCost(usd=Decimal("0.05"), source=rep),
+            ),
+            (
+                own,
+                _ev("exa", UsageOperation.SEARCH, "0.04", UnitKind.USD, timedelta(days=120)),
+                None,
+            ),
+            (
+                own,
+                _ev(
+                    AGGREGATED_PROVIDER,
+                    UsageOperation.SEARCH,
+                    "1",
+                    UnitKind.REQUEST,
+                    timedelta(hours=1),
+                ),
+                None,
+            ),
+            (
+                own,
+                _ev(
+                    "exa",
+                    UsageOperation.SEARCH,
+                    "0",
+                    UnitKind.USD,
+                    timedelta(hours=1),
+                    UsageStatus.FAILURE,
+                ),
+                None,
+            ),
+            (
+                own,
+                _ev("exa", UsageOperation.SEARCH, "7.77", UnitKind.USD, timedelta(hours=-2)),
+                UsageCost(usd=Decimal("7.77"), source=rep),
+            ),
+            (
+                foreign,
+                _ev("exa", UsageOperation.SEARCH, "9.99", UnitKind.USD, timedelta(hours=1)),
+                UsageCost(usd=Decimal("9.99"), source=rep),
+            ),
+        ]
+        for attr, ev, cost in seeded:
+            await repository.record_usage(ev, attribution=attr, cost=cost)
+
+        url = f"/api/v1/projects/{pid}/usage"
+        dash_url = f"/api/v1/projects/{pid}/dashboard"
+        cases = [
+            ({}, "all", 5, Decimal("0.15"), Decimal("8"), 2, 7),
+            ({"window": "24h"}, "24h", 1, Decimal("0.01"), Decimal("0"), 1, 3),
+            ({"window": "7d"}, "7d", 2, Decimal("0.04"), Decimal("3"), 2, 4),
+            ({"window": "30d"}, "30d", 3, Decimal("0.06"), Decimal("3"), 2, 5),
+            ({"window": "90d"}, "90d", 4, Decimal("0.11"), Decimal("8"), 2, 6),
+            ({"window": "all"}, "all", 5, Decimal("0.15"), Decimal("8"), 2, 7),
+            ({"window": "all", "provider": "exa"}, "all", 3, Decimal("0.07"), Decimal("0"), 1, 4),
+            (
+                {"window": "90d", "provider": "tavily"},
+                "90d",
+                2,
+                Decimal("0.08"),
+                Decimal("8"),
+                1,
+                2,
+            ),
+        ]
+        for params, exp_win, exp_calls, exp_cost, exp_cred, exp_provs, exp_recent in cases:
+            resp = client.get(url, params=params, headers=headers)
+            assert resp.status_code == 200, (params, resp.text)
+            body = resp.json()
+            assert body["window"] == exp_win and (body["window_start"] is None) is (
+                exp_win == "all"
+            )
+            s = body["summary"]
+            assert (
+                s["total_calls"],
+                Decimal(s["total_cost_usd"]),
+                Decimal(s["total_provider_credits"]),
+                s["providers_count"],
+            ) == (exp_calls, exp_cost, exp_cred, exp_provs)
+            assert sum(t["event_count"] for t in body["totals"]) == exp_calls
+            totals_cost = sum(
+                (Decimal(t["cost_usd"]) for t in body["totals"] if t["cost_usd"] is not None),
+                Decimal("0"),
+            )
+            assert totals_cost == Decimal(s["total_cost_usd"])
+            assert sum(t["unpriced_event_count"] for t in body["totals"]) == s["unpriced_calls"]
+            assert any(t["cost_estimated"] for t in body["totals"]) is s["cost_estimated"]
+            assert sum(b["calls"] for b in body["daily_buckets"]) == exp_calls
+            recent = body["recent_usage"]
+            assert len(recent) == exp_recent
+            w_end = datetime.fromisoformat(body["window_end"])
+            assert all(datetime.fromisoformat(r["observed_at"]) <= w_end for r in recent)
+            if body["window_start"] is not None:
+                w_start = datetime.fromisoformat(body["window_start"])
+                assert all(datetime.fromisoformat(r["observed_at"]) >= w_start for r in recent)
+            if "provider" in params:
+                assert all(r["provider"] == params["provider"] for r in recent)
+            if exp_win == "24h":
+                assert len(body["daily_buckets"]) >= 24 and body["daily_buckets"][0][
+                    "date"
+                ].endswith("Z")
+            elif exp_win != "all":
+                assert len(body["daily_buckets"][0]["date"]) == 10
+        filt = {"window": "90d", "provider": "tavily"}
+        u_filt = client.get(url, params=filt, headers=headers)
+        d_filt = client.get(dash_url, params=filt, headers=headers)
+        assert u_filt.status_code == d_filt.status_code == 200
+        u_body, d_body = u_filt.json(), d_filt.json()
+        for key in ("window", "summary", "totals", "by_provider", "by_operation", "recent_usage"):
+            assert d_body[key] == u_body[key]
+        assert len(d_body["daily_buckets"]) == len(u_body["daily_buckets"])
+        assert client.get(url, params={"window": "bogus"}, headers=headers).status_code == 422
+        assert client.get(dash_url, params={"window": "bogus"}, headers=headers).status_code == 422
