@@ -93,7 +93,7 @@ describe("canAccessRoute", () => {
     expect(canAccessRoute("settings", systemAccessFixture(["system.pools.manage"]))).toBe(false)
   })
 
-  it("opens System Updates and Cache only with system.settings.write", () => {
+  it("opens System Updates, Models, and Cache only with system.settings.write", () => {
     expect(canAccessRoute("updates", systemAccessFixture(SYSTEM_ADMIN_PERMISSIONS))).toBe(true)
     expect(canAccessRoute("updates", systemAccessFixture(SETTINGS_READER_PERMISSIONS))).toBe(false)
     expect(isGatedRoute("updates")).toBe(true)
@@ -103,6 +103,11 @@ describe("canAccessRoute", () => {
     expect(canAccessRoute("cache", systemAccessFixture([]))).toBe(false)
     expect(isGatedRoute("cache")).toBe(true)
     expect(isInternalPath("/system/cache")).toBe(true)
+    expect(canAccessRoute("models", systemAccessFixture(SYSTEM_ADMIN_PERMISSIONS))).toBe(true)
+    expect(canAccessRoute("models", systemAccessFixture(SETTINGS_READER_PERMISSIONS))).toBe(false)
+    expect(canAccessRoute("models", systemAccessFixture([]))).toBe(false)
+    expect(isGatedRoute("models")).toBe(true)
+    expect(isInternalPath("/system/models")).toBe(true)
   })
 
   it("ignores project permissions that share a suffix with a system permission", () => {
@@ -299,7 +304,7 @@ describe("returnDestination", () => {
 })
 
 describe("isSettingsPath", () => {
-  it.each(["/account", "/account/keys", "/system/providers", "/system/quotas", "/system/cache", "/system/updates", "/account/"])(
+  it.each(["/account", "/account/keys", "/system/providers", "/system/quotas", "/system/models", "/system/cache", "/system/updates", "/account/"])(
     "puts %s in the Settings area",
     (path) => {
       expect(isSettingsPath(path)).toBe(true)

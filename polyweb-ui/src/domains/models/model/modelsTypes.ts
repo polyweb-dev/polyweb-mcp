@@ -1,0 +1,81 @@
+/** Wire contracts for the shared Model & Intelligence Registry system endpoints. */
+
+export const CAPABILITY_SLOTS = ["embedding", "rerank", "decisions", "llm"] as const
+/** One model capability slot; `llm` is reserved and not edited in the UI yet. */
+export type CapabilitySlot = (typeof CAPABILITY_SLOTS)[number]
+export const ACTIVE_CAPABILITIES = ["embedding", "rerank", "decisions"] as const
+/** A capability the admin screens edit today. */
+export type ActiveCapability = (typeof ACTIVE_CAPABILITIES)[number]
+
+export const DEPLOYMENT_MODES = ["cloud", "local", "self_hosted", "custom"] as const
+export type DeploymentMode = (typeof DEPLOYMENT_MODES)[number]
+
+export const MODEL_PROTOCOLS = ["none", "openai_compat", "tei", "fastembed", "cohere_v2", "heuristic", "systemone_http", "systemone_mock"] as const
+export type ModelProtocol = (typeof MODEL_PROTOCOLS)[number]
+
+/** A provider preset served by the backend; the UI never hardcodes the catalog. */
+export interface ModelProviderPreset {
+  id: string
+  label: string
+  deployment_mode: DeploymentMode
+  protocol: ModelProtocol
+  capability_protocols: Partial<Record<CapabilitySlot, ModelProtocol>>
+  default_base_url: string | null
+  capability_base_urls: Partial<Record<CapabilitySlot, string>>
+  discovery_strategy: string
+  requires_api_key: boolean
+  supports_keyless: boolean
+  docs_url: string | null
+  api_key_url: string | null
+  supported_capabilities: CapabilitySlot[]
+}
+
+/** The saved binding of one capability; the key itself is write-only and never returned. */
+export interface CapabilityBinding {
+  enabled: boolean
+  deployment_mode: DeploymentMode
+  provider_preset: string
+  backend: ModelProtocol
+  base_url: string | null
+  model: string | null
+  dimensions: number | null
+  timeout_ms: number
+  api_key_configured: boolean
+  api_key_hint: string | null
+  vault_slot: string | null
+  vault_origin: string | null
+}
+
+export interface SystemModelsConfig {
+  revision: number
+  vault_revision: number
+  embedding: CapabilityBinding
+  rerank: CapabilityBinding
+  decisions: CapabilityBinding
+  llm: CapabilityBinding | null
+  allow_private_endpoints: boolean
+  embedding_fingerprint: string | null
+}
+
+export interface SystemModelsConfigResponse extends SystemModelsConfig {
+  presets: ModelProviderPreset[]
+}
+
+/** A full binding write; `api_key` and `clear_api_key` are write-only. */
+interface CapabilityBindingUpdate {
+  enabled: boolean
+  deployment_mode: DeploymentMode
+  provider_preset: string
+  backend: ModelProtocol
+  base_url: string | null
+  model: string | null
+  dimensions: number | null
+  timeout_ms: number
+  api_key?: string
+  clear_api_key?: boolean
+}
+
+export type SystemModelsConfigUpdate = {
+  expected_revision: number
+  allow_private_endpoints?: boolean
+} & Partial<Record<ActiveCapability, CapabilityBindingUpdate>>
