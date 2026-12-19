@@ -48,7 +48,7 @@ Classify the branch before mutating history:
   1. Pin the pre-rebase head SHA: `OLD_HEAD="$(git rev-parse HEAD)"`
   2. Rebase onto `origin/main`: `git rebase origin/main`
   3. Audit every conflict resolution with `git range-diff "$BASE..$OLD_HEAD" "origin/main..HEAD"` to verify no silent behavior loss.
-  4. Re-run static gates and required Woodpecker suites (`uv run python scripts/ci/check_required_ci.py --list`).
+  4. Re-run static gates and required Woodpecker suites (`uv run python scripts/ci/check_required_ci.py --list`, running `code-quality-crap` in Wave 2 with `--crap-scope` after coverage suites upload).
   5. Push safely with a pinned lease:
      ```bash
      git push --force-with-lease="refs/heads/$(git branch --show-current):$OLD_HEAD" origin HEAD

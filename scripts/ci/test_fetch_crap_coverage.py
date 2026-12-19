@@ -256,6 +256,42 @@ class FetchCrapCoverageTests(unittest.TestCase):
             )
             self.assertTrue(written["suites"]["ui"]["skipped"])
 
+    def test_range_reader_fetches_metadata_without_downloading_large_unmatched_payload(
+        self,
+    ) -> None:
+        blob = make_bundle("sha-1", {"big.bin": b"X" * 100_000})
+        requests: list[tuple[str, dict[str, str] | None]] = []
+
+        class _FakeClient:
+            def request(
+                self, method: str, path: str, headers: dict[str, str] | None = None
+            ) -> tuple[int, dict[str, str], bytes]:
+                requests.append((method, headers))
+                if method == "HEAD":
+                    return 200, {"content-length": str(len(blob))}, b""
+                if headers and "Range" in headers:
+                    start, end = (
+                        int(x) for x in headers["Range"].removeprefix("bytes=").split("-")
+                    )
+                    return 206, {}, blob[start : end + 1]
+                return 200, {}, blob
+
+        reader = fetch_baseline.GiteaRangeReader.open(_FakeClient(), "/reports.zip")  # type: ignore[arg-type]
+        with zipfile.ZipFile(reader) as zf:
+            self.assertIn("big.bin", zf.namelist())
+            meta = json.loads(zf.read("ci-metadata.json"))
+        self.assertEqual(meta["CI_COMMIT_SHA"], "sha-1")
+        total_fetched = sum(
+            (
+                int(h["Range"].split("-")[1])
+                - int(h["Range"].removeprefix("bytes=").split("-")[0])
+                + 1
+            )
+            for m, h in requests
+            if m == "GET" and h and "Range" in h
+        )
+        self.assertLess(total_fetched, len(blob))
+
 
 if __name__ == "__main__":
     unittest.main()

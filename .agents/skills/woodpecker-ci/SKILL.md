@@ -14,6 +14,9 @@ description: Use when triggering, monitoring, debugging, or cancelling Woodpecke
   tools.woodpecker.org.agent.trigger_pipeline({ repo_id: 1, branch: "<branch>", workflow: "<name>" })
   ```
   `<name>` is a `.woodpecker/*.yaml` basename (e.g. `api-unit`, `api-latency`, `ui-quality`). **Omitting `workflow` runs ALL manual workflows**, including `api-live` (spends real provider credits) `api-mutation` and `ui-mutation` (long heavy runs).
+- **Two-wave rule for `code-quality-crap` (mandatory on PRs):** never trigger `code-quality-crap` in parallel with coverage-producing suites (`api-unit`, `api-integration`, `ui-quality`, `provider-mock`) on the same commit — starting it early causes a cache miss and forces CRAP to re-run all suites serially (~13 min instead of ~1.5 min).
+  - **Wave 1 (parallel):** trigger every required suite from `check_required_ci.py --list` *except* `code-quality-crap`.
+  - **Wave 2 (after Wave 1 uploads coverage):** once the coverage-producing Wave 1 suites finish, trigger `code-quality-crap` with `variables: { CRAP_SCOPE: "<scope>" }` from `uv run python scripts/ci/check_required_ci.py --crap-scope --base origin/main` (e.g. `backend`, `ui`, or `backend,ui`).
 - Monitor with `get_pipeline`, inspect logs with `get_step_logs`, and stop with `cancel_pipeline`.
 
 ## Workflow behaviors and quirks

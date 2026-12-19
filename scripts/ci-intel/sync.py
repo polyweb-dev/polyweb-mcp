@@ -713,6 +713,10 @@ def enrich_workflows_and_steps(
         st = step_index.get((repo, p_num, wf_name, shard, step_name)) or step_index.get(
             (repo, p_num, wf_name, "", step_name)
         )
+        if st is None and wf_name == "code-quality-crap" and step_name == "code-quality-crap":
+            st = step_index.get((repo, p_num, wf_name, shard, "crap-report")) or step_index.get(
+                (repo, p_num, wf_name, "", "crap-report")
+            )
         if st is None and wf is not None:
             # Match main non-clone/non-upload step of that workflow if log basename differs
             candidates = [
