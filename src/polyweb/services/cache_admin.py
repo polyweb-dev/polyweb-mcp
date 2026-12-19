@@ -22,12 +22,16 @@ from typing import Final, Protocol, runtime_checkable
 from urllib.parse import SplitResult, quote, urlsplit
 from uuid import UUID
 
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.adapters.cache_classifier import DEFAULT_OPENROUTER_BASE_URL
 from polyweb.adapters.cache_embedding import DEFAULT_FASTEMBED_MODEL
-from polyweb.infrastructure.encrypted_store import SecretSlotConflict
+from polyweb.infrastructure.encrypted_store import (
+    ENCRYPTED_SECRET_PREFIX,
+    TOMBSTONE_PREFIX,
+    SecretSlotConflict,
+)
 from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models import cache as cm
 from polyweb.models import cache_admin as ca
@@ -35,7 +39,7 @@ from polyweb.models import projects as pm
 from polyweb.models import settings as sm
 from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID, PermissionAction
 from polyweb.models.users import UserPrincipal
-from polyweb.persistence.storage import SQLiteRepository
+from polyweb.persistence.storage import RuntimeSettingRow, SQLiteRepository
 from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.cache_policy import embedding_fingerprint, resolve_qdrant_collection_name
 from polyweb.services.control_access import require_system_permission, run_control_read
@@ -92,7 +96,7 @@ _PCT_HEX_RE: Final[re.Pattern[str]] = re.compile(r"%[0-9A-F]{2}")
 
 
 @runtime_checkable
-class _SessionSecretStore(Protocol):
+class SessionSecretStore(Protocol):
     """Session-scoped encrypted secret store matching ``EncryptedDbSecretStore``."""
 
     async def get_in_session(self, session: AsyncSession, name: str) -> str | None: ...
@@ -100,6 +104,9 @@ class _SessionSecretStore(Protocol):
         self, session: AsyncSession, name: str, value: str
     ) -> None: ...
     async def tombstone_in_session(self, session: AsyncSession, name: str) -> None: ...
+
+
+_SessionSecretStore = SessionSecretStore
 
 
 def require_bool(value: object, name: str) -> bool:
@@ -308,19 +315,24 @@ def _plan_vault_actions(
     return plan
 
 
-def _require_session_secret_store(secret_store: AsyncSecretStore | None) -> _SessionSecretStore:
+def require_session_secret_store(secret_store: AsyncSecretStore | None) -> SessionSecretStore:
+    """Validate that ``secret_store`` supports transactional session-scoped vault mutations."""
+
     if secret_store is None:
         raise SettingsStorageUnavailable("encrypted secret store is not configured")
-    if not isinstance(secret_store, _SessionSecretStore):
+    if not isinstance(secret_store, SessionSecretStore):
         raise SettingsStorageUnavailable(
             "transactional secret store is required for atomic cache config updates"
         )
     return secret_store
 
 
-async def _apply_vault_plan(
+_require_session_secret_store = require_session_secret_store
+
+
+async def apply_vault_plan(
     session: AsyncSession,
-    store: _SessionSecretStore,
+    store: SessionSecretStore,
     plan: _SlotPlan,
     *,
     prev_rev: int,
@@ -328,6 +340,8 @@ async def _apply_vault_plan(
     slots: Sequence[str] = VAULT_SLOTS,
     slot_fn: Callable[[str, int], str] = vault_slot_name,
 ) -> None:
+    """Apply revisioned vault slot creation, copy-forward, and tombstoning inside one session."""
+
     for slot in slots:
         old_slot, new_slot = slot_fn(slot, prev_rev), slot_fn(slot, next_rev)
         new_val, tombstone = plan[slot]
@@ -340,6 +354,9 @@ async def _apply_vault_plan(
             existing := _strip_or_none(await store.get_in_session(session, old_slot))
         ) is not None:
             await store.create_slot_in_session(session, new_slot, existing)
+
+
+_apply_vault_plan = apply_vault_plan
 
 
 def _make_before_commit(
@@ -365,9 +382,11 @@ def _make_before_commit(
     return _before_commit
 
 
-async def _notify_config_updated(
+async def notify_config_updated(
     callback: ConfigUpdatedCallback | None, saved: sm.SystemSettingsDocument
 ) -> None:
+    """Invoke the optional post-commit cache reload hook without failing the HTTP response."""
+
     if callback is None:
         return
     try:
@@ -378,10 +397,174 @@ async def _notify_config_updated(
         _LOGGER.warning("cache_admin.on_config_updated_failed; continuing", exc_info=True)
 
 
+_notify_config_updated = notify_config_updated
+
+
 def _eff_col(cfg: sm.SystemCacheDefaults, fp: str | None) -> str | None:
     if cfg.backend is not cm.CacheBackendKind.QDRANT:
         return None
     return resolve_qdrant_collection_name(cfg.qdrant_collection, fp)
+
+
+async def build_cache_config_response(
+    doc: sm.SystemSettingsDocument,
+    secret_store: AsyncSecretStore | None,
+    *,
+    namespace_reset_notice: bool = False,
+) -> ca.CacheSystemConfigResponse:
+    """Build a ``CacheSystemConfigResponse`` from a committed ``SystemSettingsDocument``."""
+
+    fp = _config_fingerprint(doc.cache)
+    return ca.CacheSystemConfigResponse(
+        revision=doc.revision,
+        config=doc.cache,
+        embedding_fingerprint=fp,
+        effective_qdrant_collection=_eff_col(doc.cache, fp),
+        secrets=await _secret_slots_status(secret_store, vault_revision=doc.cache.vault_revision),
+        namespace_reset_notice=namespace_reset_notice,
+    )
+
+
+async def _has_active_encrypted_slot_row(session: AsyncSession, slot_name: str) -> bool:
+    if not hasattr(session, "get"):
+        return False
+    tomb_row = await session.get(RuntimeSettingRow, TOMBSTONE_PREFIX + slot_name)
+    if tomb_row is not None and tomb_row.value_json != "null":
+        return False
+    enc_row = await session.get(RuntimeSettingRow, ENCRYPTED_SECRET_PREFIX + slot_name)
+    return enc_row is not None and enc_row.value_json != "null"
+
+
+async def resolve_vault_plan_in_session(
+    session: AsyncSession,
+    secret_store: AsyncSecretStore | None,
+    raw_plan: Sequence[tuple[str, str | None, bool]],
+    *,
+    prev_rev: int,
+    slot_fn: Callable[[str, int], str] = vault_slot_name,
+) -> tuple[_SlotPlan, bool]:
+    """Resolve raw vault updates/tombstones inside a session without bumping empty slots."""
+
+    plan: _SlotPlan = {}
+    needs_bump = False
+    for slot, val, wants_tomb in raw_plan:
+        if val is not None:
+            plan[slot] = (val, False)
+            needs_bump = True
+        elif wants_tomb:
+            old_slot = slot_fn(slot, prev_rev)
+            if secret_store is not None:
+                tx_store = require_session_secret_store(secret_store)
+                tomb = _strip_or_none(await tx_store.get_in_session(session, old_slot))
+                has_secret = tomb is not None
+            elif await _has_active_encrypted_slot_row(session, old_slot):
+                require_session_secret_store(secret_store)
+                has_secret = False
+            else:
+                has_secret = False
+            plan[slot] = (None, has_secret)
+            needs_bump = needs_bump or has_secret
+        else:
+            plan[slot] = (None, False)
+    return plan, needs_bump
+
+
+async def _resolve_in_session_plan(
+    session: AsyncSession,
+    secret_store: AsyncSecretStore | None,
+    current_cache: sm.SystemCacheDefaults,
+    next_cache: sm.SystemCacheDefaults,
+    update: ca.CacheSystemConfigUpdate,
+) -> tuple[_SlotPlan, bool]:
+    actions = _plan_vault_actions(current_cache, next_cache, update)
+    raw_plan = [(slot, val, wants_tomb) for slot, (val, wants_tomb) in actions.items()]
+    return await resolve_vault_plan_in_session(
+        session, secret_store, raw_plan, prev_rev=current_cache.vault_revision
+    )
+
+
+async def read_system_cache_in_session(
+    repository: SQLiteRepository, session: AsyncSession
+) -> sm.SystemCacheDefaults:
+    """Read the live ``SystemCacheDefaults`` inside a caller-owned transaction."""
+
+    return (await SettingsService(repository).read_system_settings_in_session(session)).cache
+
+
+async def sync_system_cache_vector_in_session(
+    repository: SQLiteRepository,
+    session: AsyncSession,
+    secret_store: AsyncSecretStore | None,
+    principal: UserPrincipal,
+    *,
+    backend: cm.CacheBackendKind,
+    qdrant_url: str | None,
+    qdrant_collection: str,
+    qdrant_api_key: SecretStr | None = None,
+    clear_qdrant_api_key: bool = False,
+    allow_private_endpoints: bool = True,
+) -> sm.SystemSettingsDocument:
+    """Atomically sync vector settings and Qdrant vault slot inside a caller's transaction."""
+
+    allow_priv = require_bool(allow_private_endpoints, "allow_private_endpoints")
+    settings_svc = SettingsService(repository)
+    current = await settings_svc.read_system_settings_in_session(session)
+    cache_cfg = current.cache.model_copy(
+        update={
+            "backend": backend,
+            "qdrant_url": qdrant_url,
+            "qdrant_collection": qdrant_collection,
+        }
+    )
+    _validate_config_endpoints(cache_cfg, allow_private=allow_priv)
+    try:
+        cache_upd = ca.CacheSystemConfigUpdate.model_validate(
+            {
+                "expected_revision": current.revision,
+                "config": cache_cfg,
+                "qdrant_api_key": qdrant_api_key,
+                "clear_qdrant_api_key": clear_qdrant_api_key,
+            }
+        )
+    except ValidationError as exc:
+        msg = exc.errors()[0]["msg"] if exc.errors() else "invalid vector configuration"
+        raise SettingsValidationError(msg) from None
+    plan, needs_bump = await _resolve_in_session_plan(
+        session, secret_store, current.cache, cache_cfg, cache_upd
+    )
+    hook: _BeforeCommitHook | None = None
+    if needs_bump:
+        tx_store = require_session_secret_store(secret_store)
+
+        async def _hook(
+            ses: AsyncSession,
+            saved_doc: sm.SystemSettingsDocument,
+            prev_doc: sm.SystemSettingsDocument | None,
+        ) -> None:
+            prev_rev = prev_doc.cache.vault_revision if prev_doc else current.cache.vault_revision
+            await apply_vault_plan(
+                ses,
+                tx_store,
+                plan,
+                prev_rev=prev_rev,
+                next_rev=saved_doc.cache.vault_revision,
+            )
+
+        hook = _hook
+    return await settings_svc.apply_system_settings_in_session(
+        session,
+        principal,
+        sm.SystemSettingsUpdate(
+            expected_revision=current.revision,
+            routing=current.routing,
+            execution=current.execution,
+            trace=current.trace,
+            safety_limits=current.safety_limits,
+            cache=cache_cfg,
+        ),
+        bump_cache_vault_revision=needs_bump,
+        before_commit=hook,
+    )
 
 
 async def get_system_cache_config(
@@ -392,15 +575,7 @@ async def get_system_cache_config(
     """Read current system cache infrastructure settings and vault slot presence flags."""
 
     doc = await SettingsService(repository).get_system_settings(principal)
-    fp = _config_fingerprint(doc.cache)
-    return ca.CacheSystemConfigResponse(
-        revision=doc.revision,
-        config=doc.cache,
-        embedding_fingerprint=fp,
-        effective_qdrant_collection=_eff_col(doc.cache, fp),
-        secrets=await _secret_slots_status(secret_store, vault_revision=doc.cache.vault_revision),
-        namespace_reset_notice=False,
-    )
+    return await build_cache_config_response(doc, secret_store)
 
 
 async def update_system_cache_config(
@@ -454,15 +629,12 @@ async def update_system_cache_config(
             "SETTINGS_CONFLICT",
             "the settings operation conflicts with existing data",
         ) from error
-    await _notify_config_updated(on_config_updated, saved)
+    await notify_config_updated(on_config_updated, saved)
 
     new_fp = _config_fingerprint(saved.cache)
-    return ca.CacheSystemConfigResponse(
-        revision=saved.revision,
-        config=saved.cache,
-        embedding_fingerprint=new_fp,
-        effective_qdrant_collection=_eff_col(saved.cache, new_fp),
-        secrets=await _secret_slots_status(secret_store, vault_revision=saved.cache.vault_revision),
+    return await build_cache_config_response(
+        saved,
+        secret_store,
         namespace_reset_notice=old_fp is not None and new_fp is not None and old_fp != new_fp,
     )
 
@@ -610,17 +782,25 @@ __all__ = [
     "PROJECT_VAULT_SLOTS",
     "VAULT_SLOTS",
     "ConfigUpdatedCallback",
+    "SessionSecretStore",
+    "apply_vault_plan",
+    "build_cache_config_response",
     "clean_secret",
     "config_fingerprint",
     "get_project_cache_models",
     "get_system_cache_config",
+    "notify_config_updated",
     "project_slot_url",
     "project_vault_slot_name",
+    "read_system_cache_in_session",
     "require_bool",
+    "require_session_secret_store",
     "require_system_write",
     "resolve_probe_secret",
+    "resolve_vault_plan_in_session",
     "sanitize_detail",
     "slot_url",
+    "sync_system_cache_vector_in_session",
     "update_project_cache_models",
     "update_system_cache_config",
     "vault_slot_name",
