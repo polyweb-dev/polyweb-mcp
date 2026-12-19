@@ -37,18 +37,22 @@ steps:
           bash scripts/ci/run-and-log.sh provider-mock-tests.log bash -euo pipefail -c '
           test -f .env || cp .env.example .env
           mkdir -p test_reports/provider-mock test_reports/lint "$(dirname "$POLYWEB_PROVIDER_MOCK_DB")"
-          uv sync --frozen
-          uv sync --frozen --project polyweb-provider-mock
-          echo "== provider mock: import boundaries"
-          uv run --no-sync python scripts/ci/check_layer_boundaries.py --package polyweb_provider_mock \
-            --json-out test_reports/lint/python-layer-boundaries-provider-mock.json \
-            | tee test_reports/lint/python-layer-boundaries-provider-mock.txt
-          echo "== provider mock: lint, types, tests"
+          uv sync --frozen &
+          sync_root_pid=$$!
+          uv sync --frozen --project polyweb-provider-mock &
+          sync_mock_pid=$$!
+          wait "$$sync_root_pid" "$$sync_mock_pid"
+          source scripts/ci/check-parallel.sh
+          check_bg layer-boundaries test_reports/lint/python-layer-boundaries-provider-mock.txt \
+            uv run --no-sync python scripts/ci/check_layer_boundaries.py --package polyweb_provider_mock \
+            --json-out test_reports/lint/python-layer-boundaries-provider-mock.json
+          check_bg ty test_reports/lint/provider-mock-ty.txt uv run --no-sync --directory polyweb-provider-mock ty check
+          check_bg ruff-check test_reports/lint/provider-mock-ruff.txt uv run --no-sync --directory polyweb-provider-mock ruff check .
+          check_bg ruff-format test_reports/lint/provider-mock-format.txt uv run --no-sync --directory polyweb-provider-mock ruff format --check .
+          wait_checks
+          [ -z "$$failed" ] || exit 1
           (
             cd polyweb-provider-mock
-            uv run --no-sync ty check
-            uv run --no-sync ruff check .
-            uv run --no-sync ruff format --check .
             uv run --no-sync pytest -q -n auto --junitxml=../test_reports/junit/provider-mock.xml
           )
           echo "== root Behave @live suite against the provider mock"

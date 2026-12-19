@@ -29,44 +29,37 @@ steps:
         echo "=========================================================="
       - |
         bash scripts/ci/run-and-log.sh ui-quality.log bash -euo pipefail -c '
-          npm install --global pnpm@12.15.0
+          if [ -x /opt/ci-cache/npm-global/bin/pnpm ]; then
+            export PATH="/opt/ci-cache/npm-global/bin:$$PATH"
+          else
+            npm install --global pnpm@12.15.0
+          fi
+          [ -d /root/.local/share/pnpm/store ] && export pnpm_config_store_dir=/root/.local/share/pnpm/store
           # Vitest JUnit report and per-test thread CPU and heap metrics.
           export POLYWEB_JUNIT_DIR="$$PWD/test_reports/junit"
           # On unless a manual pipeline sets POLYWEB_TEST_METRICS=0.
           export POLYWEB_TEST_METRICS="$${POLYWEB_TEST_METRICS:-1}"
           lint_dir="$$PWD/test_reports/lint"
           mkdir -p "$$lint_dir"
-          cd polyweb-ui
-          pnpm install --frozen-lockfile
-          # Every check runs, also after an earlier check fails, so coverage and the
-          # build still run and their artifacts are uploaded. Static check output goes
-          # to test_reports/lint/. The step fails at the end if any check failed.
-          failed=""
-          check() {
-            local name=$$1 out=$$2 status
-            shift 2
-            echo "== $$name: $$*"
-            set +e
-            "$$@" 2>&1 | tee "$$out"
-            status=$${PIPESTATUS[0]}
-            set -e
-            if [ "$$status" -ne 0 ]; then
-              failed="$$failed $$name"
-              echo "== $$name failed (exit status $$status); output in $$out"
-            fi
-          }
-          check depcruise "$$lint_dir/ui-depcruise.txt" pnpm depcruise
-          check knip "$$lint_dir/ui-knip.txt" pnpm knip
+          pnpm --dir polyweb-ui install --frozen-lockfile &
+          ui_install_pid=$$!
+          pnpm --dir polyweb-landing install --frozen-lockfile &
+          landing_install_pid=$$!
+          wait "$$ui_install_pid" "$$landing_install_pid"
+          # Static checks run in parallel; test-coverage runs uncontended afterwards
+          # so per-test CPU/heap metrics stay accurate, followed by build.
+          source scripts/ci/check-parallel.sh
+          check_bg depcruise "$$lint_dir/ui-depcruise.txt" pnpm --dir polyweb-ui depcruise
+          check_bg knip "$$lint_dir/ui-knip.txt" pnpm --dir polyweb-ui knip
           # complexity <= 10, max-lines <= 500 and the other quality rules are errors.
-          check lint "$$lint_dir/ui-eslint.txt" pnpm lint
-          check typecheck "$$lint_dir/ui-typecheck.txt" pnpm typecheck
-          check typecheck-e2e "$$lint_dir/ui-typecheck-e2e.txt" pnpm typecheck:e2e
-          check test-coverage /dev/null pnpm test:coverage
-          check build /dev/null pnpm build
-          cd ../polyweb-landing
-          pnpm install --frozen-lockfile
-          check landing-lint "$$lint_dir/landing-eslint.txt" pnpm lint
-          check landing-typecheck "$$lint_dir/landing-typecheck.txt" pnpm typecheck
+          check_bg lint "$$lint_dir/ui-eslint.txt" pnpm --dir polyweb-ui lint
+          check_bg typecheck "$$lint_dir/ui-typecheck.txt" pnpm --dir polyweb-ui typecheck
+          check_bg typecheck-e2e "$$lint_dir/ui-typecheck-e2e.txt" pnpm --dir polyweb-ui typecheck:e2e
+          check_bg landing-lint "$$lint_dir/landing-eslint.txt" pnpm --dir polyweb-landing lint
+          check_bg landing-typecheck "$$lint_dir/landing-typecheck.txt" pnpm --dir polyweb-landing typecheck
+          wait_checks
+          check test-coverage /dev/null pnpm --dir polyweb-ui test:coverage
+          check build /dev/null pnpm --dir polyweb-ui build
           if [ -n "$$failed" ]; then
             echo "Failed checks:$$failed" | tee "$$lint_dir/ui-summary.txt"
             exit 1
