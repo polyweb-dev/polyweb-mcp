@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
-import { classifySystemCacheQuery, formatMs, humanizeCacheText, type CacheClassifyResponse, type ClassifierBackendKind } from "@/domains/cache"
+import { classifySystemCacheQuery, humanizeCacheText, type CacheClassifyResponse, type ClassifierBackendKind } from "@/domains/cache"
 import { errorMessage } from "@/shared/api/http"
+import { formatMs } from "@/shared/lib/formatTime"
 import { formatCacheDuration, type CacheVolatilityTier } from "@/shared/lib/cacheProvenance"
 import { AdvancedSection } from "@/shared/ui/AdvancedSection"
 import { Button } from "@/shared/ui/button"

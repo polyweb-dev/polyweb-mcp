@@ -1,9 +1,10 @@
 /** Pure catalogs, validation, diff counting, and update builder for System > Cache. */
 import {
-  CACHE_TEST_TARGETS, CACHE_VAULT_SLOTS, ENDPOINT_URL_ERROR, isValidEndpointUrl,
+  CACHE_TEST_TARGETS, CACHE_VAULT_SLOTS,
   type CacheApiKeyFields, type CacheConnectionTestRequest, type CacheSystemConfigResponse,
   type CacheSystemConfigUpdate, type CacheTestTarget, type CacheVaultSlot, type SystemCacheConfig,
 } from "@/domains/cache"
+import { ENDPOINT_URL_ERROR, isValidEndpointUrl } from "@/shared/lib/endpointUrl"
 import type { SelectOption } from "@/shared/ui/select"
 
 const BYTES_PER_MB = 1_048_576

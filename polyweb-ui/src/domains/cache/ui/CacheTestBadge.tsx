@@ -1,5 +1,6 @@
+import { formatMs } from "@/shared/lib/formatTime"
 import { Tag } from "@/shared/ui/Tag"
-import { formatMs, humanizeCacheText } from "../model/cacheText"
+import { humanizeCacheText } from "../model/cacheText"
 import type { CacheConnectionTestResponse, CacheProbeState } from "../model/systemCacheTypes"
 
 const MAX_BADGE_CHARS = 140
