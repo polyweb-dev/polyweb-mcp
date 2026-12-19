@@ -53,7 +53,11 @@ function runReload(ctx: {
   const seq = ++ctx.reloadSeqRef.current
   ctx.resetEdits(); ctx.patchStatus({ refreshing: true, notice: null })
   void ctx.reloadResource()
-    .then((fresh) => { if (ctx.mountedRef.current && ctx.reloadSeqRef.current === seq && fresh !== undefined) ctx.clearSaved() })
+    .then((fresh) => {
+      if (ctx.mountedRef.current && ctx.reloadSeqRef.current === seq) {
+        if (fresh !== undefined) ctx.clearSaved(); else ctx.patchStatus({ error: "Model settings could not be refreshed. Try again." })
+      }
+    })
     .finally(() => { if (ctx.mountedRef.current && ctx.reloadSeqRef.current === seq) ctx.patchStatus({ refreshing: false }) })
 }
 

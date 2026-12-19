@@ -19,11 +19,11 @@ function renderAlert(text: string, action?: { label: string; onClick: () => void
     </div>
   )
 }
-
 function renderStatus(ctrl: SystemModelsController) {
   if (ctrl.loaded === null) {
-    if (ctrl.resource.status === "error") return renderAlert("Could not load model settings", { label: "Retry", onClick: ctrl.reload, disabled: ctrl.busy })
-    return <p role="status" className="text-[13px] text-[var(--muted)]">Loading model settings…</p>
+    return ctrl.resource.status === "error"
+      ? renderAlert("Could not load model settings", { label: "Retry", onClick: ctrl.reload, disabled: ctrl.busy })
+      : <p role="status" className="text-[13px] text-[var(--muted)]">Loading model settings…</p>
   }
   return (
     <>
@@ -33,7 +33,6 @@ function renderStatus(ctrl: SystemModelsController) {
     </>
   )
 }
-
 function renderTextInput(id: string, label: string, value: string, opts: { disabled: boolean; error?: string; onChange: (v: string) => void }) {
   return (
     <div className="space-y-1">
@@ -43,7 +42,6 @@ function renderTextInput(id: string, label: string, value: string, opts: { disab
     </div>
   )
 }
-
 function renderCapabilityDraftBody(ctrl: SystemModelsController, capability: ActiveCapability) {
   if (!ctrl.loaded || !ctrl.view) return null
   const draft = ctrl.view.drafts[capability], saved = ctrl.loaded[capability], copy = CAPABILITY_COPY[capability]
@@ -52,35 +50,26 @@ function renderCapabilityDraftBody(ctrl: SystemModelsController, capability: Act
   return (
     <section aria-label={copy.title} className="fs-panel space-y-4 p-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-1">
-          <h3 className="text-[14px] font-semibold text-[var(--text-strong)]">{copy.title}</h3>
-          <p className="text-[12px] text-[var(--muted)]">{copy.description}</p>
-        </div>
+        <div className="space-y-1"><h3 className="text-[14px] font-semibold text-[var(--text-strong)]">{copy.title}</h3><p className="text-[12px] text-[var(--muted)]">{copy.description}</p></div>
         <Switch id={`models-${capability}-enabled`} checked={active} disabled={ctrl.busy} onChange={(on) => ctrl.setEnabled(capability, on)} label={active ? "Enabled" : "Off"} />
       </div>
       <p className="text-[12px] text-[var(--text)]">{bindingSummary(saved, preset?.label ?? null)}</p>
       {active && (
         <div className="space-y-3">
           {renderTextInput(`models-${capability}-model`, "Model ID", draft.model, { disabled: ctrl.busy, onChange: (model) => ctrl.setDraft(capability, { ...draft, model }) })}
-          {errs.base_url && renderTextInput(`models-${capability}-url`, "Endpoint URL", draft.base_url, { disabled: ctrl.busy, error: errs.base_url, onChange: (base_url) => ctrl.setDraft(capability, { ...draft, base_url }) })}
-          {errs.dimensions && renderTextInput(`models-${capability}-dims`, "Dimensions", draft.dimensions, { disabled: ctrl.busy, error: errs.dimensions, onChange: (dimensions) => ctrl.setDraft(capability, { ...draft, dimensions }) })}
+          {draft.backend !== "fastembed" && renderTextInput(`models-${capability}-url`, "Endpoint URL", draft.base_url, { disabled: ctrl.busy, error: errs.base_url, onChange: (base_url) => ctrl.setDraft(capability, { ...draft, base_url }) })}
+          {capability === "embedding" && renderTextInput(`models-${capability}-dims`, "Dimensions", draft.dimensions, { disabled: ctrl.busy, error: errs.dimensions, onChange: (dimensions) => ctrl.setDraft(capability, { ...draft, dimensions }) })}
         </div>
       )}
     </section>
   )
 }
-
 /** Dedicated system-wide model page (`/system/models`, admin-only): embeddings, reranking, and Decisions bindings. */
 export function SystemModelsPage() {
-  const ctrl = useSystemModelsController()
-  const [tab, setTab] = useState<ActiveCapability>("embedding")
+  const ctrl = useSystemModelsController(), [tab, setTab] = useState<ActiveCapability>("embedding")
   return (
     <div className="flex flex-1 flex-col">
-      <PageHeader
-        title="Models"
-        description="Embedding, reranking, and Decisions models every project uses unless it overrides them"
-        actions={<Button type="button" variant="outline" pending={ctrl.refreshing} pendingLabel="Refreshing…" disabled={ctrl.saving} onClick={ctrl.reload} className="gap-1.5"><RefreshCw aria-hidden="true" className="size-3.5" />Refresh</Button>}
-      />
+      <PageHeader title="Models" description="Embedding, reranking, and Decisions models every project uses unless it overrides them" actions={<Button type="button" variant="outline" pending={ctrl.refreshing} pendingLabel="Refreshing…" disabled={ctrl.saving} onClick={ctrl.reload} className="gap-1.5"><RefreshCw aria-hidden="true" className="size-3.5" />Refresh</Button>} />
       {renderStatus(ctrl)}
       {ctrl.view !== null && (
         <div className="space-y-6 pb-24">
