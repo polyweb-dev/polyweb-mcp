@@ -21,6 +21,7 @@ from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models import contracts as ct
 from polyweb.models.cache import CacheMode, EffectiveCachePolicy
 from polyweb.models.execution_failures import ExecutionRequestInvalid
+from polyweb.models.model_registry import MODELS_NAMESPACE
 from polyweb.models.observability import ExecutionAttribution
 from polyweb.models.projects import ProjectContext
 from polyweb.models.settings import SETTINGS_NAMESPACE
@@ -109,7 +110,7 @@ async def _resolve_sweep_policy(
         await begin_read_snapshot(session)
         sys_repo = SystemSettingsRepository(session)
         system_stored = await sys_repo.get(SETTINGS_NAMESPACE)
-        system_models = await sys_repo.get("models")
+        system_models = await sys_repo.get(MODELS_NAMESPACE)
     return project_cache_policy_from_stored(
         None,
         system_stored,

@@ -26,7 +26,7 @@ from polyweb.services import cache_admin_probes as probes
 from polyweb.services import settings as ss
 from polyweb.services.cache_policy import embedding_fingerprint
 
-MODELS_NAMESPACE: Final = "models"
+MODELS_NAMESPACE: Final = mr.MODELS_NAMESPACE
 MODELS_SCHEMA_VERSION: Final = 1
 _DECISIONS_DEFAULT_TIMEOUT_MS: Final = 3000
 _LSYS: Final = {"embedding": "embedding", "rerank": "rerank", "decisions": "classifier"}

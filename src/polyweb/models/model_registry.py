@@ -30,6 +30,7 @@ type ProviderPresetId = _CloudP | _LocalP | Literal["custom"]
 
 CAPABILITY_SLOTS: Final[tuple[CapabilitySlot, ...]] = ("embedding", "rerank", "decisions", "llm")
 ACTIVE_CAPABILITY_SLOTS: Final = ("embedding", "rerank", "decisions")
+MODELS_NAMESPACE: Final[str] = "models"
 SLOT_ALLOWED_PROTOCOLS: Final[dict[CapabilitySlot, frozenset[str]]] = {
     "embedding": frozenset(k.value for k in EmbeddingBackendKind),
     "rerank": frozenset(k.value for k in RerankBackendKind),
@@ -290,6 +291,7 @@ class SystemModelsConfigUpdate(ProjectModelsOverrideUpdate):
 __all__ = [
     "ACTIVE_CAPABILITY_SLOTS",
     "CAPABILITY_SLOTS",
+    "MODELS_NAMESPACE",
     "MODEL_PROVIDER_PRESETS",
     "MODEL_PROVIDER_PRESETS_BY_ID",
     "SLOT_ALLOWED_PROTOCOLS",

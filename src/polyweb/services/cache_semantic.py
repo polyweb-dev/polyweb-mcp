@@ -206,15 +206,20 @@ class SemanticCacheEngine:
     async def _build_emb(self, pol: _Pol) -> ce.EmbeddingAdapter | None:
         if self._emb_ov is not None or pol.embedding_backend is _Emb.NONE:
             return self._emb_ov
-        binding = mr_br.binding_from_cache_policy(pol, "embedding")
         eff_priv = self._eff_private(pol)
         if pol.embedding_backend is _Emb.FASTEMBED:
             return _safe_build(
-                "embedding", mr_br.build_embedder_from_binding, binding, None, eff_priv
+                "embedding",
+                lambda: mr_br.build_embedder_from_binding(
+                    mr_br.binding_from_cache_policy(pol, "embedding"), None, eff_priv
+                ),
             )
         key = await self._secret("embedding", pol.vault_revision)
         return _safe_build(
-            "embedding", mr_br.build_embedder_from_binding, binding, key, eff_priv, True, self._http
+            "embedding",
+            lambda: mr_br.build_embedder_from_binding(
+                mr_br.binding_from_cache_policy(pol, "embedding"), key, eff_priv, True, self._http
+            ),
         )
 
     async def _build_aux(
@@ -227,9 +232,11 @@ class SemanticCacheEngine:
             r_k = await self._secret_slot(
                 rs if rs is not None else core.vault_slot_name("rerank", pol.vault_revision)
             )
-            r_bind = mr_br.binding_from_cache_policy(pol, "rerank")
             rr = _safe_build(
-                "rerank", mr_br.build_reranker_from_binding, r_bind, r_k, eff_priv, self._http
+                "rerank",
+                lambda: mr_br.build_reranker_from_binding(
+                    mr_br.binding_from_cache_policy(pol, "rerank"), r_k, eff_priv, self._http
+                ),
             )
             if rr is not None:
                 owned.append(rr)
@@ -238,14 +245,11 @@ class SemanticCacheEngine:
             c_k = await self._secret_slot(
                 cs if cs is not None else core.vault_slot_name("classifier", pol.vault_revision)
             )
-            c_bind = mr_br.binding_from_cache_policy(pol, "decisions")
             clf = _safe_build(
                 "classifier",
-                mr_br.build_decisions_classifier_from_binding,
-                c_bind,
-                c_k,
-                eff_priv,
-                self._http,
+                lambda: mr_br.build_decisions_classifier_from_binding(
+                    mr_br.binding_from_cache_policy(pol, "decisions"), c_k, eff_priv, self._http
+                ),
             )
             if clf is not None:
                 owned.append(clf)
