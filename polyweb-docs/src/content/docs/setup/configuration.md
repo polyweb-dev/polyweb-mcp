@@ -128,6 +128,7 @@ Docker forces `POLYWEB_DB` and `POLYWEB_ENCRYPTION_KEY_FILE`, so changing them i
 | `POLYWEB_HTTP_MAX_CONNECTIONS` | `200` | Size of the provider connection pool (`.env.example` sets `20`). |
 | `POLYWEB_HTTP_MAX_KEEPALIVE_CONNECTIONS` | `100` | Idle connections kept open (`.env.example` sets `10`). |
 | `POLYWEB_USER_AGENT` | `Polyweb/0.1` | User agent sent to providers. |
+| `POLYWEB_SEARCH_MAX_CHARS_TOTAL` | `200000` | Most characters of result text one search response returns. Requests can lower it, never raise it. |
 | `POLYWEB_PROVIDER_CONFIG_OVERRIDES` | none | One-line JSON that overrides a provider's `enabled`, `priority`, `free_tier_estimates`, or `reset_schedule`. |
 
 Traces contain query text and fetched content, and they stay in the database until you delete them.

@@ -30,6 +30,8 @@ Replace `fs_live_REPLACE_ME` with your key. The body is JSON, and unknown fields
 | `language` | string | no | none | 2 to 16 characters, for providers that support it. |
 | `country_code` | string | no | none | Exactly 2 characters, for providers that support it. |
 | `domains` | array of strings | no | `[]` | Restrict results to these domains, for providers that support it. |
+| `max_chars_per_result` | integer | no | none | Most characters of text (snippet plus metadata strings) kept per result, 1 to 2000000. |
+| `max_chars_total` | integer | no | server ceiling | Most characters of text kept across all results, 1 to 2000000. It can only lower the server ceiling (`POLYWEB_SEARCH_MAX_CHARS_TOTAL`, default 200000). |
 
 The `routing` object:
 
@@ -55,6 +57,7 @@ See [Routing](/concepts/routing/) for how Polyweb chooses among providers.
 | `usage` | object or null | Measured usage (`provider`, `operation`, `units`, `unit_kind`, `display_unit`, `cost_usd`, `cost_source`, `observed_at`, `request_id`, `metadata`, `latency_ms`, `status`) when metered. |
 | `cache` | object or null | Cache provenance when caching evaluated the call (`cached`, `tier`, `cached_at`, `age_seconds`, `category`, `similarity`, `matched_query`, `ttl_seconds`, `cached_item_count`, `live_item_count`, `estimated_savings_usd`, `bypass_reason`, `etag`, `model_inference_ms`). Omitted when null. |
 | `provider_metadata` | object | Provider extras. Present only when the provider returned some. |
+| `truncated` | boolean | `true` when size caps cut result text. Present only when `true`. |
 
 ```json
 {

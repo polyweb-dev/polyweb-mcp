@@ -99,6 +99,30 @@ class SearchRequest(ContractModel):
     provider_options: SearchProviderOptions | None = Field(default=None, alias="providerOptions")
     fanout: bool = False
     cache_mode: CacheMode = CacheMode.AUTO
+    max_chars_per_result: int | None = Field(
+        default=None,
+        ge=1,
+        le=2_000_000,
+        description="Most characters of text (snippet, then metadata text) kept per result.",
+    )
+    max_chars_total: int | None = Field(
+        default=None,
+        ge=1,
+        le=2_000_000,
+        description=(
+            "Most characters of text kept across all results; the server ceiling still applies."
+        ),
+    )
+
+    @model_serializer(mode="wrap")
+    def _serialize_unset_caps(self, handler: Any) -> Any:
+        # Unset caps stay off the wire, so queue byte budgets, cache keys and
+        # forwarded bodies match requests from before the caps existed.
+        payload = handler(self)
+        for name in ("max_chars_per_result", "max_chars_total"):
+            if getattr(self, name) is None:
+                payload.pop(name, None)
+        return payload
 
 
 class SearchResult(ContractModel):
@@ -157,6 +181,8 @@ class SearchResponse(ContractModel):
     waterfall: list[ProviderTraceItem] = Field(default_factory=list)
     provider_metadata: dict[str, Any] | None = None
     cache: ResponseCacheInfo | None = None
+    # True when result text was cut to the request's or the server's size caps.
+    truncated: bool = False
 
     @model_serializer(mode="wrap")
     def _serialize_provider_metadata(self, handler: Any) -> Any:
@@ -165,6 +191,8 @@ class SearchResponse(ContractModel):
             payload.pop("provider_metadata", None)
         if self.cache is None:
             payload.pop("cache", None)
+        if not self.truncated:
+            payload.pop("truncated", None)
         return payload
 
 
