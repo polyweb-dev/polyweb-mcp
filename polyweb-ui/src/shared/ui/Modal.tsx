@@ -1,7 +1,6 @@
 import React from "react"
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/shared/ui/dialog"
 import { cn } from "cn"
-import { useModalPlacement } from "./modalPlacement"
 import { useDialogFocusTrap } from "./useDialogFocusTrap"
 
 export interface ModalProps {
@@ -53,9 +52,8 @@ function modalHeader(title: React.ReactNode, subtitle: React.ReactNode) {
   )
 }
 
-/** Size and shape of the popup: a docked full-height panel, or a centred card. */
-function popupClass(side: boolean, maxWidth: NonNullable<ModalProps["maxWidth"]>, scrollBody: boolean): string {
-  if (side) return "flex h-svh min-w-0 flex-col gap-0 rounded-none border-l border-[var(--border-subtle)] p-0 sm:max-w-[480px]"
+/** Size and shape of the popup: a centred card. */
+function popupClass(maxWidth: NonNullable<ModalProps["maxWidth"]>, scrollBody: boolean): string {
   return cn(
     WIDTH_CLASSES[maxWidth],
     "flex min-w-0 flex-col gap-0 rounded-xl border border-[var(--border-subtle)] p-0",
@@ -79,8 +77,6 @@ export const Modal: React.FC<ModalProps> = ({
   scrollBody = false,
 }) => {
   const hasHeader = Boolean(title || subtitle)
-  const placement = useModalPlacement()
-  const side = placement === "side"
   // F7: the dialog takes focus when it opens and keeps Tab inside it.
   const focusTrapRef = useDialogFocusTrap()
 
@@ -89,8 +85,7 @@ export const Modal: React.FC<ModalProps> = ({
       <DialogContent
         ref={focusTrapRef}
         showCloseButton
-        placement={placement}
-        className={popupClass(side, maxWidth, scrollBody)}
+        className={popupClass(maxWidth, scrollBody)}
         style={{
           background: "var(--elevated)",
           color: "var(--text)",

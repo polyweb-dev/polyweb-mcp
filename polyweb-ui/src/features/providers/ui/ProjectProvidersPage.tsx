@@ -8,7 +8,6 @@ import { ApiError } from "@/shared/api/http"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import type { ScopedResource } from "@/shared/lib/useScopedResource"
 import { NotificationsContext } from "@/shared/notifications/context"
-import { ModalPlacementContext } from "@/shared/ui/modalPlacement"
 import { PageHeader } from "@/shared/ui/PageHeader"
 import type { RenderAddCapacity } from "../model/addCapacitySlot"
 import { useProjectProvidersController } from "../model/useProjectProvidersController"
@@ -30,13 +29,10 @@ function renderDialogs({ isOwner, dialog, projectId, projectName, missing, close
   renderAddCapacity: RenderAddCapacity
 }) {
   return <>
-    {/* Setting up a provider opens as a side panel beside the provider list. */}
-    <ModalPlacementContext.Provider value="side">
     {isOwner && dialog !== null && <ProjectCapacityDialog
       projectId={projectId} projectName={projectName} providers={missing}
       provider={dialog.type === "add" ? dialog.provider : undefined} pool={dialog.type === "edit" ? dialog.pool : undefined}
       onClose={close} onSaved={saved} renderAddCapacity={renderAddCapacity} />}
-    </ModalPlacementContext.Provider>
   </>
 }
 
@@ -44,7 +40,7 @@ function undoFailed(name: string) {
   return `${name} could not be added back. Add it again from Provider keys`
 }
 
-/** The confirmation toast after the side panel saves. */
+/** The confirmation toast after the dialog saves. */
 function savedMessage(dialog: Dialog | null) {
   if (dialog?.type === "edit") return `${providerTypeName(dialog.pool.provider_type)} limits saved`
   return dialog?.provider ? `${providerTypeName(dialog.provider)} turned on for this project` : "Provider turned on for this project"

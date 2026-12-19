@@ -4,7 +4,6 @@ import { cn } from "cn"
 
 import { Button } from "@/shared/ui/button"
 import { X } from "lucide-react"
-import type { ModalPlacement } from "./modalPlacement"
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />
@@ -44,10 +43,6 @@ const POPUP_TRANSITION_CLASS =
 const CENTER_POPUP_CLASS =
   "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-xs/relaxed text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
 
-/** A full-height panel docked to the right edge, sliding in from the side. */
-const SIDE_POPUP_CLASS =
-  "fixed top-0 right-0 bottom-0 z-50 grid w-full gap-4 bg-popover p-4 text-xs/relaxed text-popover-foreground duration-200 outline-none data-open:animate-in data-open:slide-in-from-right data-closed:animate-out data-closed:slide-out-to-right motion-reduce:animate-none motion-reduce:data-open:animate-none motion-reduce:data-closed:animate-none"
-
 /**
  * Low-level dialog surface for custom-positioned dialogs (such as the command
  * palette). Always pairs `DialogPortal` and `DialogOverlay` with a popup that
@@ -77,19 +72,17 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
-  placement = "center",
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean
-  placement?: ModalPlacement
 }) {
   return (
     <DialogPortal>
-      <DialogOverlay className={placement === "side" ? "bg-black/40 supports-backdrop-filter:backdrop-blur-none" : undefined} />
+      <DialogOverlay />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
-        data-placement={placement}
-        className={cn(placement === "side" ? SIDE_POPUP_CLASS : CENTER_POPUP_CLASS, className)}
+        data-placement="center"
+        className={cn(CENTER_POPUP_CLASS, className)}
         {...props}
       >
         {children}
