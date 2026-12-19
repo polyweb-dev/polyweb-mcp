@@ -22,6 +22,7 @@ class AdminToolset(StrEnum):
     AUTH, PROJECTS, MEMBERS, API_KEYS = "auth", "projects", "members", "api_keys"
     VAULT, POOLS, BINDINGS, PROVIDERS = "vault", "pools", "bindings", "providers"
     ROUTING, LIMITS, SETTINGS, CACHE = "routing", "limits", "settings", "cache"
+    MODELS = "models"
     OBSERVABILITY, RETENTION, SYSTEM = "observability", "retention", "system"
 
 
