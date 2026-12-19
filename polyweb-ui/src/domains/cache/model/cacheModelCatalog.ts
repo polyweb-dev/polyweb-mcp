@@ -20,10 +20,6 @@ const MOCK_CLASSIFIER_OPTION: SelectOption = { value: "systemone_mock", label: "
 export const classifierOptions = (current: ClassifierBackendKind | null): SelectOption[] =>
   current === "systemone_mock" ? [...BASE_CLASSIFIER_OPTIONS, MOCK_CLASSIFIER_OPTION] : BASE_CLASSIFIER_OPTIONS
 
-const labelOf = (options: readonly SelectOption[], value: string): string => options.find((o) => o.value === value)?.label ?? value
-export const rerankBackendLabel = (backend: RerankBackendKind): string => labelOf(RERANK_BACKEND_OPTIONS, backend)
-export const classifierBackendLabel = (backend: ClassifierBackendKind): string => labelOf([...BASE_CLASSIFIER_OPTIONS, MOCK_CLASSIFIER_OPTION], backend)
-
 /** An optional template: applying it pre-fills fields that stay freely editable afterwards. */
 export interface CachePreset<TPatch> { id: string; label: string; description: string; patch: TPatch }
 
