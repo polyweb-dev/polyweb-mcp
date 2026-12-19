@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react"
-import { useSearchParams } from "react-router"
+import { useNavigate, useSearchParams } from "react-router"
 
 const TRACE_PARAM = "trace"
 
@@ -14,22 +14,29 @@ interface TraceOpener {
  * Activity page is a link to that trace: opening one writes it, closing
  * removes it, and arriving with it opens that trace. The link only works for
  * people who can already read this project's activity.
+ *
+ * Opening a trace adds a history entry, so browser Back closes it and stays
+ * on Activity; closing it from the page goes back over that entry. A trace
+ * opened from a pasted link, or opened over another trace, replaces instead.
  */
 export function useTraceLink(controller: TraceOpener) {
   const [params, setParams] = useSearchParams()
+  const navigate = useNavigate()
   // `?trace=` and `?trace=%20` name no trace.
   const linked = params.get(TRACE_PARAM)?.trim() || null
   const { openTrace, closeTrace } = controller
   const selectedId = controller.selection?.traceId ?? null
 
-  const writeParam = useCallback((traceId: string | null) => {
+  const writeParam = useCallback((traceId: string | null, push = false) => {
     setParams((current) => {
       const next = new URLSearchParams(current)
       if (traceId === null) next.delete(TRACE_PARAM)
       else next.set(TRACE_PARAM, traceId)
       return next
-    }, { replace: true })
+    }, { replace: !push })
   }, [setParams])
+  // Whether the current history entry is one `open` pushed.
+  const pushed = useRef(false)
 
   // Only a new link opens a trace; a close clears the selection before the
   // URL drops the id, and must not reopen it in between.
@@ -48,13 +55,16 @@ export function useTraceLink(controller: TraceOpener) {
   useEffect(() => {
     const before = seen.current
     seen.current = linked
+    if (before !== null && linked === null) pushed.current = false
     if (before !== null && linked === null && selectedId !== null) closeTrace()
   }, [linked, selectedId, closeTrace])
 
   const open = useCallback((traceId: string, providerSpanId?: string) => {
     handled.current = traceId
     openTrace(traceId, providerSpanId)
-    writeParam(traceId)
+    const push = linkedRef.current === null
+    if (push) pushed.current = true
+    writeParam(traceId, push)
   }, [openTrace, writeParam])
 
   const close = useCallback(() => {
@@ -62,8 +72,11 @@ export function useTraceLink(controller: TraceOpener) {
     handled.current = linkedRef.current
     seen.current = null
     closeTrace()
-    writeParam(null)
-  }, [closeTrace, writeParam])
+    if (pushed.current) {
+      pushed.current = false
+      void navigate(-1)
+    } else writeParam(null)
+  }, [closeTrace, navigate, writeParam])
 
   return { open, close }
 }

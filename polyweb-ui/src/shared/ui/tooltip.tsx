@@ -14,8 +14,15 @@ function TooltipProvider({
   )
 }
 
-function Tooltip({ ...props }: TooltipPrimitive.Root.Props) {
-  return <TooltipPrimitive.Root data-slot="tooltip" {...props} />
+/**
+ * A tooltip is a hint, never a layer of its own: Escape closes it and still
+ * reaches the dialog or panel around it, so one press closes both.
+ */
+function Tooltip({ onOpenChange, ...props }: TooltipPrimitive.Root.Props) {
+  return <TooltipPrimitive.Root data-slot="tooltip" {...props} onOpenChange={(open, details) => {
+    if (details.reason === "escape-key") details.allowPropagation()
+    onOpenChange?.(open, details)
+  }} />
 }
 
 function TooltipTrigger({ ...props }: TooltipPrimitive.Trigger.Props) {
