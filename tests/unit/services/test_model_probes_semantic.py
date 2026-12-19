@@ -134,11 +134,7 @@ async def test_semantic_probes_embedding_rerank_decisions_and_fastembed(
         empty_v = await sem._probe_embedding(
             emb_b, secret, True, query="empty-vec", http_client=http
         )
-        assert (
-            empty_v.ok is False
-            and empty_v.error
-            and "embedding probe failed" in empty_v.error.lower()
-        )
+        assert empty_v.ok is False and empty_v.error and "empty" in empty_v.error.lower()
 
         # Backend none & unsupported protocol return clean ok=False without raising.
         none_emb = await sem._probe_embedding(
@@ -206,6 +202,7 @@ async def test_semantic_probes_embedding_rerank_decisions_and_fastembed(
         assert c_out.ok is True and c_out.score == pytest.approx(0.88)
         assert c_out.details is not None and secret not in c_out.details
         assert c_out.decision is not None and secret not in str(c_out.decision)
+        assert "too-deep" not in str(c_out.decision) and "[TRUNCATED]" in str(c_out.decision)
 
         # Redirect and oversized response in custom decisions probe fail cleanly.
         redir_out = await sem._probe_decisions(
