@@ -12,7 +12,9 @@ export function BulkProjectField({ eligible, hasProjects, hasSelection, projectI
   locked: boolean
   onChange: (projectId: string) => void
 }) {
-  const stale = projectId !== "" && !eligible.some((entry) => entry.id === projectId)
+  // A stale choice is only worth pointing at while another project could be
+  // picked; with none eligible, the paragraph below says why on its own.
+  const stale = projectId !== "" && eligible.length > 0 && !eligible.some((entry) => entry.id === projectId)
   return <>
     <Field id="bulk-project" label="Project" hint="Only projects where you are the provider owner">
       <Select id="bulk-project" value={projectId} onValueChange={onChange} disabled={locked}

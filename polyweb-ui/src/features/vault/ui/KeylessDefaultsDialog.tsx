@@ -62,7 +62,7 @@ export function KeylessDefaultsDialog({ rows, projects, initialProjectId, onClos
         )}
         {run.error && <p role="alert" className="fs-field-error">{run.error}</p>}
         <BulkDialogActions
-          attempted={attempted}
+          settled={run.settled}
           canRetry={run.retryable}
           pending={run.pending}
           canSave={projectId !== "" && supported.length > 0}

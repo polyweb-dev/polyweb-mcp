@@ -54,6 +54,10 @@ export function useProvisionRun({ mode, rows, projects, providerTypes, projectId
   const [outcomes, setOutcomes] = useState<ProviderOutcome[]>([])
   const [created, setCreated] = useState<BulkVaultRow[] | null>(null)
   const [pending, setPending] = useState(false)
+  // A run publishes one outcome per provider as it goes, so the presence of
+  // outcomes cannot tell a finished run from one still in flight. This latches
+  // when a run ends, so the footer never changes shape mid-run.
+  const [settled, setSettled] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const planning = created ?? rows
 
@@ -78,6 +82,7 @@ export function useProvisionRun({ mode, rows, projects, providerTypes, projectId
       else setError(outcomeError(latest))
     } finally {
       setPending(false)
+      setSettled(true)
     }
   }
 
@@ -90,5 +95,5 @@ export function useProvisionRun({ mode, rows, projects, providerTypes, projectId
 
   /** Whether Retry remaining can change anything: some blocked write may succeed now. */
   const retryable = outcomes.some((outcome) => outcome.status === "blocked" && outcome.retryable === true)
-  return { outcomes, planning, pending, error, retryable, save, dismiss }
+  return { outcomes, planning, pending, settled, error, retryable, save, dismiss }
 }

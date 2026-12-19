@@ -341,3 +341,41 @@ describe("Follow-up repro: Share keys with a project (UX redesign #252/#262)", (
     expect(screen.getByText("No project allows every selected provider. Clear some providers to see more projects")).toBeInTheDocument()
   })
 })
+
+describe("BulkPoolsDialog footer during a multi-provider run", () => {
+  it("keeps the pending create button while a later provider is still in flight", async () => {
+    const user = userEvent.setup()
+    // The first provider's pool resolves at once; the second is held open, so
+    // the run has one published outcome while a write is still pending.
+    let releaseSecond: (() => void) | undefined
+    const held = new Promise<void>((resolve) => { releaseSecond = resolve })
+    let call = 0
+    api.createKeyPool.mockImplementation(async (keyId: string, input: { label: string; project_id: string }) => {
+      call += 1
+      if (call === 2) await held
+      return keyPool({ credential_id: keyId, label: input.label, project_id: input.project_id })
+    })
+
+    render(<BulkPoolsDialog rows={rowsOf(
+      { key: vaultKey({ id: "k-brave", provider_type: "brave", label: "Brave key" }), pools: [] },
+      { key: vaultKey({ id: "k-keenable", provider_type: "keenable", label: "Keenable key", auth_mode: "keyless", capacity: null }), pools: [] },
+    )} projects={projects} onClose={vi.fn()} onSaved={vi.fn()} />)
+    await user.click(screen.getByRole("combobox", { name: "Project" }))
+    await user.click(await screen.findByRole("option", { name: "Alpha" }))
+    await user.click(screen.getByRole("button", { name: "Share 2 keys" }))
+
+    // Brave has already produced its outcome line, so `attempted` is true.
+    await waitFor(() => expect(screen.getByText(/Brave Search: set up as/)).toBeInTheDocument())
+    // The footer must not settle yet: the submit button stays mounted showing
+    // its pending label, and the dismiss button is still Cancel, not Done.
+    const saving = screen.getByRole("button", { name: "Saving…" })
+    expect(saving).toBeDisabled()
+    expect(saving).toHaveAttribute("aria-busy", "true")
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Done" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Retry remaining" })).not.toBeInTheDocument()
+
+    releaseSecond?.()
+    await waitFor(() => expect(api.createKeyPool).toHaveBeenCalledTimes(2))
+  })
+})
