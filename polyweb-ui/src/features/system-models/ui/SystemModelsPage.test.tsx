@@ -72,4 +72,27 @@ describe("SystemModelsPage shell", () => {
     await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
     expect(await screen.findByRole("alert")).toHaveTextContent(/do not have permission/i)
   })
+
+  it("disables save during refresh and surfaces post-save refresh failure", async () => {
+    let getCount = 0
+    const deferred: { resolve?: (res: Response) => void } = {}
+    installFetchStub((req) => {
+      if (req.method === "PUT") return ok({ ...SYSTEM_PAYLOAD, revision: 2, allow_private_endpoints: false })
+      getCount += 1
+      if (getCount === 1) return ok(SYSTEM_PAYLOAD)
+      return new Promise<Response>((resolve) => { deferred.resolve = resolve })
+    })
+    render(<SystemModelsPage />)
+    expect(await screen.findByText("OpenRouter · baai/bge-m3")).toBeInTheDocument()
+    const toggle = screen.getByRole("switch", { name: /Allow private network endpoints/i })
+    await userEvent.click(toggle)
+    await userEvent.click(screen.getByRole("button", { name: /Save changes/i }))
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"))
+
+    await userEvent.click(toggle)
+    await userEvent.click(screen.getByRole("button", { name: /Refresh/i }))
+    expect(screen.getByRole("button", { name: /Saving|Save changes/i })).toBeDisabled()
+    deferred.resolve?.(err(503, { detail: "unavailable" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not be refreshed/i)
+  })
 })
