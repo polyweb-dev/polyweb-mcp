@@ -50,8 +50,13 @@ function draftSignature(capability: ActiveCapability, draft: BindingDraft, proje
 /** Interactive studio for one capability: run the draft binding against sample input and read the result. */
 export function CapabilityTester({ idPrefix, capability, draft, projectId = null, disabled = false }: CapabilityTesterProps) {
   const sig = draftSignature(capability, draft, projectId)
+  const [prevSig, setPrevSig] = useState(sig)
   const [query, setQuery] = useState(""), [lines, setLines] = useState("")
   const [state, setState] = useState<TestState>({ kind: "idle", sig })
+  if (prevSig !== sig) {
+    setPrevSig(sig)
+    setState({ kind: "idle", sig })
+  }
   const seqRef = useRef(0), abortRef = useRef<AbortController | null>(null)
   const active = state.sig === sig ? state : { kind: "idle" as const, sig }
   const copy = COPY[capability], running = active.kind === "running", locked = disabled || running

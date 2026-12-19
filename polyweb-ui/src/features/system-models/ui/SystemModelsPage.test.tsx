@@ -286,4 +286,22 @@ describe("SystemModelsPage save safety", () => {
     expect(await screen.findByText("Fix the highlighted fields before saving")).toBeInTheDocument()
     expect(stub.requests.some((r) => r.method === "PUT")).toBe(false)
   })
+
+  it("recovers from an initial config load 500 via Retry and resets unsaved edits on Discard", async () => {
+    let gets = 0
+    installModelsStub({ config: () => (++gets === 1 ? err(500, { detail: "down" }) : ok(systemModelsFixture())) })
+    const user = userEvent.setup()
+    render(<SystemModelsPage />)
+    expect(await screen.findByText("Could not load model settings")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByRole("tab", { name: /Embeddings/ })).toBeInTheDocument()
+
+    const toggle = screen.getByRole("switch", { name: "Allow private network endpoints" })
+    expect(toggle).toHaveAttribute("aria-checked", "true")
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute("aria-checked", "false")
+    await user.click(within(screen.getByRole("region", { name: "Unsaved changes" })).getByRole("button", { name: "Discard" }))
+    expect(toggle).toHaveAttribute("aria-checked", "true")
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).not.toBeInTheDocument()
+  })
 })

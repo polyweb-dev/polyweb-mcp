@@ -11,8 +11,8 @@ function renderFacts(result: ModelConnectionTestResponse) {
       {result.score !== null && <span className="tnum"><span className="text-[var(--muted)]">Score </span><span className="font-medium text-[var(--text-strong)]">{result.score.toFixed(4)}</span></span>}
       {rows.length > 0 && (
         <dl aria-label="Decision" className="flex basis-full flex-wrap gap-x-5 gap-y-1">
-          {rows.map(([label, value]) => (
-            <div key={label} className="flex gap-1.5"><dt className="text-[var(--muted)]">{label}</dt><dd className="text-[var(--text-strong)]">{value}</dd></div>
+          {rows.map(([label, value], index) => (
+            <div key={`${label}-${index}`} className="flex gap-1.5"><dt className="text-[var(--muted)]">{label}</dt><dd className="text-[var(--text-strong)]">{value}</dd></div>
           ))}
         </dl>
       )}
