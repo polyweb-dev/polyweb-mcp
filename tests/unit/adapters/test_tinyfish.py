@@ -226,6 +226,8 @@ async def test_search_respects_request_limit() -> None:
         SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="multi", limit=2)
     )
     assert len(response.results) == 2
+    # The count of what was returned, not the upstream page total of 5.
+    assert response.total_results == 2
     assert response.results[0].title == "Result 1"
     assert response.results[1].title == "Result 2"
 
@@ -644,7 +646,7 @@ async def test_search_empty_list_returns_success_without_error_metadata() -> Non
             ["https://example.com/item"],
             [1],
             50,
-            50,
+            1,
         ),
         (
             10,
