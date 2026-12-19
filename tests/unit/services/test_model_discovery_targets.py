@@ -105,6 +105,18 @@ def test_all_remote_presets_target_urls(
     target = tgt._build_catalog_target(preset, cap, url, key)
     assert target.unsupported_reason is None
     assert target.endpoint_url == want_ep
+    if preset == "google_gemini":
+        assert target.headers == {"Accept": "application/json", "x-goog-api-key": "g"}
+        assert "Authorization" not in target.headers
+        assert "key=" not in target.endpoint_url
+    elif key is not None:
+        assert target.headers == {"Accept": "application/json", "Authorization": f"Bearer {key}"}
+    else:
+        assert target.headers == {"Accept": "application/json"}
+    if preset == "ollama":
+        assert target.fallback_url == "http://localhost:11434/v1/models"
+    elif preset == "local_systemone":
+        assert target.fallback_url is None
 
 
 def test_target_validation_unsupported_presets_and_header_guards() -> None:
@@ -124,6 +136,12 @@ def test_target_validation_unsupported_presets_and_header_guards() -> None:
     assert blank_gem.headers == {"Accept": "application/json"}
     with pytest.raises(ValueError):
         tgt._build_catalog_target("openai", "llm", "https://api.openai.com/v1", "bad\r\nkey")
+    with pytest.raises(ValueError):
+        tgt._build_catalog_target("google_gemini", "llm", _GEMINI_BASE, "bad\r\nkey")
+    coh_compat = tgt._build_catalog_target(
+        "cohere", "llm", "https://api.cohere.com/compatibility/v1/models", "c"
+    )
+    assert coh_compat.endpoint_url == "https://api.cohere.com/v1/models?endpoint=chat"
     with pytest.raises(ValueError):
         tgt._build_catalog_target("custom", "llm", "ftp://evil.example", None)
     with pytest.raises(ValueError):

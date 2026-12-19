@@ -160,6 +160,7 @@ def _cohere_target(
     root = _strip_suffixes(
         base_url,
         (
+            "/compatibility/v1/models",
             "/compatibility/v1",
             "/compatibility",
             "/v1/models",
