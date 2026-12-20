@@ -896,13 +896,24 @@ def _trace_events(events_json: str) -> list[TraceEventDetail]:
     return events
 
 
+def _is_cached_usage_metadata(raw: object) -> bool:
+    if not isinstance(raw, str) or '"cached"' not in raw:
+        return False
+    try:
+        return isinstance(data := json.loads(raw), dict) and data.get("cached") is True
+    except ValueError:
+        return False
+
+
 def _decode_usage_row(
     row: Row[Any],
 ) -> tuple[str, UsageOperation, Decimal, UnitKind | None, Decimal | None, bool] | None:
     units = Decimal(str(row.units))
     if (
-        row.status == UsageStatus.FAILURE.value and units == 0
-    ) or row.provider == AGGREGATED_PROVIDER:
+        (row.status == UsageStatus.FAILURE.value and units == 0)
+        or row.provider == AGGREGATED_PROVIDER
+        or _is_cached_usage_metadata(row.metadata_json)
+    ):
         return None
     kind_str = _optional_enum_str(row.unit_kind, UnitKind)
     kind = UnitKind(kind_str) if kind_str is not None else None
@@ -1688,15 +1699,15 @@ class SQLiteRepository:
         """Read one project's windowed totals and analytics rows in a single indexed scan."""
 
         u = UsageEventRow
-        cols = (u.provider, u.operation, u.units, u.status, u.unit_kind, u.cost_usd, u.cost_source)
-        preds = [u.project_id == str(project_id)]
+        c = (u.provider, u.operation, u.units, u.status, u.unit_kind, u.cost_usd, u.cost_source)
+        p = [u.project_id == str(project_id)]
         if provider is not None:
-            preds.append(u.provider == provider)
+            p.append(u.provider == provider)
         if since is not None:
-            preds.append(u.observed_at >= _timestamp(since))
+            p.append(u.observed_at >= _timestamp(since))
         if until is not None:
-            preds.append(u.observed_at <= _timestamp(until))
-        stmt = select(*cols, u.observed_at).where(*preds).order_by(u.observed_at.asc(), u.id.asc())
+            p.append(u.observed_at <= _timestamp(until))
+        stmt = select(*c, u.metadata_json, u.observed_at).where(*p).order_by(u.observed_at, u.id)
         async with self._session_factory() as session:
             rows = (await session.execute(stmt)).all()
         analytics: list[UsageAnalyticsRow] = []
@@ -1752,6 +1763,7 @@ class SQLiteRepository:
             UsageEventRow.unit_kind,
             UsageEventRow.cost_usd,
             UsageEventRow.cost_source,
+            UsageEventRow.metadata_json,
         )
         if scope is not None:
             statement = statement.where(scope)

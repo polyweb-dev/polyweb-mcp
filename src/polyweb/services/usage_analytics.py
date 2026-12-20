@@ -117,9 +117,7 @@ def build_usage_analytics(
     ops: dict[UsageOperation, _Acc] = {}
     buckets: dict[datetime, tuple[_Acc, dict[str, _Acc]]] = {}
     for r in rows:
-        priced = r.cost_usd
-        if priced is None and r.unit_kind is UnitKind.USD:
-            priced = r.units
+        priced = r.units if r.cost_usd is None and r.unit_kind is UnitKind.USD else r.cost_usd
         cost = priced if priced is not None else _ZERO
         unpriced += int(priced is None and r.unit_kind is not UnitKind.FREE)
         est = est or (r.cost_usd is not None and r.cost_estimated)
