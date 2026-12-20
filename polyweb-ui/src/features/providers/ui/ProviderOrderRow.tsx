@@ -87,9 +87,12 @@ function operationEnabled(props: ProviderOrderRowProps): boolean {
   return props.poolOperations?.includes(props.operation) ?? false
 }
 
-function rowClassName(dragging: boolean | undefined, target: boolean): string {
+function rowClassName(dragging: boolean | undefined, target: boolean, inOrder: boolean): string {
   const state = dragging ? "relative bg-[var(--raised)] shadow-lg" : target ? "shadow-[inset_0_2px_0_var(--signal)]" : ""
-  return `h-[46px] ${state}`
+  // Out of the order reads as greyed, but only the text: the switch is what
+  // puts the provider back, so it keeps the contrast the off state just won.
+  const muted = inOrder ? "" : "text-[var(--muted)] [&_td]:opacity-80 [&_[role=switch]]:opacity-100"
+  return `h-[46px] ${state} ${muted}`
 }
 
 function healthCell(provider: ProviderTypeView | undefined) {
@@ -102,7 +105,7 @@ export function ProviderOrderRow(props: ProviderOrderRowProps) {
   const enabled = operationEnabled(props)
   return (
     <tr data-provider={item.provider} onDragOver={props.ranked ? props.onDragOver : undefined} onDrop={props.ranked ? props.onDrop : undefined}
-      className={rowClassName(dragging, target)}>
+      className={rowClassName(dragging, target, props.inOrder !== false)}>
       <td>{props.ranked ? <ReorderHandle label={item.name} rank={index + 1} count={count} canEdit={canConfigure}
         pending={pending} onMove={props.onMove} onDragStart={props.onDragStart} onDragEnd={props.onDragEnd} />
         : <span aria-label="Not in dispatch order" className="text-[var(--muted)]">—</span>}</td>

@@ -243,6 +243,12 @@ describe("Provider order section", () => {
     // No rank, and it cannot be dragged into one.
     expect(within(excluded).getByLabelText("Not in dispatch order")).toBeInTheDocument()
     expect(within(excluded).queryByLabelText(/Drag .* priority/)).toBeNull()
+    // A divider opens the group, inside the table, and the row reads as greyed.
+    const divider = within(table).getByText("Not in this order").closest("tr")
+    expect(divider?.closest("table")).toBe(table)
+    expect(excluded.className).toContain("text-[var(--muted)]")
+    // The switch is the way back into the order, so it is not dimmed with the row.
+    expect(excluded.className).toContain("[&_[role=switch]]:opacity-100")
     // The old loose block is gone.
     expect(screen.queryByText("Not in this order:")).not.toBeInTheDocument()
     expect(screen.queryByText(/Not in this list/)).not.toBeInTheDocument()

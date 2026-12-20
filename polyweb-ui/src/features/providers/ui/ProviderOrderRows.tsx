@@ -1,3 +1,4 @@
+import { Fragment } from "react"
 import type { OrderOperation, OrderProvider, OperationOrder } from "@/domains/routing"
 import { useDragReorder } from "@/shared/lib/useDragReorder"
 import { useFlipReorder } from "@/shared/ui/useFlipReorder"
@@ -30,6 +31,7 @@ export function ProviderOrderRows(props: {
   const displayed = [...enabled, ...disabled, ...outside]
   const tbody = useFlipReorder(displayed.map((item) => item.provider).join("|"))
   const inOrderCount = enabled.length + disabled.length
+  const colCount = showOperation ? 7 : 6
   return (
     <div className="fs-panel relative min-w-0 overflow-x-auto" onDragLeave={drag.leaveList}>
       <table aria-label={`${operation === "search" ? "Search" : "Fetch"} provider order`} className="fs-table table-fixed min-w-[1080px]">
@@ -45,7 +47,16 @@ export function ProviderOrderRows(props: {
         </tr></thead>
         <tbody ref={tbody}>
           {displayed.map((item, index) => {
-            return <ProviderOrderRow key={item.provider} item={item} provider={context.providers.find((provider) => provider.providerType === item.provider)} operation={operation} index={index}
+            // A labelled divider opens the out-of-order group, so the break is
+            // explicit inside the table instead of a list trailing below it.
+            const divider = index === inOrderCount && outside.length > 0
+              ? <tr key="outside-divider" aria-hidden="true" className="border-t border-[var(--border-subtle)]">
+                  <td colSpan={colCount} className="bg-[var(--raised)] py-1.5 text-[12px] text-[var(--muted)]">
+                    Not in this order
+                  </td>
+                </tr>
+              : null
+            return <Fragment key={item.provider}>{divider}<ProviderOrderRow item={item} provider={context.providers.find((provider) => provider.providerType === item.provider)} operation={operation} index={index}
               count={enabled.length} ranked={index < enabled.length} canConfigure={context.canConfigure} pending={pending || Boolean(context.operationPending)}
               target={drag.targetId === item.provider} dragging={drag.draggingId === item.provider} canEditSystem={context.canEditSystem} pool={context.renderPool?.(item, operation)} menu={context.renderMenu?.(item)}
               poolOperations={context.poolOperations?.(item.provider)} isOwner={context.isOwner} showOperation={showOperation}
@@ -53,7 +64,7 @@ export function ProviderOrderRows(props: {
               onToggle={(enabled) => context.changePoolOperation?.(item.provider, operation, enabled)}
               onMove={(direction) => { const target = enabled[index + (direction === "up" ? -1 : 1)]; if (target) void move(item.provider, target.provider) }}
               onDragStart={(event) => drag.startDrag(item.provider, event)} onDragEnd={drag.clearDrag}
-              onDragOver={(event) => drag.dragOver(item.provider, event)} onDrop={(event) => drag.drop(item.provider, event)} />
+              onDragOver={(event) => drag.dragOver(item.provider, event)} onDrop={(event) => drag.drop(item.provider, event)} /></Fragment>
           })}
         </tbody>
       </table>
