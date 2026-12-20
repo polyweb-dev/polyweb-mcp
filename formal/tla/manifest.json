@@ -216,6 +216,9 @@
           "update_system_cache_config",
           "sync_system_cache_vector_in_session",
           "resolve_probe_secret"
+        ],
+        "src/polyweb/services/storage_admin.py": [
+          "StorageAdminService.update_config"
         ]
       }
     },
@@ -439,6 +442,12 @@
         {
           "path": "src/polyweb/services/model_registry_bridge.py",
           "caller": "_commit_ns",
+          "status": "modeled",
+          "model": "VaultCAS"
+        },
+        {
+          "path": "src/polyweb/services/storage_admin.py",
+          "caller": "StorageAdminService.update_config._tx",
           "status": "modeled",
           "model": "VaultCAS"
         }

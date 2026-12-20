@@ -50,6 +50,7 @@ when:
         - "src/polyweb/services/release_updater.py"
         - "src/polyweb/services/secret_slots.py"
         - "src/polyweb/services/settings.py"
+        - "src/polyweb/services/storage_admin.py"
 
 steps:
   formal-tla:
