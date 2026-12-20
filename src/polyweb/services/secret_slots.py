@@ -57,6 +57,7 @@ class PreparedVaultPlan:
     prev_rev: int
     next_rev: int
     encrypted_writes: Mapping[str, PreEncryptedSecretSlot]
+    explicit_write_slots: frozenset[str] = frozenset()
     copy_forward_slots: frozenset[str] = frozenset()
     known_empty_slots: frozenset[str] = frozenset()
 
@@ -163,9 +164,7 @@ class SecretSlotService:
         plan: dict[str, tuple[str | None, bool]] = {}
         bump = False
         for slot, raw_val, wants_tomb in raw_plan:
-            if (val := clean_secret(raw_val)) is not None:
-                plan[slot], bump = (val, False), True
-            elif wants_tomb:
+            if wants_tomb:
                 old = slot_fn(slot, prev_rev)
                 if self._store is None:
                     if await has_active_secret_slot_row(s, old):
@@ -179,6 +178,8 @@ class SecretSlotService:
                         else clean_secret(await tx.get_in_session(s, old)) is not None
                     )
                 plan[slot], bump = (None, has), bump or has
+            elif (val := clean_secret(raw_val)) is not None:
+                plan[slot], bump = (val, False), True
             else:
                 plan[slot] = (None, False)
         return plan, bump
@@ -195,7 +196,8 @@ class SecretSlotService:
         """Pre-encrypt new and copy-forward payloads BEFORE opening ``BEGIN IMMEDIATE``."""
         if not isinstance(self._store, PreEncryptingSecretStore):
             return PreparedVaultPlan(prev_rev, next_rev, {})
-        enc, copied, empty = dict[str, PreEncryptedSecretSlot](), set[str](), set[str]()
+        enc, explicit = dict[str, PreEncryptedSecretSlot](), set[str]()
+        copied, empty = set[str](), set[str]()
         for slot in slots:
             val, tomb = plan[slot]
             if tomb:
@@ -203,12 +205,15 @@ class SecretSlotService:
             new_slot = slot_fn(slot, next_rev)
             if val is not None:
                 enc[new_slot] = self._store.encrypt_slot(new_slot, val)
+                explicit.add(slot)
             elif (old := clean_secret(await self._store.get(slot_fn(slot, prev_rev)))) is not None:
                 enc[new_slot] = self._store.encrypt_slot(new_slot, old)
                 copied.add(slot)
             else:
                 empty.add(slot)
-        return PreparedVaultPlan(prev_rev, next_rev, enc, frozenset(copied), frozenset(empty))
+        return PreparedVaultPlan(
+            prev_rev, next_rev, enc, frozenset(explicit), frozenset(copied), frozenset(empty)
+        )
 
     async def apply_plan_in_session(
         self,
@@ -238,6 +243,7 @@ class SecretSlotService:
             elif val is not None:
                 if (
                     use_p
+                    and slot in use_p.explicit_write_slots
                     and isinstance(st, PreEncryptingSecretStore)
                     and (pre := use_p.encrypted_writes.get(new))
                 ):

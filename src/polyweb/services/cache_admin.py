@@ -17,9 +17,8 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
-from ipaddress import ip_address
 from typing import Final
-from urllib.parse import SplitResult, quote, urlsplit
+from urllib.parse import quote
 from uuid import UUID
 
 from pydantic import SecretStr
@@ -95,7 +94,6 @@ _AUTH_RE: Final[re.Pattern[str]] = re.compile(
     r")"
 )
 _CTRL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
-_BAD_ORIGIN_CHAR_RE: Final[re.Pattern[str]] = re.compile(r"[\s?#\\\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _TRACEBACK_RE: Final[re.Pattern[str]] = re.compile(r"(?i)traceback\s*\(most recent call last\).*")
 _PCT_HEX_RE: Final[re.Pattern[str]] = re.compile(r"%[0-9A-F]{2}")
 
@@ -144,52 +142,8 @@ def project_slot_url(cfg: pm.ProjectCacheModelOverrides, slot: str) -> str | Non
     return DEFAULT_OPENROUTER_BASE_URL if slot == "classifier" and raw is None else raw
 
 
-def _normalize_origin_host(raw: str) -> str | None:
-    host = raw.strip().strip("[]")
-    if not host:
-        return None
-    if not host.isascii():
-        try:
-            host = host.encode("idna").decode("ascii")
-        except UnicodeError:
-            return None
-    cleaned = host.rstrip(".").lower()
-    if not cleaned:
-        return None
-    try:
-        return str(ip_address(cleaned))
-    except ValueError:
-        return cleaned
-
-
-def _parse_origin_port(parsed: SplitResult, scheme: str) -> int | None:
-    if "@" in parsed.netloc or "%" in parsed.netloc or parsed.netloc.endswith(":"):
-        return None
-    try:
-        port = parsed.port
-    except ValueError:
-        return None
-    if port == 0:
-        return None
-    if port is not None:
-        return port
-    return 443 if scheme == "https" else 80
-
-
 def _normalized_origin(url: str | None) -> _Origin | None:
-    cleaned = url.strip() if url else ""
-    if not cleaned or _BAD_ORIGIN_CHAR_RE.search(cleaned):
-        return None
-    try:
-        parsed = urlsplit(cleaned)
-    except ValueError:
-        return None
-    scheme = parsed.scheme.lower()
-    if scheme not in ("http", "https"):
-        return None
-    port = _parse_origin_port(parsed, scheme)
-    host = _normalize_origin_host(parsed.hostname or "")
-    return (scheme, host, port) if port is not None and host is not None else None
+    return cm.cache_endpoint_origin_parts(url)
 
 
 def slot_url(cfg: sm.SystemCacheDefaults, slot: str) -> str | None:

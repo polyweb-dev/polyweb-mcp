@@ -100,14 +100,21 @@ async def test_prepare_apply_resolve_and_same_origin_secret(
     fake_s = cast(AsyncSession, object())
     slots = ("sql_password", "otel_api_key", "otel_auth_headers")
 
-    # Empty slot clear does not trigger a spurious vault_revision bump.
+    # Empty slot clear does not trigger a spurious vault_revision bump; delete wins over write.
     eff, bump = await svc.resolve_plan_in_session(
+        fake_s,
+        [("sql_password", None, True), ("otel_api_key", "ignored", True)],
+        prev_rev=0,
+        slot_fn=_slot_fn,
+    )
+    assert eff == {"sql_password": (None, False), "otel_api_key": (None, True)} and bump
+    eff0, bump0 = await svc.resolve_plan_in_session(
         fake_s,
         [("sql_password", None, True), ("otel_api_key", None, False)],
         prev_rev=0,
         slot_fn=_slot_fn,
     )
-    assert eff == {"sql_password": (None, False), "otel_api_key": (None, False)} and not bump
+    assert eff0 == {"sql_password": (None, False), "otel_api_key": (None, False)} and not bump0
 
     # Rotate sql_password, copy-forward otel_api_key, leave otel_auth_headers empty.
     plan = {
@@ -129,6 +136,28 @@ async def test_prepare_apply_resolve_and_same_origin_secret(
     assert await svc.read_slot("storage.sql_password.r1") == "pw-new"
     assert await svc.read_slot("storage.otel_api_key.r1") == "otel-k0"
     assert await svc.slot_configured("storage.otel_auth_headers.r1") is False
+
+    # Divergent explicit write never consumes a copy-forward pre-encrypted envelope.
+    div_vault = _PreEncVault({"storage.otel_api_key.r0": "otel-k0"})
+    div_svc = ss.SecretSlotService(div_vault)
+    div_prep = await div_svc.prepare_plan(
+        {"otel_api_key": (None, False)},
+        prev_rev=0,
+        next_rev=1,
+        slots=("otel_api_key",),
+        slot_fn=_slot_fn,
+    )
+    await div_svc.apply_plan_in_session(
+        fake_s,
+        {"otel_api_key": ("otel-explicit", False)},
+        prev_rev=0,
+        next_rev=1,
+        slots=("otel_api_key",),
+        slot_fn=_slot_fn,
+        prepared=div_prep,
+    )
+    assert div_vault.pre_writes == [] and div_vault.inline_writes == ["storage.otel_api_key.r1"]
+    assert await div_svc.read_slot("storage.otel_api_key.r1") == "otel-explicit"
 
     # Same-origin probe secret guard: inline wins, same origin loads, cross-origin/None fail closed.
     assert (

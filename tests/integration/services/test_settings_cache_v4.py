@@ -736,7 +736,7 @@ async def test_foundation_vault_cas_invariants_multi_ns_tx_and_pre_encryption(
 
     import os
 
-    from pydantic import SecretStr
+    from pydantic import SecretStr, ValidationError
 
     from polyweb.infrastructure.cryptography import MasterKey, SecretCodec
     from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore, SecretSlotConflict
@@ -755,7 +755,9 @@ async def test_foundation_vault_cas_invariants_multi_ns_tx_and_pre_encryption(
         codec = SecretCodec(MasterKey(os.urandom(32)))
         store = EncryptedDbSecretStore(boot.repository, codec)
 
-        # 1) B1 invariant: bumping vault_revision without a before_commit hook is rejected.
+        # 1) B1 invariant + StrictInt wire guard on expected_revision.
+        with pytest.raises(ValidationError):
+            SystemSettingsUpdate(expected_revision=True)
         with pytest.raises(SettingsValidationError, match="before_commit"):
             await service.update_system_settings(
                 admin,
@@ -964,6 +966,84 @@ async def test_foundation_vault_cas_invariants_multi_ns_tx_and_pre_encryption(
                 expected_revision=0,
                 expected_revisions={"models": 1},
                 transform=_noop_proj_tx,
+            )
+
+        # 5) Raw cas_namespace_in_session reserves SETTINGS_NAMESPACE and rejects blank names.
+        for bad_ns in (SETTINGS_NAMESPACE, "", " storage "):
+
+            async def _bad_cas(session: AsyncSession, _ns: str = bad_ns) -> None:
+                await service.cas_namespace_in_session(
+                    session, namespace=_ns, schema_version=1, document={}, expected_revision=0
+                )
+
+            with pytest.raises(SettingsValidationError):
+                await service.run_system_transaction(admin, _bad_cas)
+
+        # 6) IDNA 2008 origin separation + corrupt-repair active-secret origin guard.
+        idn_cfg = SystemCacheDefaults(
+            backend=CacheBackendKind.QDRANT,
+            qdrant_url="https://strasse.example:6333",
+        )
+        r_idn = await ca.update_system_cache_config(
+            boot.repository,
+            store,
+            admin,
+            CacheSystemConfigUpdate(
+                expected_revision=4,
+                config=idn_cfg,
+                qdrant_api_key=SecretStr("sk-idn-secret"),
+            ),
+        )
+        assert r_idn.revision == 5 and r_idn.config.vault_revision == 3
+        with pytest.raises(SettingsValidationError, match="active vault secret"):
+            await service.update_system_settings(
+                admin,
+                SystemSettingsUpdate(
+                    expected_revision=5,
+                    cache=r_idn.config.model_copy(
+                        update={"qdrant_url": "https://straße.example:6333"}
+                    ),
+                ),
+            )
+        # Corrupt stored row with unrelated invalid routing while cache.qdrant.r3 is active:
+        async with boot.repository.session() as session:
+            assert await SystemSettingsRepository(session).compare_and_set(
+                namespace=SETTINGS_NAMESPACE,
+                schema_version=SETTINGS_SCHEMA_VERSION,
+                document={
+                    "routing": {"max_attempts": 999},
+                    "cache": {"qdrant_url": "https://strasse.example:6333", "vault_revision": 3},
+                },
+                expected_revision=5,
+            )
+            await session.commit()
+        with pytest.raises(SettingsValidationError, match="active vault secret"):
+            await service.update_system_settings(
+                admin,
+                SystemSettingsUpdate(
+                    expected_revision=6,
+                    cache=idn_cfg.model_copy(update={"qdrant_url": "https://evil.example:6333"}),
+                ),
+            )
+        repaired_same = await service.update_system_settings(
+            admin,
+            SystemSettingsUpdate(expected_revision=6, cache=idn_cfg),
+        )
+        assert repaired_same.revision == 7 and repaired_same.cache.vault_revision == 3
+        # Corrupt non-dict cache fails closed when cache.qdrant.r0 is active.
+        await store.set("cache.qdrant.r0", "sk-r0-active")
+        async with boot.repository.session() as session:
+            assert await SystemSettingsRepository(session).compare_and_set(
+                namespace=SETTINGS_NAMESPACE,
+                schema_version=SETTINGS_SCHEMA_VERSION,
+                document={"routing": {"max_attempts": 999}, "cache": "not-a-dict"},
+                expected_revision=7,
+            )
+            await session.commit()
+        with pytest.raises(SettingsValidationError, match="active vault secret"):
+            await service.update_system_settings(
+                admin,
+                SystemSettingsUpdate(expected_revision=8, cache=idn_cfg),
             )
     finally:
         await boot.repository.close()

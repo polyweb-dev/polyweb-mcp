@@ -13,6 +13,8 @@ from ipaddress import IPv4Address, IPv6Address
 from typing import Final
 from urllib.parse import SplitResult, unquote_plus, urlsplit
 
+import idna
+
 from polyweb.models.cache import _BLOCKED_NETS, _extract_endpoint_ips
 
 # High-confidence secret / credential patterns.
@@ -120,7 +122,7 @@ def _normalize_host(host: str) -> str | None:
     if not cleaned:
         return None
     if not cleaned.isascii():
-        cleaned = cleaned.encode("idna").decode("ascii")
+        cleaned = idna.encode(cleaned, uts46=True).decode("ascii")
     return cleaned.rstrip(".").lower() or None
 
 

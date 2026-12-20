@@ -189,10 +189,14 @@ def test_helpers_slot_url_fingerprint_and_sanitize() -> None:
         ("https://example.com:8443/x", ("https", "example.com", 8443)),
         ("http://[0:0:0:0:0:0:0:1]:6333/a", ("http", "::1", 6333)),
         ("https://bücher.example/p", ("https", "xn--bcher-kva.example", 443)),
+        ("https://straße.example/p", ("https", "xn--strae-oqa.example", 443)),
     ],
 )
 def test_normalized_origin_cases(raw_url: str, expected: tuple[str, str, int]) -> None:
     assert svc._normalized_origin(raw_url) == expected
+    assert svc._normalized_origin("https://strasse.example") != svc._normalized_origin(
+        "https://straße.example"
+    )
     b1 = "https://a b.io|http://[bad|ftp://a.io|https://u:p@a.io|https://a.io%20/|https://g.io?a=1"
     b2 = "https://a.io:|https://a.io:99999|https://a.io:0|https://|https://...|https://g.io#f"
     bad = (None, "", " ", *f"{b1}|{b2}|https://g.io\\e".split("|"), f"https://{'é' * 70}.io")
@@ -299,3 +303,14 @@ async def test_resolve_probe_secret_same_origin_guard(case: _ProbeCase) -> None:
     assert got == expected and v.writes == 0
     for u in ("https://evil.io", "http://q.io", f"{_Q}:8443", "http://[invalid", None):
         assert not await fn(None, v, slot="qdrant", vault_revision=2, target_url=u, saved_url=_Q)
+    assert (
+        await fn(
+            None,
+            v,
+            slot="qdrant",
+            vault_revision=2,
+            target_url="https://straße.example",
+            saved_url="https://strasse.example",
+        )
+        is None
+    )

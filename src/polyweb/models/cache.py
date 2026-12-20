@@ -12,6 +12,7 @@ from typing import Any, Final
 from urllib.parse import urlsplit
 from uuid import UUID
 
+import idna
 import pydantic
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -407,7 +408,10 @@ def _check_endpoint_host(host: str, *, allow_private: bool) -> None:
 
 def _normalize_host(raw_host: str) -> str:
     if not raw_host.isascii():
-        raw_host = raw_host.encode("idna").decode("ascii")
+        try:
+            raw_host = idna.encode(raw_host, uts46=True).decode("ascii")
+        except idna.IDNAError as exc:
+            raise ValueError("cache endpoint URL hostname is invalid") from exc
     host = raw_host.rstrip(".").lower()
     if not host or any(ch.isspace() or ch in "?#\\/@%" for ch in host):
         raise ValueError("cache endpoint URL hostname is invalid")
@@ -442,7 +446,8 @@ def validate_cache_endpoint_url(value: str | None, *, allow_private: bool = True
 DEFAULT_CLASSIFIER_BASE_URL: Final[str] = "https://openrouter.ai"
 
 
-def cache_endpoint_origin(url: str | None) -> str | None:
+def cache_endpoint_origin_parts(url: str | None) -> tuple[str, str, int] | None:
+    """Return canonical ``(scheme, host, port)`` using IDNA 2008 (UTS #46), else ``None``."""
     try:
         cleaned = validate_cache_endpoint_url(url, allow_private=True)
     except ValueError:
@@ -452,9 +457,17 @@ def cache_endpoint_origin(url: str | None) -> str | None:
     p, host = urlsplit(cleaned), _split_and_check_syntax(cleaned)
     with suppress(ValueError):
         host = str(ip_address(host))
-    host_fmt = f"[{host}]" if ":" in host else host
     sch = p.scheme.lower()
-    return f"{sch}://{host_fmt}:{p.port or (443 if sch == 'https' else 80)}"
+    return (sch, host, p.port or (443 if sch == "https" else 80))
+
+
+def cache_endpoint_origin(url: str | None) -> str | None:
+    parts = cache_endpoint_origin_parts(url)
+    if parts is None:
+        return None
+    sch, host, port = parts
+    host_fmt = f"[{host}]" if ":" in host else host
+    return f"{sch}://{host_fmt}:{port}"
 
 
 def compute_age_seconds(cached_at: datetime, now: datetime) -> int:

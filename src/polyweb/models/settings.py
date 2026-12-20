@@ -20,7 +20,7 @@ from enum import StrEnum
 from typing import Any, Final, get_args
 from uuid import UUID
 
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, StrictInt, field_validator, model_validator
 
 from polyweb.models import cache as _cm
 from polyweb.models.cache import (
@@ -497,7 +497,7 @@ class SystemSettingsDocument(SystemSettingsPayload):
 class SystemSettingsUpdate(SystemSettingsPayload):
     """Replacement system settings write with an expected revision."""
 
-    expected_revision: int = Field(ge=0)
+    expected_revision: StrictInt = Field(ge=0)
 
 
 class ProjectSettingsUpdate(ContractModel):
@@ -512,7 +512,7 @@ class ProjectSettingsUpdate(ContractModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    expected_revision: int = Field(ge=0)
+    expected_revision: StrictInt = Field(ge=0)
     routing: RoutingSettings | None = None
     execution: ExecutionSettings | None = None
     trace: TraceSettings | None = None

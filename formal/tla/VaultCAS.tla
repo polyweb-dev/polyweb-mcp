@@ -168,6 +168,7 @@ AdminCommitAtomic(a) ==
            u == actorTargetUrl[a]
            m == actorMode[a]
            allFresh == \A ns \in targets : actorReadRev[a][ns] = nsRev[ns] /\ nsRev[ns] < MaxRev
+           staleSibling == \E ns \in targets : actorReadRev[a][ns] # nsRev[ns]
            ops == IF m = "noop_meta" THEN 0 ELSE Cardinality(targets) IN
        IF ~allFresh
        THEN /\ actorPhase' = [actorPhase EXCEPT ![a] = "conflict"]
@@ -205,9 +206,10 @@ AdminCommitAtomic(a) ==
                     ELSE UNCHANGED <<nsUrl, nsVaultRev, activeSecretExpected, vaultSlots>>
             /\ vaultMutationCount' = vaultMutationCount + ops
             /\ committedVaultOps' = committedVaultOps + ops
+            /\ staleCrossNsCommits' = staleCrossNsCommits + IF staleSibling THEN 1 ELSE 0
             /\ actorPhase' = [actorPhase EXCEPT ![a] = "done"]
             /\ ClearAdminScratch(a)
-            /\ UNCHANGED <<staleCrossNsCommits, readerPhase, readerNs, readerUrl, readerVaultRev>>
+            /\ UNCHANGED <<readerPhase, readerNs, readerUrl, readerVaultRev>>
 
 \* Failure (e.g., SecretSlotConflict or hook error) inside BEGIN IMMEDIATE rolls back every
 \* namespace and vault slot write atomically.

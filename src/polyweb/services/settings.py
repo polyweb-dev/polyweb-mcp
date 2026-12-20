@@ -322,18 +322,50 @@ def _cache_slot_origin(cfg: SystemCacheDefaults, slot: str) -> str | None:
     )
 
 
+def _stored_raw_cache_origin(stored: StoredSettings, slot: str) -> tuple[bool, str | None]:
+    raw_cache = stored.document.get("cache")
+    if not isinstance(raw_cache, dict):
+        return False, None
+    raw_url = raw_cache.get(_CACHE_SLOTS[slot])
+    if raw_url is None:
+        return True, cache_endpoint_origin(
+            DEFAULT_OPENROUTER_BASE_URL if slot == "classifier" else None
+        )
+    if not isinstance(raw_url, str):
+        return False, None
+    if not raw_url.strip():
+        return True, cache_endpoint_origin(
+            DEFAULT_OPENROUTER_BASE_URL if slot == "classifier" else None
+        )
+    origin = cache_endpoint_origin(raw_url)
+    return origin is not None, origin
+
+
+def _previous_cache_origin(
+    current: SystemSettingsDocument | None,
+    stored: StoredSettings | None,
+    slot: str,
+) -> tuple[bool, str | None]:
+    if current is not None:
+        return True, _cache_slot_origin(current.cache, slot)
+    if stored is not None:
+        return _stored_raw_cache_origin(stored, slot)
+    return True, None
+
+
 async def _guard_unbumped_cache_origins(
     session: AsyncSession,
     current: SystemSettingsDocument | None,
+    stored: StoredSettings | None,
     incoming: SystemCacheDefaults,
     vault_rev: int,
 ) -> None:
-    if current is None:
+    if current is None and stored is None:
         return
     for slot in _CACHE_SLOTS:
-        if _cache_slot_origin(current.cache, slot) != _cache_slot_origin(
-            incoming, slot
-        ) and await has_active_secret_slot_row(session, f"cache.{slot}.r{vault_rev}"):
+        known, prev_origin = _previous_cache_origin(current, stored, slot)
+        changed = not known or prev_origin != _cache_slot_origin(incoming, slot)
+        if changed and await has_active_secret_slot_row(session, f"cache.{slot}.r{vault_rev}"):
             raise SettingsValidationError(
                 f"changing cache {slot} endpoint origin with an active vault secret "
                 "requires a transactional vault hook"
@@ -696,6 +728,12 @@ class SettingsService:
         expected_revision: int,
         project_id: UUID | None = None,
     ) -> StoredSettings:
+        if not isinstance(namespace, str) or not namespace or namespace != namespace.strip():
+            raise SettingsValidationError("namespace must be a non-empty trimmed string")
+        if namespace == SETTINGS_NAMESPACE:
+            raise SettingsValidationError(
+                f"namespace {SETTINGS_NAMESPACE!r} must use typed settings mutation methods"
+            )
         rev = _require_revision(expected_revision, "expected_revision")
         kw: dict[str, Any] = {
             "namespace": namespace,
@@ -805,7 +843,9 @@ class SettingsService:
             current, stored, update.cache, bump_vault_revision=bump_cache_vault_revision
         )
         if not bump_cache_vault_revision:
-            await _guard_unbumped_cache_origins(session, current, cache_doc, prev_vault_revision)
+            await _guard_unbumped_cache_origins(
+                session, current, stored, cache_doc, prev_vault_revision
+            )
         document = SystemSettingsDocument(
             routing=update.routing,
             execution=update.execution,
