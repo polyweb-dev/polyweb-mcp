@@ -150,7 +150,9 @@ def build_execution_cache(
             store,
             secret_store=secret_store,
             policy_loader=load_policy,
-            allow_private_endpoints=cfg.cache_allow_private_endpoints,
+            allow_private_endpoints=(
+                cfg.allow_private_endpoints or cfg.cache_allow_private_endpoints
+            ),
         )
         return CacheService(
             store,
