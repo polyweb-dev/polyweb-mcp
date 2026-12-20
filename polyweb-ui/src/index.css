@@ -29,6 +29,19 @@
   --control-on: #5d6575;
   /* The thumb of an on switch: white on the track in both themes. */
   --control-thumb: #ffffff;
+  /* The off-state track. A switch must read as a switch before it reads as
+     on or off, so the track carries its own fill and a border that clears
+     WCAG 1.4.11 (>= 3:1 non-text contrast) against the surface behind it. */
+  --control-off: #3a3d44;
+  --control-off-border: #7a8290;
+  --control-off-thumb: #e8ebf1;
+  /* Warm interior wash for warning callouts, so a banner reads as a banner
+     and not as a bordered empty box. */
+  --status-warning-wash: rgb(234 179 8 / 0.08);
+  /* The selected segment of a segmented control. The fill alone is one quiet
+     surface step, so the selection also carries a boundary that clears 3:1
+     against the track behind it. */
+  --segment-selected-border: #636975;
   /* Backdrop behind a dialog. */
   --scrim: rgb(0 0 0 / 0.8);
 
@@ -465,18 +478,26 @@ input[type="radio"] {
    accents are darkened so they keep their contrast on white. */
 :root[data-theme="light"] {
   --surface: #ffffff;
-  --elevated: #f7f7f8;
-  --border-subtle: #e2e4e9;
+  --elevated: #f4f6f9;
+  --border-subtle: #d3d8e1;
   --muted: #5f6675;
   --text: #3b4150;
   --text-strong: #111318;
   --signal: #0066b8;
   --signal-muted: rgba(0, 102, 184, 0.1);
-  --raised: #eef0f3;
-  --raised-hover: #e6e8ec;
+  --raised: #e3e8ef;
+  --raised-hover: #d7dde7;
   --hairline: rgba(0, 0, 0, 0.06);
   --signal-ink: #0060ad;
   --control-on: #6b7385;
+  /* On white, a hairline track vanishes and the thumb reads as a loose dot,
+     so the off track takes a visible fill and a border that clears 3:1 against
+     both the page (4.07:1) and the track fill (3.16:1). */
+  --control-off: #dfe3ea;
+  --control-off-border: #767e90;
+  --control-off-thumb: #ffffff;
+  --status-warning-wash: rgb(180 83 9 / 0.07);
+  --segment-selected-border: #8a92a3;
   /* A light page needs a lighter wash than black, or it turns muddy grey. */
   --scrim: rgb(17 19 24 / 0.35);
   --accent-cyan: #0a7bb5;
@@ -488,16 +509,16 @@ input[type="radio"] {
   color-scheme: light;
   --background: #ffffff;
   --foreground: #111318;
-  --card: #f7f7f8;
+  --card: #f4f6f9;
   --card-foreground: #111318;
   --popover: #ffffff;
   --popover-foreground: #111318;
   --primary: #0066b8;
-  --secondary: #eef0f3;
+  --secondary: #e3e8ef;
   --secondary-foreground: #111318;
-  --muted-bg: #eef0f3;
+  --muted-bg: #e3e8ef;
   --muted-foreground: #5f6675;
-  --accent: #eef0f3;
+  --accent: #e3e8ef;
   --accent-foreground: #111318;
   --destructive: #dc2626;
   --border: #e2e4e9;

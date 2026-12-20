@@ -13,7 +13,7 @@ export function FetchErrorBanner({ error }: FetchErrorBannerProps) {
       <div
         role="status"
         data-testid="fetch-error-banner"
-        className="flex flex-col gap-1.5 rounded-lg border border-[var(--status-warning)]/35 bg-[var(--surface)] p-3.5 text-[13px]"
+        className="flex flex-col gap-1.5 rounded-lg border border-[var(--status-warning)]/35 bg-[var(--status-warning-wash)] p-3.5 text-[13px]"
       >
         <div className="flex items-center gap-2 font-medium text-[var(--status-warning)]">
           <Info className="h-4 w-4 shrink-0" />
