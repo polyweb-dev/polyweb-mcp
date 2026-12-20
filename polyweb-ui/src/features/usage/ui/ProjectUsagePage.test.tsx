@@ -117,6 +117,7 @@ describe("ProjectUsagePage", () => {
     expect(within(totals).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
       "Provider",
       "Operation",
+      "Share",
       "Calls",
       "Cost",
       "Provider credits",
@@ -269,7 +270,49 @@ describe("ProjectUsagePage", () => {
     expect(tick.parentElement).toHaveClass("justify-center")
   })
 
+  it("breaks the window down by provider, operation, or day with cache columns per day", async () => {
+    const user = userEvent.setup()
+    installFetchStub((req) => {
+      if (req.url.startsWith(CACHE_PATH)) return ok(metricsPayload())
+      if (req.url.startsWith(USAGE_PATH)) return ok(dashboardPayload())
+      return err(404, null)
+    })
+    render(page(PROJECT_ALPHA_ID))
+    await screen.findByRole("table", { name: "Usage totals" })
+    await screen.findByText("75.0% hit rate")
+
+    await user.click(screen.getByRole("button", { name: "Operation" }))
+    const operations = screen.getByRole("table", { name: "Usage breakdown" })
+    expect(within(operations).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
+      "Operation", "Share", "Calls", "Cost", "Provider credits",
+    ])
+    expect(within(operations).getByText("Search").closest("tr")).toHaveTextContent("Search100.0%19Estimated ~$0.0812")
+
+    await user.click(screen.getByRole("button", { name: "Day" }))
+    const days = screen.getByRole("table", { name: "Usage breakdown" })
+    expect(within(days).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
+      "Day", "Share", "Calls", "Cache hits", "Cost", "Avoided", "Provider credits",
+    ])
+    expect(within(days).getAllByRole("row").slice(1).map((row) => row.textContent)).toEqual([
+      "Dec 1325.0%41280%$0.02$0.044", "Dec 1275.0%150$0.06—8",
+    ])
+    expect(screen.queryByRole("table", { name: "Usage totals" })).toBeNull()
+
+    await user.click(within(screen.getByRole("group", { name: "Usage time window" })).getByRole("button", { name: "24h" }))
+    await screen.findByRole("table", { name: "Usage totals" })
+    const hourBtn = within(screen.getByRole("group", { name: "Breakdown view" })).getByRole("button", { name: "Hour" })
+    await user.click(hourBtn)
+    expect(hourBtn).toHaveAttribute("aria-pressed", "true")
+    expect(within(screen.getByRole("table", { name: "Usage breakdown" })).getAllByRole("columnheader")[0]).toHaveTextContent("Hour")
+
+    await user.click(within(screen.getByRole("group", { name: "Breakdown view" })).getByRole("button", { name: "Provider" }))
+    await user.click(within(screen.getByRole("group", { name: "Usage metric" })).getByRole("button", { name: "Credits" }))
+    const totals = screen.getByRole("table", { name: "Usage totals" })
+    expect(within(totals).getAllByRole("row")[1]).toHaveTextContent(/Tavily.*100\.0%/)
+  })
+
   it("shows free for zero-priced calls and not reported for unknown prices", async () => {
+    const user = userEvent.setup()
     const operation = {
       strategy: "lowest_cost", has_saved_custom: false, not_allowed: [],
       providers: [
@@ -285,6 +328,11 @@ describe("ProjectUsagePage", () => {
           totals: [
             { provider: "keenable", operation: "search", total_units: 1, event_count: 1, unit_kind: "REQUEST" },
             { provider: "tavily", operation: "search", total_units: 2, event_count: 2, unit_kind: "CREDIT" },
+            { provider: "tavily", operation: "fetch", total_units: 0, event_count: 1, unit_kind: "CREDIT", cost_usd: "0", unpriced_event_count: 0 },
+          ],
+          by_operation: [
+            { operation: "search", calls: 3, cost_usd: "0", provider_credits: "2" },
+            { operation: "fetch", calls: 1, cost_usd: "0", provider_credits: "0" },
           ],
           recent_usage: [], generated_at: "x",
         })
@@ -293,9 +341,15 @@ describe("ProjectUsagePage", () => {
     })
     render(page(PROJECT_ALPHA_ID))
     const totals = await screen.findByRole("table", { name: "Usage totals" })
-    expect(await within(totals).findByText("Free")).toBeInTheDocument()
-    const tavily = within(totals).getByText("Tavily").closest("tr")!
+    expect((await within(totals).findAllByText("Free")).length).toBeGreaterThanOrEqual(2)
+    const tavily = within(totals).getAllByText("Tavily")[0]!.closest("tr")!
     expect(within(tavily).getAllByText("—").length).toBeGreaterThan(0)
+
+    await user.click(screen.getByRole("button", { name: "Operation" }))
+    const opTable = screen.getByRole("table", { name: "Usage breakdown" })
+    const fetchRow = within(opTable).getByText("Fetch").closest("tr")!
+    expect(within(fetchRow).getByText("Free")).toBeInTheDocument()
+    expect(within(fetchRow).getByText("0")).toBeInTheDocument()
   })
 
   it("links to Activity from the page header instead of repeating the recent call ledger", async () => {
@@ -331,6 +385,7 @@ describe("ProjectUsagePage", () => {
     expect(within(totals).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
       "Provider",
       "Operation",
+      "Share",
       "Calls",
       "Cost",
     ])
