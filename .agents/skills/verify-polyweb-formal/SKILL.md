@@ -89,6 +89,18 @@ Check whether your change modifies any of the covered files or functions below (
   - `src/polyweb/services/cache_semantic.py`: `SemanticCacheEngine._secret` (immutable revision-scoped slot reader)
 - **Bounds & assumptions:** 2 actors (`admin`, `readonly`), 2 endpoints (`A`, `B`), `MAX_REV = 4`, split two-step runtime reader and same-origin connection probes.
 
+### 7b. `VaultCAS` (`formal/tla/VaultCAS.tla`)
+- **Statechart:** `formal/tla/VaultCAS.statechart.md`
+- **Mutants:**
+  - `formal/tla/VaultCASMutant.tla` (`NoSilentCrossNamespaceOverwrite` — checks only primary namespace revision on cross-namespace writes, silently overwriting a stale `cache` sibling)
+  - `formal/tla/VaultCASUnpairedBumpMutant.tla` (`NoVaultDesyncOnCASConflict` — increments `vault_revision` on a `noop_meta` edit without a vault slot hook)
+- **Covered files & functions:**
+  - `src/polyweb/infrastructure/encrypted_store.py`: `EncryptedDbSecretStore.encrypt_slot`, `write_preencrypted_slot_in_session`, `has_active_secret_slot_row`
+  - `src/polyweb/services/secret_slots.py`: `SecretSlotService` (`prepare_plan`, `resolve_plan_in_session`, `apply_plan_in_session`, `resolve_same_origin_secret`)
+  - `src/polyweb/services/settings.py`: `SettingsService` (`run_system_transaction`, `apply_system_settings_in_session`, `verify_namespace_revisions_in_session`, `cas_namespace_in_session`)
+  - `src/polyweb/services/cache_admin.py`: `update_system_cache_config`, `resolve_probe_secret`
+- **Bounds & assumptions:** 3 actors (`admin1`, `admin2`, `readonly`), 3 namespaces (`cache`, `storage`, `models`), single- and cross-namespace target sets (`storage+cache`, `models+cache`), `MaxRev = 2`, pre-encryption outside `BEGIN IMMEDIATE`, split two-step runtime reader, and same-origin probes.
+
 ### 8. `CacheMultiStoreLifecycle` (`formal/tla/CacheMultiStoreLifecycle.tla`)
 - **Statechart:** `formal/tla/CacheMultiStoreLifecycle.statechart.md`
 - **Mutant:** `formal/tla/CacheMultiStoreLifecycleMutant.tla` (`NoStaleDeleteOfNewerVersion` — drops `expected_entry_version` CAS guard in async Jev delete)

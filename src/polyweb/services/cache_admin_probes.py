@@ -122,6 +122,7 @@ async def _resolve_probe_api_key(
             and ctx.secret_store is not None
             and orig is not None
             and cm.cache_endpoint_origin(valid_url) == orig
+            and cm.cache_endpoint_origin(saved_url) == orig
         ):
             sn = admin.project_vault_slot_name(
                 ctx.project_id, slot, ctx.project_doc.cache_models_vault_revision

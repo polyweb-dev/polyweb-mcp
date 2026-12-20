@@ -272,6 +272,11 @@ class Settings(BaseSettings):
     updater_hmac_secret: SecretStr | None = Field(default=None, repr=False)
     updater_progress_base_url: str = "/_updater"
 
+    # Unified private/loopback endpoint SSRF opt-in (cache, storage, models).
+    # Canonical: POLYWEB_ALLOW_PRIVATE_ENDPOINTS; legacy alias:
+    # POLYWEB_CACHE_ALLOW_PRIVATE_ENDPOINTS. Default is fail-closed (False).
+    allow_private_endpoints: bool = False
+
     # Tiered search & fetch caching runtime controls (POLYWEBMCP-104).
     cache_enabled: bool = True
     cache_db: str | None = None
@@ -297,6 +302,15 @@ class Settings(BaseSettings):
         if is_memory_database_spec(stripped) or is_real_database_path(stripped):
             return stripped
         raise ValueError(f"POLYWEB_CACHE_DB must be a valid database file path, got {value!r}")
+
+    @model_validator(mode="after")
+    def _sync_allow_private_endpoints(self) -> "Settings":
+        """Sync canonical ``allow_private_endpoints`` and legacy cache alias."""
+        if "allow_private_endpoints" in self.model_fields_set:
+            self.cache_allow_private_endpoints = self.allow_private_endpoints
+        elif "cache_allow_private_endpoints" in self.model_fields_set:
+            self.allow_private_endpoints = self.cache_allow_private_endpoints
+        return self
 
 
 def require_transport_port(settings: Settings, *, transport: str) -> int:

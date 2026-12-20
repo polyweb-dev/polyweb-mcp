@@ -17,9 +17,8 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
-from ipaddress import ip_address
-from typing import Final, Protocol, runtime_checkable
-from urllib.parse import SplitResult, quote, urlsplit
+from typing import Final
+from urllib.parse import quote
 from uuid import UUID
 
 from pydantic import SecretStr
@@ -36,14 +35,23 @@ from polyweb.models import settings as sm
 from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID, PermissionAction
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.storage import SQLiteRepository
+from polyweb.services import secret_slots as slots_mod
 from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.cache_policy import embedding_fingerprint, resolve_qdrant_collection_name
 from polyweb.services.control_access import require_system_permission, run_control_read
+from polyweb.services.secret_slots import (
+    PreparedVaultPlan,
+    SecretSlotService,
+    SessionSecretStore,
+    SlotPlan,
+    apply_vault_plan,
+    clean_secret,
+    require_session_secret_store,
+)
 from polyweb.services.settings import (
     SettingsConflict,
     SettingsRevisionConflict,
     SettingsService,
-    SettingsStorageUnavailable,
     SettingsValidationError,
 )
 
@@ -86,20 +94,13 @@ _AUTH_RE: Final[re.Pattern[str]] = re.compile(
     r")"
 )
 _CTRL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
-_BAD_ORIGIN_CHAR_RE: Final[re.Pattern[str]] = re.compile(r"[\s?#\\\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _TRACEBACK_RE: Final[re.Pattern[str]] = re.compile(r"(?i)traceback\s*\(most recent call last\).*")
 _PCT_HEX_RE: Final[re.Pattern[str]] = re.compile(r"%[0-9A-F]{2}")
 
 
-@runtime_checkable
-class _SessionSecretStore(Protocol):
-    """Session-scoped encrypted secret store matching ``EncryptedDbSecretStore``."""
-
-    async def get_in_session(self, session: AsyncSession, name: str) -> str | None: ...
-    async def create_slot_in_session(
-        self, session: AsyncSession, name: str, value: str
-    ) -> None: ...
-    async def tombstone_in_session(self, session: AsyncSession, name: str) -> None: ...
+_SessionSecretStore = SessionSecretStore
+_require_session_secret_store = require_session_secret_store
+_apply_vault_plan = apply_vault_plan
 
 
 def require_bool(value: object, name: str) -> bool:
@@ -113,15 +114,9 @@ def require_bool(value: object, name: str) -> bool:
 def vault_slot_name(slot: str, vault_revision: int = 0) -> str:
     """Return the canonical immutable vault slot name ``cache.<slot>.r<vault_revision>``."""
 
-    if not isinstance(slot, str):
-        raise TypeError("slot must be a string")
-    if slot not in VAULT_SLOTS:
-        raise ValueError(f"unknown cache vault slot: {slot!r}")
-    if isinstance(vault_revision, bool) or not isinstance(vault_revision, int):
-        raise TypeError("vault_revision must be an integer")
-    if vault_revision < 0:
-        raise ValueError("vault_revision must be >= 0")
-    return f"cache.{slot}.r{vault_revision}"
+    return slots_mod.format_vault_slot_name(
+        "cache", slot, vault_revision, allowed_slots=VAULT_SLOTS
+    )
 
 
 def project_vault_slot_name(pid: UUID, slot: str, rev: int = 0) -> str:
@@ -147,52 +142,8 @@ def project_slot_url(cfg: pm.ProjectCacheModelOverrides, slot: str) -> str | Non
     return DEFAULT_OPENROUTER_BASE_URL if slot == "classifier" and raw is None else raw
 
 
-def _normalize_origin_host(raw: str) -> str | None:
-    host = raw.strip().strip("[]")
-    if not host:
-        return None
-    if not host.isascii():
-        try:
-            host = host.encode("idna").decode("ascii")
-        except UnicodeError:
-            return None
-    cleaned = host.rstrip(".").lower()
-    if not cleaned:
-        return None
-    try:
-        return str(ip_address(cleaned))
-    except ValueError:
-        return cleaned
-
-
-def _parse_origin_port(parsed: SplitResult, scheme: str) -> int | None:
-    if "@" in parsed.netloc or "%" in parsed.netloc or parsed.netloc.endswith(":"):
-        return None
-    try:
-        port = parsed.port
-    except ValueError:
-        return None
-    if port == 0:
-        return None
-    if port is not None:
-        return port
-    return 443 if scheme == "https" else 80
-
-
 def _normalized_origin(url: str | None) -> _Origin | None:
-    cleaned = url.strip() if url else ""
-    if not cleaned or _BAD_ORIGIN_CHAR_RE.search(cleaned):
-        return None
-    try:
-        parsed = urlsplit(cleaned)
-    except ValueError:
-        return None
-    scheme = parsed.scheme.lower()
-    if scheme not in ("http", "https"):
-        return None
-    port = _parse_origin_port(parsed, scheme)
-    host = _normalize_origin_host(parsed.hostname or "")
-    return (scheme, host, port) if port is not None and host is not None else None
+    return cm.cache_endpoint_origin_parts(url)
 
 
 def slot_url(cfg: sm.SystemCacheDefaults, slot: str) -> str | None:
@@ -212,13 +163,7 @@ def _config_fingerprint(cfg: sm.SystemCacheDefaults) -> str | None:
 
 
 def _strip_or_none(value: str | None) -> str | None:
-    return value.strip() or None if value is not None else None
-
-
-def clean_secret(secret: SecretStr | None) -> str | None:
-    """Extract a stripped non-empty secret string from ``SecretStr | None``."""
-
-    return _strip_or_none(secret.get_secret_value()) if secret is not None else None
+    return clean_secret(value)
 
 
 def _secret_pattern(secrets: Sequence[str | None]) -> re.Pattern[str] | None:
@@ -296,56 +241,26 @@ def _plan_vault_actions(
     next_cfg: sm.SystemCacheDefaults,
     update: ca.CacheSystemConfigUpdate,
 ) -> _SlotPlan:
-    plan: _SlotPlan = {}
-    for slot in VAULT_SLOTS:
-        new_val = clean_secret(getattr(update, f"{slot}_api_key"))
-        clear = bool(getattr(update, f"clear_{slot}_api_key"))
-        origin_changed = _normalized_origin(slot_url(prev_cfg, slot)) != _normalized_origin(
-            slot_url(next_cfg, slot)
-        )
-        tombstone = clear or (origin_changed and new_val is None)
-        plan[slot] = (None if tombstone else new_val, tombstone)
-    return plan
-
-
-def _require_session_secret_store(secret_store: AsyncSecretStore | None) -> _SessionSecretStore:
-    if secret_store is None:
-        raise SettingsStorageUnavailable("encrypted secret store is not configured")
-    if not isinstance(secret_store, _SessionSecretStore):
-        raise SettingsStorageUnavailable(
-            "transactional secret store is required for atomic cache config updates"
-        )
-    return secret_store
-
-
-async def _apply_vault_plan(
-    session: AsyncSession,
-    store: _SessionSecretStore,
-    plan: _SlotPlan,
-    *,
-    prev_rev: int,
-    next_rev: int,
-    slots: Sequence[str] = VAULT_SLOTS,
-    slot_fn: Callable[[str, int], str] = vault_slot_name,
-) -> None:
-    for slot in slots:
-        old_slot, new_slot = slot_fn(slot, prev_rev), slot_fn(slot, next_rev)
-        new_val, tombstone = plan[slot]
-        if tombstone:
-            await store.tombstone_in_session(session, old_slot)
-            await store.tombstone_in_session(session, new_slot)
-        elif new_val is not None:
-            await store.create_slot_in_session(session, new_slot, new_val)
-        elif (
-            existing := _strip_or_none(await store.get_in_session(session, old_slot))
-        ) is not None:
-            await store.create_slot_in_session(session, new_slot, existing)
+    return slots_mod.plan_origin_bound_slots(
+        [
+            (
+                s,
+                getattr(update, f"{s}_api_key"),
+                bool(getattr(update, f"clear_{s}_api_key")),
+                _normalized_origin(slot_url(prev_cfg, s)),
+                _normalized_origin(slot_url(next_cfg, s)),
+            )
+            for s in VAULT_SLOTS
+        ]
+    )
 
 
 def _make_before_commit(
-    secret_store: _SessionSecretStore,
+    secret_store: SessionSecretStore,
     fallback_prev_cfg: sm.SystemCacheDefaults,
     update: ca.CacheSystemConfigUpdate,
+    *,
+    prepared: PreparedVaultPlan | None = None,
 ) -> _BeforeCommitHook:
     async def _before_commit(
         session: AsyncSession,
@@ -354,12 +269,15 @@ def _make_before_commit(
     ) -> None:
         prev_cache = prev_doc.cache if prev_doc is not None else fallback_prev_cfg
         plan = _plan_vault_actions(prev_cache, saved_doc.cache, update)
-        await _apply_vault_plan(
+        await apply_vault_plan(
             session,
             secret_store,
             plan,
             prev_rev=prev_cache.vault_revision,
             next_rev=saved_doc.cache.vault_revision,
+            slots=VAULT_SLOTS,
+            slot_fn=vault_slot_name,
+            prepared=prepared,
         )
 
     return _before_commit
@@ -428,12 +346,14 @@ async def update_system_cache_config(
         update={"vault_revision": current.cache.vault_revision}
     )
     plan = _plan_vault_actions(current.cache, sanitized_cache, update)
-    needs_bump = any(val is not None or tomb for val, tomb in plan.values())
-    hook = (
-        _make_before_commit(_require_session_secret_store(secret_store), current.cache, update)
-        if needs_bump
-        else None
-    )
+    hook: _BeforeCommitHook | None = None
+    if slots_mod.plan_needs_bump(plan):
+        tx_store = require_session_secret_store(secret_store)
+        vrev = current.cache.vault_revision
+        prepared = await SecretSlotService(tx_store).prepare_plan(
+            plan, prev_rev=vrev, next_rev=vrev + 1, slots=VAULT_SLOTS, slot_fn=vault_slot_name
+        )
+        hook = _make_before_commit(tx_store, current.cache, update, prepared=prepared)
 
     try:
         saved = await settings_svc.update_system_settings(
@@ -505,7 +425,7 @@ async def _plan_proj(
             raise SettingsValidationError(f"{sl}_api_key requires an active project {sl} endpoint")
         ps = getattr(cur, f"cache_models_{sl}_vault_origin")
         pc = cm.cache_endpoint_origin(project_slot_url(cur.cache_models, sl))
-        chg = (ps != no) if ps is not None else (pc != no)
+        chg = (pc != no) or (ps is not None and ps != pc)
         old_n = project_vault_slot_name(pid, sl, vr)
         has = ps is not None
         if not has and chg and isinstance(store, _SessionSecretStore):
@@ -604,19 +524,27 @@ async def resolve_probe_secret(
 # Preserve the symbol name cited by formal/tla/CacheAdminVaultCAS.tla:13.
 _resolve_probe_secret = resolve_probe_secret
 config_fingerprint = _config_fingerprint
+notify_config_updated = _notify_config_updated
 
 
 __all__ = [
     "PROJECT_VAULT_SLOTS",
     "VAULT_SLOTS",
     "ConfigUpdatedCallback",
+    "PreparedVaultPlan",
+    "SecretSlotService",
+    "SessionSecretStore",
+    "SlotPlan",
+    "apply_vault_plan",
     "clean_secret",
     "config_fingerprint",
     "get_project_cache_models",
     "get_system_cache_config",
+    "notify_config_updated",
     "project_slot_url",
     "project_vault_slot_name",
     "require_bool",
+    "require_session_secret_store",
     "require_system_write",
     "resolve_probe_secret",
     "sanitize_detail",

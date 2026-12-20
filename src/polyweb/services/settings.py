@@ -29,7 +29,7 @@ partially copied state is ever committed.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Final, TypeVar
@@ -39,9 +39,14 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from polyweb.adapters.cache_classifier import DEFAULT_OPENROUTER_BASE_URL
 from polyweb.configuration.config import Settings, get_settings
-from polyweb.infrastructure.encrypted_store import SecretSlotConflict
-from polyweb.models.cache import EffectiveCachePolicy
+from polyweb.infrastructure.encrypted_store import SecretSlotConflict, has_active_secret_slot_row
+from polyweb.models.cache import (
+    EffectiveCachePolicy,
+    cache_endpoint_origin,
+    validate_cache_endpoint_url,
+)
 from polyweb.models.projects import (
     DEFAULT_INSTALLATION_ACCOUNT_ID,
     CredentialOwnerScope,
@@ -93,7 +98,11 @@ from polyweb.models.users import UserPrincipal
 from polyweb.persistence.bindings import ProjectBindingRepository, StoredBinding
 from polyweb.persistence.credentials import CredentialRepository
 from polyweb.persistence.scoped import ProjectScopedRepository
-from polyweb.persistence.settings import StoredSettings, SystemSettingsRepository
+from polyweb.persistence.settings import (
+    ProjectSettingsRepository,
+    StoredSettings,
+    SystemSettingsRepository,
+)
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.persistence.transactions import begin_read_snapshot, run_serialized
 from polyweb.services.audit_events import record_project_event, record_system_event
@@ -112,6 +121,11 @@ type _ProjTx = Callable[
     [AsyncSession, ProjectSettingsDocument, _PermCheck],
     Awaitable[tuple[ProjectSettingsDocument, list[str]]],
 ]
+type _RevMap = Mapping[str, int] | None
+type _Sess = AsyncSession
+type _Usr = UserPrincipal
+type _SysDoc = SystemSettingsDocument
+type _SysHook = Callable[[_Sess, _SysDoc, _SysDoc | None], Awaitable[None]]
 
 #: Stable conflict code for an out-of-date settings write.
 SETTINGS_REVISION_CONFLICT: Final[str] = "SETTINGS_REVISION_CONFLICT"
@@ -281,12 +295,112 @@ async def project_cache_policy_in_session(
     )
 
 
+_CACHE_SLOTS: Final[dict[str, str]] = {
+    "qdrant": "qdrant_url",
+    "embedding": "embedding_base_url",
+    "rerank": "rerank_base_url",
+    "classifier": "classifier_base_url",
+}
+
+
+def _require_revision(value: object, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise SettingsValidationError(f"{label} must be a non-negative integer")
+    return value
+
+
+def _validate_system_write_args(expected_rev: object, bump: object, hook: object) -> int:
+    if not isinstance(bump, bool):
+        raise SettingsValidationError("bump_cache_vault_revision must be a bool")
+    if bump and hook is None:
+        raise SettingsValidationError(
+            "bump_cache_vault_revision requires a before_commit vault slot hook"
+        )
+    return _require_revision(expected_rev, "expected_revision")
+
+
+def _cache_slot_origin(cfg: SystemCacheDefaults, slot: str) -> str | None:
+    raw: str | None = getattr(cfg, _CACHE_SLOTS[slot])
+    return cache_endpoint_origin(
+        DEFAULT_OPENROUTER_BASE_URL if slot == "classifier" and raw is None else raw
+    )
+
+
+def _stored_raw_cache_origin(stored: StoredSettings, slot: str) -> tuple[bool, str | None]:
+    raw_cache = stored.document.get("cache")
+    if not isinstance(raw_cache, dict):
+        return False, None
+    raw_url = raw_cache.get(_CACHE_SLOTS[slot])
+    if raw_url is not None and not isinstance(raw_url, str):
+        return False, None
+    try:
+        validated = validate_cache_endpoint_url(raw_url, allow_private=True)
+    except ValueError:
+        return False, None
+    if validated is None:
+        return True, cache_endpoint_origin(
+            DEFAULT_OPENROUTER_BASE_URL if slot == "classifier" else None
+        )
+    origin = cache_endpoint_origin(validated)
+    return origin is not None, origin
+
+
+def _previous_cache_origin(
+    current: SystemSettingsDocument | None,
+    stored: StoredSettings | None,
+    slot: str,
+) -> tuple[bool, str | None]:
+    if current is not None:
+        return True, _cache_slot_origin(current.cache, slot)
+    if stored is not None:
+        return _stored_raw_cache_origin(stored, slot)
+    return True, None
+
+
+async def _guard_unbumped_cache_origins(
+    session: AsyncSession,
+    current: SystemSettingsDocument | None,
+    stored: StoredSettings | None,
+    incoming: SystemCacheDefaults,
+    vault_rev: int,
+) -> None:
+    if current is None and stored is None:
+        return
+    revision_known, _ = _stored_vault_revision_info(stored)
+    for slot in _CACHE_SLOTS:
+        known, prev_origin = _previous_cache_origin(current, stored, slot)
+        changed = (
+            not revision_known or not known or prev_origin != _cache_slot_origin(incoming, slot)
+        )
+        if changed and await has_active_secret_slot_row(session, f"cache.{slot}.r{vault_rev}"):
+            raise SettingsValidationError(
+                f"changing cache {slot} endpoint origin with an active vault secret "
+                "requires a transactional vault hook"
+            )
+
+
+def _stored_vault_revision_info(stored: StoredSettings | None) -> tuple[bool, int]:
+    """Return ``(trusted, vault_revision)`` from a raw stored document."""
+
+    if stored is None:
+        return True, 0
+    cache = stored.document.get("cache")
+    if cache is None:
+        return stored.schema_version < SETTINGS_SCHEMA_VERSION, 0
+    if not isinstance(cache, dict):
+        return False, 0
+    if "vault_revision" not in cache:
+        return stored.schema_version < SETTINGS_SCHEMA_VERSION, 0
+    raw = cache["vault_revision"]
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+        return True, raw
+    return False, 0
+
+
 def _stored_vault_revision(stored: StoredSettings | None) -> int:
     """Recover a valid non-negative ``cache.vault_revision`` from a raw stored document."""
 
-    cache = stored.document.get("cache") if stored is not None else None
-    raw = cache.get("vault_revision") if isinstance(cache, dict) else None
-    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0 else 0
+    return _stored_vault_revision_info(stored)[1]
 
 
 def _next_system_cache(
@@ -428,6 +542,20 @@ class _ResolutionCache:
 
 
 _RESOLUTION_CACHE = _ResolutionCache()
+system_document = _system_document
+project_document = _project_document
+
+
+def clear_resolution_cache() -> None:
+    """Clear the process-local settings resolution cache after a committed write."""
+
+    _RESOLUTION_CACHE.clear()
+
+
+def invalidate_project_resolution_cache(project_id: UUID) -> None:
+    """Invalidate cached effective settings for one project after a committed write."""
+
+    _RESOLUTION_CACHE.invalidate_project(project_id)
 
 
 def _reconcile_cache_thresholds(
@@ -576,104 +704,209 @@ class SettingsService:
         self._authorization = ScopedAuthorizationService(repository, account_id=account_id)
         self._max_write_attempts = max(1, max_write_attempts)
 
-    async def get_system_settings(self, actor: UserPrincipal) -> SystemSettingsDocument:
-        """Read system defaults only with live ``system.settings.read``."""
+    async def read_system_settings_in_session(
+        self,
+        s: _Sess,
+        a: _Usr,
+        *,
+        permission: PermissionAction = PermissionAction.SYSTEM_SETTINGS_READ,
+    ) -> _SysDoc:
+        self._rollout.require_management()
+        await self._authorization.require_in_session(
+            s, system_query(a, permission, account_id=self._account_id)
+        )
+        return (await self._load_system(s))[0]
 
+    async def get_system_settings(self, actor: _Usr) -> _SysDoc:
+        """Read system defaults only with live ``system.settings.read``."""
         self._rollout.require_management()
         try:
             async with self._repository.session() as session:
-                await self._authorization.require_in_session(
-                    session,
-                    system_query(
-                        actor,
-                        PermissionAction.SYSTEM_SETTINGS_READ,
-                        account_id=self._account_id,
-                    ),
-                )
-                system, _revision = await self._load_system(session)
-                return system
+                return await self.read_system_settings_in_session(session, actor)
         except OperationalError as error:
             raise SettingsStorageUnavailable("the settings store is unavailable") from error
 
+    async def verify_namespace_revisions_in_session(
+        self, s: _Sess, expected_revisions: Mapping[str, int], *, project_id: UUID | None = None
+    ) -> None:
+        for ns, exp in expected_revisions.items():
+            rev = _require_revision(exp, f"expected_revisions[{ns!r}]")
+            live = (
+                await SystemSettingsRepository(s).revision(ns)
+                if project_id is None
+                else await ProjectSettingsRepository(s).revision(
+                    project_id=project_id, namespace=ns
+                )
+            )
+            if live != rev:
+                raise SettingsRevisionConflict()
+
+    async def cas_namespace_in_session(
+        self,
+        s: _Sess,
+        *,
+        namespace: str,
+        schema_version: int,
+        document: dict[str, Any],
+        expected_revision: int,
+        project_id: UUID | None = None,
+    ) -> StoredSettings:
+        if not isinstance(namespace, str) or not namespace or namespace != namespace.strip():
+            raise SettingsValidationError("namespace must be a non-empty trimmed string")
+        if namespace == SETTINGS_NAMESPACE:
+            raise SettingsValidationError(
+                f"namespace {SETTINGS_NAMESPACE!r} must use typed settings mutation methods"
+            )
+        rev = _require_revision(expected_revision, "expected_revision")
+        kw: dict[str, Any] = {
+            "namespace": namespace,
+            "schema_version": schema_version,
+            "expected_revision": rev,
+        }
+        applied = (
+            await SystemSettingsRepository(s).compare_and_set(document=document, **kw)
+            if project_id is None
+            else await ProjectSettingsRepository(s).compare_and_set(
+                project_id=project_id, overrides=document, **kw
+            )
+        )
+        if not applied:
+            raise SettingsRevisionConflict()
+        return StoredSettings(namespace, schema_version, document, rev + 1)
+
+    async def run_system_transaction(
+        self,
+        actor: _Usr,
+        operation: Callable[[_Sess], Awaitable[_T]],
+        *,
+        expected_revisions: _RevMap = None,
+        extra_permissions: Sequence[PermissionAction] = (),
+        invalidate_resolution_cache: bool = True,
+    ) -> _T:
+        self._rollout.require_management()
+        perms = (PermissionAction.SYSTEM_SETTINGS_WRITE, *extra_permissions)
+
+        async def _op(s: _Sess) -> _T:
+            for p in perms:
+                await self._authorization.require_in_session(
+                    s, system_query(actor, p, account_id=self._account_id)
+                )
+            if expected_revisions:
+                await self.verify_namespace_revisions_in_session(s, expected_revisions)
+            return await operation(s)
+
+        result = await self._write(_op)
+        if invalidate_resolution_cache:
+            clear_resolution_cache()
+        return result
+
     async def update_system_settings(
         self,
-        actor: UserPrincipal,
+        actor: _Usr,
         update: SystemSettingsUpdate,
         *,
         bump_cache_vault_revision: bool = False,
-        before_commit: Callable[
-            [AsyncSession, SystemSettingsDocument, SystemSettingsDocument | None],
-            Awaitable[None],
-        ]
-        | None = None,
-    ) -> SystemSettingsDocument:
+        before_commit: _SysHook | None = None,
+        expected_revisions: _RevMap = None,
+        extra_audit_fields: Sequence[str] = (),
+    ) -> _SysDoc:
         """Replace system defaults and safety limits at one expected revision."""
+        return await self.run_system_transaction(
+            actor,
+            lambda s: self.apply_system_settings_in_session(
+                s,
+                actor,
+                update,
+                bump_cache_vault_revision=bump_cache_vault_revision,
+                before_commit=before_commit,
+                expected_revisions=expected_revisions,
+                extra_audit_fields=extra_audit_fields,
+            ),
+        )
+
+    async def apply_system_settings_in_session(
+        self,
+        session: _Sess,
+        actor: _Usr,
+        update: SystemSettingsUpdate,
+        *,
+        bump_cache_vault_revision: bool = False,
+        before_commit: _SysHook | None = None,
+        expected_revisions: _RevMap = None,
+        extra_audit_fields: Sequence[str] = (),
+    ) -> _SysDoc:
+        """Apply one system settings CAS update inside a caller-owned serialized session."""
 
         self._rollout.require_management()
-
-        async def operation(session: AsyncSession) -> SystemSettingsDocument:
-            await self._authorization.require_in_session(
-                session,
-                system_query(
-                    actor,
-                    PermissionAction.SYSTEM_SETTINGS_WRITE,
-                    account_id=self._account_id,
-                ),
-            )
-            repository = SystemSettingsRepository(session)
-            stored = await repository.get(SETTINGS_NAMESPACE)
-            current_revision = 0 if stored is None else stored.revision
-            if update.expected_revision != current_revision:
-                raise SettingsRevisionConflict()
-            try:
-                current: SystemSettingsDocument | None = _system_document(stored)[0]
-            except SettingsCorrupt:
-                # A replacement must stay possible when the old document cannot
-                # be read; the audit still records the write.
-                current = None
-            cache_doc, prev_vault_revision = _next_system_cache(
-                current, stored, update.cache, bump_vault_revision=bump_cache_vault_revision
-            )
-            document = SystemSettingsDocument(
-                routing=update.routing,
-                execution=update.execution,
-                trace=update.trace,
-                safety_limits=update.safety_limits,
-                cache=cache_doc,
-                revision=current_revision + 1,
-            )
-            applied = await repository.compare_and_set(
-                namespace=SETTINGS_NAMESPACE,
-                schema_version=SETTINGS_SCHEMA_VERSION,
-                document=document.model_dump(
-                    mode="json",
-                    exclude={"revision"},
-                ),
-                expected_revision=current_revision,
-            )
-            if not applied:
-                raise SettingsRevisionConflict()
-            if before_commit is not None:
-                await before_commit(session, document, current)
-            changed_fields = _changed_field_ids(current, document)
-            if document.cache.vault_revision != prev_vault_revision:
-                changed_fields.append("cache.vault_revision")
-            await record_system_event(
-                session,
+        expected_rev = _validate_system_write_args(
+            update.expected_revision, bump_cache_vault_revision, before_commit
+        )
+        await self._authorization.require_in_session(
+            session,
+            system_query(
+                actor,
+                PermissionAction.SYSTEM_SETTINGS_WRITE,
                 account_id=self._account_id,
-                actor=actor,
-                action="settings.edit",
-                target_type="system_settings",
-                target_id=SETTINGS_NAMESPACE,
-                detail={
-                    "revision": document.revision,
-                    "fields": changed_fields,
-                },
+            ),
+        )
+        if expected_revisions:
+            await self.verify_namespace_revisions_in_session(session, expected_revisions)
+        repository = SystemSettingsRepository(session)
+        stored = await repository.get(SETTINGS_NAMESPACE)
+        current_revision = 0 if stored is None else stored.revision
+        if expected_rev != current_revision:
+            raise SettingsRevisionConflict()
+        try:
+            current: SystemSettingsDocument | None = _system_document(stored)[0]
+        except SettingsCorrupt:
+            # A replacement must stay possible when the old document cannot
+            # be read; the audit still records the write.
+            current = None
+        cache_doc, prev_vault_revision = _next_system_cache(
+            current, stored, update.cache, bump_vault_revision=bump_cache_vault_revision
+        )
+        if not bump_cache_vault_revision:
+            await _guard_unbumped_cache_origins(
+                session, current, stored, cache_doc, prev_vault_revision
             )
-            return document
-
-        document = await self._write(operation)
-        _RESOLUTION_CACHE.clear()
+        document = SystemSettingsDocument(
+            routing=update.routing,
+            execution=update.execution,
+            trace=update.trace,
+            safety_limits=update.safety_limits,
+            cache=cache_doc,
+            revision=current_revision + 1,
+        )
+        applied = await repository.compare_and_set(
+            namespace=SETTINGS_NAMESPACE,
+            schema_version=SETTINGS_SCHEMA_VERSION,
+            document=document.model_dump(
+                mode="json",
+                exclude={"revision"},
+            ),
+            expected_revision=current_revision,
+        )
+        if not applied:
+            raise SettingsRevisionConflict()
+        if before_commit is not None:
+            await before_commit(session, document, current)
+        changed_fields = _changed_field_ids(current, document)
+        if document.cache.vault_revision != prev_vault_revision:
+            changed_fields.append("cache.vault_revision")
+        if extra_audit_fields:
+            changed_fields = list(dict.fromkeys([*changed_fields, *extra_audit_fields]))
+        await record_system_event(
+            session,
+            account_id=self._account_id,
+            actor=actor,
+            action="settings.edit",
+            target_type="system_settings",
+            target_id=SETTINGS_NAMESPACE,
+            detail={
+                "revision": document.revision,
+                "fields": changed_fields,
+            },
+        )
         return document
 
     async def get_project_settings(
@@ -774,6 +1007,23 @@ class SettingsService:
             await self._authorization.require_in_session(s, project_query(a, p, project_id=pid))
         return ctx, ProjectScopedRepository(s, context=ctx, account_id=self._account_id)
 
+    async def read_project_settings_document_in_session(
+        self,
+        session: AsyncSession,
+        actor: UserPrincipal,
+        pid: UUID,
+        *,
+        permissions: Sequence[PermissionAction] = (PermissionAction.SETTINGS_READ,),
+    ) -> _ProjDoc:
+        """Read project and system settings documents inside a caller-owned snapshot session."""
+
+        self._rollout.require_management()
+        _, sc = await self._auth_proj(session, actor, pid, permissions)
+        await sc.require_project()
+        st = await sc.settings(SETTINGS_NAMESPACE).read()
+        sy, _ = await self._load_system(session)
+        return _project_document(st), (0 if st is None else st.revision), sy
+
     async def get_project_settings_document(
         self,
         actor: UserPrincipal,
@@ -785,11 +1035,9 @@ class SettingsService:
         try:
             async with self._repository.session() as s:
                 await begin_read_snapshot(s)
-                _, sc = await self._auth_proj(s, actor, pid, permissions)
-                await sc.require_project()
-                st = await sc.settings(SETTINGS_NAMESPACE).read()
-                sy, _ = await self._load_system(s)
-                return _project_document(st), (0 if st is None else st.revision), sy
+                return await self.read_project_settings_document_in_session(
+                    s, actor, pid, permissions=permissions
+                )
         except OperationalError as error:
             raise SettingsStorageUnavailable("the settings store is unavailable") from error
 
@@ -799,27 +1047,39 @@ class SettingsService:
         pid: UUID,
         *,
         expected_revision: int,
+        expected_revisions: Mapping[str, int] | None = None,
         extra_permissions: Sequence[PermissionAction] = (),
         transform: _ProjTx,
     ) -> _ProjDoc:
         self._rollout.require_management()
+        exp_rev = _require_revision(expected_revision, "expected_revision")
         perms = (PermissionAction.SETTINGS_WRITE, *extra_permissions)
 
         async def _op(s: AsyncSession) -> _ProjDoc:
             ctx, sc = await self._auth_proj(s, actor, pid, perms)
             if (await sc.require_project()).status is ProjectStatus.ARCHIVED:
                 raise SettingsConflict(PROJECT_ARCHIVED, "archived projects cannot change settings")
+            if expected_revisions:
+                await self.verify_namespace_revisions_in_session(
+                    s, expected_revisions, project_id=pid
+                )
             store = sc.settings(SETTINGS_NAMESPACE)
             cur = await store.read()
             rev = 0 if cur is None else cur.revision
-            if expected_revision != rev:
+            if exp_rev != rev:
                 raise SettingsRevisionConflict()
 
             async def _req(extra_perms: Sequence[PermissionAction]) -> None:
                 if extra_perms:
                     await self._auth_proj(s, actor, pid, extra_perms)
 
-            nxt, flds = await transform(s, _project_document(cur), _req)
+            cur_doc = _project_document(cur)
+            nxt, flds = await transform(s, cur_doc, _req)
+            prev_vr, next_vr = cur_doc.cache_models_vault_revision, nxt.cache_models_vault_revision
+            if isinstance(next_vr, bool) or next_vr not in (prev_vr, prev_vr + 1):
+                raise SettingsValidationError(
+                    "cache_models_vault_revision must stay unchanged or increment by one"
+                )
             ov, ns_v = _override_document(nxt), SETTINGS_SCHEMA_VERSION
             if not await store.compare_and_set(
                 schema_version=ns_v, overrides=ov, expected_revision=rev
@@ -1408,11 +1668,15 @@ __all__ = [
     "SettingsServiceError",
     "SettingsStorageUnavailable",
     "SettingsValidationError",
+    "clear_resolution_cache",
+    "invalidate_project_resolution_cache",
     "project_cache_policy_from_stored",
     "project_cache_policy_in_session",
+    "project_document",
     "project_trace_policy",
     "project_trace_policy_from_stored",
     "resolve_cache_policy",
     "resolve_effective_cache_policy",
     "resolve_settings",
+    "system_document",
 ]

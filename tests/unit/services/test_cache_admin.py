@@ -189,10 +189,14 @@ def test_helpers_slot_url_fingerprint_and_sanitize() -> None:
         ("https://example.com:8443/x", ("https", "example.com", 8443)),
         ("http://[0:0:0:0:0:0:0:1]:6333/a", ("http", "::1", 6333)),
         ("https://bücher.example/p", ("https", "xn--bcher-kva.example", 443)),
+        ("https://straße.example/p", ("https", "xn--strae-oqa.example", 443)),
     ],
 )
 def test_normalized_origin_cases(raw_url: str, expected: tuple[str, str, int]) -> None:
     assert svc._normalized_origin(raw_url) == expected
+    assert svc._normalized_origin("https://strasse.example") != svc._normalized_origin(
+        "https://straße.example"
+    )
     b1 = "https://a b.io|http://[bad|ftp://a.io|https://u:p@a.io|https://a.io%20/|https://g.io?a=1"
     b2 = "https://a.io:|https://a.io:99999|https://a.io:0|https://|https://...|https://g.io#f"
     bad = (None, "", " ", *f"{b1}|{b2}|https://g.io\\e".split("|"), f"https://{'é' * 70}.io")
@@ -299,3 +303,59 @@ async def test_resolve_probe_secret_same_origin_guard(case: _ProbeCase) -> None:
     assert got == expected and v.writes == 0
     for u in ("https://evil.io", "http://q.io", f"{_Q}:8443", "http://[invalid", None):
         assert not await fn(None, v, slot="qdrant", vault_revision=2, target_url=u, saved_url=_Q)
+    assert (
+        await fn(
+            None,
+            v,
+            slot="qdrant",
+            vault_revision=2,
+            target_url="https://straße.example",
+            saved_url="https://strasse.example",
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_legacy_project_idna_origin_divergence_tombstones_and_blocks_probe() -> None:
+    """Pre-IDNA-2008 persisted project vault_origin mismatch tombstones on save & blocks probes."""
+    from polyweb.services import cache_admin_probes as probes
+
+    pid = uuid4()
+    v = _SessionVault({svc.project_vault_slot_name(pid, "rerank", 1): "sk-legacy-idna"})
+    cur = pm.ProjectSettingsDocument(
+        cache_models=pm.ProjectCacheModelOverrides(
+            rerank_backend=cm.RerankBackendKind.TEI,
+            rerank_base_url="https://straße.example",
+        ),
+        cache_models_vault_revision=1,
+        cache_models_rerank_vault_origin="https://strasse.example:443",
+    )
+    # 1) Unchanged Unicode save and ASCII-switch save both mark slot for tombstoning.
+    for target_url in ("https://straße.example", "https://strasse.example"):
+        upd = ca.ProjectCacheModelsUpdate(
+            expected_revision=0,
+            config=pm.ProjectCacheModelOverrides(
+                rerank_backend=cm.RerankBackendKind.TEI, rerank_base_url=target_url
+            ),
+        )
+        plan, origs = await svc._plan_proj(cast(AsyncSession, ({}, set())), pid, cur, upd, v)
+        assert plan["rerank"] == (None, True) and origs["rerank"] is None
+    # 2) Probe secret resolution fails closed when saved_url origin diverges from persisted origin.
+    ctx = probes._ProbeCtx(
+        saved=_CFG(),
+        secret_store=v,
+        allow_private=True,
+        cache_db_path=None,
+        client=None,
+        project_doc=cur,
+        project_id=pid,
+        is_project_ov=True,
+    )
+    assert (
+        await probes._resolve_probe_api_key(
+            ctx, "rerank", None, "https://strasse.example", "https://straße.example"
+        )
+        is None
+    )
+    assert cm.cache_endpoint_origin("https://\uff45xample.com") is None
