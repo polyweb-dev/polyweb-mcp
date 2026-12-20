@@ -93,6 +93,7 @@ async def test_mismatched_preset_and_ssrf_block_before_vault_and_http(
             http_client=http,
         )
         assert ssrf.ok is False and ssrf.error and "private" in ssrf.error.lower()
+        assert "cache endpoint" not in ssrf.error.lower()
         assert http_calls == 0 and vault_reads == 0
 
 

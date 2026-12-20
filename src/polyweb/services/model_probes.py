@@ -126,7 +126,7 @@ async def _probe_llm(
         )
     try:
         valid_base = (
-            cm.validate_cache_endpoint_url(draft.base_url, allow_private=allow_priv)
+            cm.validate_model_endpoint_url(draft.base_url, allow_private=allow_priv)
             if draft.base_url
             else None
         )
@@ -259,7 +259,7 @@ async def test_connection(
 
     if draft_binding.backend not in _NON_HTTP_BACKENDS:
         try:
-            valid_url = cm.validate_cache_endpoint_url(eff_url, allow_private=eff_priv)
+            valid_url = cm.validate_model_endpoint_url(eff_url, allow_private=eff_priv)
         except ValueError as exc:
             return _finalize_probe_response(
                 slot,
