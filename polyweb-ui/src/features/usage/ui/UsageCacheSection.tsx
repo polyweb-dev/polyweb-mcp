@@ -55,7 +55,7 @@ export function UsageCacheSection({
       )}
       {ready && <CacheVolatilityTable categories={ready.categories} storage={storageLine(ready)} canWrite={canWrite} onClearCategory={purge.openCategory} />}
       <CacheEntriesSection
-        ctrl={entriesCtrl} canWrite={canWrite} activeScope={ready?.activeScope}
+        projectId={projectId} ctrl={entriesCtrl} canWrite={canWrite} activeScope={ready?.activeScope}
         onClearCache={purge.openProject} onDeleteEntry={(entry) => purge.openEntry(entry, entriesCtrl.canStepBack)}
       />
       {renderPurgeDialog(purge, canWrite)}

@@ -197,7 +197,7 @@ describe("ProjectUsagePage", () => {
   })
 
   it("shows <1 ms in Cache speed captions when average hit latency is sub-millisecond", async () => {
-    stubDashboard({ metrics: { avg_hit_latency_ms: 0.58, avg_miss_latency_ms: 37.2, speedup_factor: 64.1 } })
+    stubDashboard(() => ok(metricsPayload({ avg_hit_latency_ms: 0.58, avg_miss_latency_ms: 37.2, speedup_factor: 64.1 })))
     render(page(PROJECT_ALPHA_ID))
 
     await waitFor(() => expect(stat("Cache speed")).toHaveTextContent("64.1x faster"))

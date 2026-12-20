@@ -2,6 +2,7 @@ import { useCallback } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { MemoryRouter } from "react-router"
 import { getProjectCacheMetrics } from "@/domains/cache"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import { deferred, err, installFetchStub, ok } from "@/test/fetchMock"
@@ -14,7 +15,7 @@ function WiredSection({ canReadCache, canWriteCache }: { canReadCache: boolean; 
   const load = useCallback((signal: AbortSignal) => getProjectCacheMetrics(PROJECT_ALPHA_ID, "24h", signal), [])
   const metrics = useScopedResource({ scopeKey: "cache-metrics", load, enabled: canReadCache })
   const entries = useCacheEntries("acc-1", PROJECT_ALPHA_ID, canReadCache, () => void metrics.reload())
-  return <UsageCacheSection projectId={PROJECT_ALPHA_ID} metrics={metrics} entriesCtrl={entries} canReadCache={canReadCache} canWriteCache={canWriteCache} />
+  return <MemoryRouter><UsageCacheSection projectId={PROJECT_ALPHA_ID} metrics={metrics} entriesCtrl={entries} canReadCache={canReadCache} canWriteCache={canWriteCache} /></MemoryRouter>
 }
 
 function metricsFixture(overrides: Record<string, unknown> = {}) {
@@ -75,11 +76,13 @@ describe("UsageCacheSection", () => {
     for (const text of ["No stored cache entries yet", "Entries live in the account-shared cache"]) {
       expect(await screen.findByText(text)).toBeInTheDocument()
     }
-    expect(screen.getByText(/Change Cache scope to Project only or Shared read, private write/)).toBeInTheDocument()
+    expect(screen.getByText(/Change Cache scope to Project only or Shared read, private write in General → Caching/)).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Open General → Caching" })).toHaveAttribute("href", `/p/${PROJECT_ALPHA_ID}/settings?tab=caching`)
     expect(screen.getByRole("button", { name: "Sweep expired" })).toBeDisabled()
     expect(screen.getByRole("button", { name: "Clear cache" })).toBeDisabled()
     view.rerender(<WiredSection canReadCache />)
-    expect(screen.getByText("Ask a project admin to change Cache scope in Project settings to inspect entries per project")).toBeInTheDocument()
+    expect(screen.getByText("Ask a project admin to change Cache scope in General → Caching to inspect entries per project")).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "Open General → Caching" })).toBeNull()
     expect(stub.requests.filter((req) => req.url.includes("/cache/metrics")).map((req) => req.url)).toEqual([
       `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window=24h`,
       `/api/v1/projects/${PROJECT_ALPHA_ID}/cache/metrics?window=24h`,
