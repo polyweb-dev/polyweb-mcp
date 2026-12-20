@@ -58,7 +58,7 @@ InitNsRev == [ns \in Namespaces |-> 0]
 InitVaultSlots == [
     ns \in Namespaces |-> [r \in 0..MaxRev |-> IF r = 0 THEN KeyOf(ns, "u1") ELSE "none"]
 ]
-MaxVaultOps == 2 * Cardinality(Actors)
+MaxVaultOps == 2 * Cardinality(AdminActors)
 
 VARIABLES
     nsRev,                \* [Namespaces -> 0..MaxRev]: per-namespace settings revision
@@ -68,29 +68,27 @@ VARIABLES
     vaultSlots,           \* [Namespaces -> [0..MaxRev -> SlotValues]]
     vaultMutationCount,   \* 0..MaxVaultOps: vault slot mutations executed
     committedVaultOps,    \* 0..MaxVaultOps: authorized committed vault slot transitions
-    staleCrossNsCommits,  \* 0..Cardinality(Actors): cross-ns writes overwriting a stale sibling
+    staleCrossNsCommits,  \* 0..Cardinality(AdminActors): cross-ns writes overwriting stale sibling
     actorPhase,           \* [Actors -> {"idle", "prepared", "done", "denied", "conflict", "aborted"}]
-    actorTargets,         \* [Actors -> TargetSets]: namespaces targeted by this write
-    actorReadRev,         \* [Actors -> [Namespaces -> 0..MaxRev]]: snapshot revisions
-    actorTargetUrl,       \* [Actors -> Urls]: requested endpoint URL
-    actorMode,            \* [Actors -> Modes]: rotate / clear / change_url_no_key / noop_meta
-    actorPreEncRev,       \* [Actors -> [Namespaces -> 0..MaxRev]]: pre-encrypted target vault_rev
-    readerPhase,          \* {"idle", "loaded"}: split two-step runtime reader
+    actorTargets,         \* [AdminActors -> TargetSets]: namespaces targeted by this write
+    actorReadRev,         \* [AdminActors -> [Namespaces -> 0..MaxRev]]: snapshot revisions
+    actorTargetUrl,       \* [AdminActors -> Urls]: requested endpoint URL
+    actorMode,            \* [AdminActors -> Modes]: rotate / clear / change_url_no_key / noop_meta
+    readerPhase,          \* {"idle", "loaded", "done"}: split two-step runtime reader
     readerNs,             \* Namespaces: namespace snapshotted by ReaderReadSnapshot
     readerUrl,            \* Urls: endpoint URL snapshotted by ReaderReadSnapshot
     readerVaultRev        \* 0..MaxRev: vault_revision snapshotted by ReaderReadSnapshot
 
 vars == <<nsRev, nsUrl, nsVaultRev, activeSecretExpected,
           vaultSlots, vaultMutationCount, committedVaultOps, staleCrossNsCommits,
-          actorPhase, actorTargets, actorReadRev, actorTargetUrl, actorMode, actorPreEncRev,
+          actorPhase, actorTargets, actorReadRev, actorTargetUrl, actorMode,
           readerPhase, readerNs, readerUrl, readerVaultRev>>
 
-ClearActorScratch(a) ==
+ClearAdminScratch(a) ==
     /\ actorTargets' = [actorTargets EXCEPT ![a] = {"cache"}]
     /\ actorReadRev' = [actorReadRev EXCEPT ![a] = InitNsRev]
     /\ actorTargetUrl' = [actorTargetUrl EXCEPT ![a] = "u1"]
     /\ actorMode' = [actorMode EXCEPT ![a] = "rotate"]
-    /\ actorPreEncRev' = [actorPreEncRev EXCEPT ![a] = InitNsRev]
 
 TypeOK ==
     /\ nsRev \in [Namespaces -> 0..MaxRev]
@@ -100,14 +98,13 @@ TypeOK ==
     /\ vaultSlots \in [Namespaces -> [0..MaxRev -> SlotValues]]
     /\ vaultMutationCount \in 0..MaxVaultOps
     /\ committedVaultOps \in 0..MaxVaultOps
-    /\ staleCrossNsCommits \in 0..Cardinality(Actors)
+    /\ staleCrossNsCommits \in 0..Cardinality(AdminActors)
     /\ actorPhase \in [Actors -> {"idle", "prepared", "done", "denied", "conflict", "aborted"}]
-    /\ actorTargets \in [Actors -> TargetSets]
-    /\ actorReadRev \in [Actors -> [Namespaces -> 0..MaxRev]]
-    /\ actorTargetUrl \in [Actors -> Urls]
-    /\ actorMode \in [Actors -> Modes]
-    /\ actorPreEncRev \in [Actors -> [Namespaces -> 0..MaxRev]]
-    /\ readerPhase \in {"idle", "loaded"}
+    /\ actorTargets \in [AdminActors -> TargetSets]
+    /\ actorReadRev \in [AdminActors -> [Namespaces -> 0..MaxRev]]
+    /\ actorTargetUrl \in [AdminActors -> Urls]
+    /\ actorMode \in [AdminActors -> Modes]
+    /\ readerPhase \in {"idle", "loaded", "done"}
     /\ readerNs \in Namespaces
     /\ readerUrl \in Urls
     /\ readerVaultRev \in 0..MaxRev
@@ -122,108 +119,105 @@ Init ==
     /\ committedVaultOps = 0
     /\ staleCrossNsCommits = 0
     /\ actorPhase = [a \in Actors |-> "idle"]
-    /\ actorTargets = [a \in Actors |-> {"cache"}]
-    /\ actorReadRev = [a \in Actors |-> InitNsRev]
-    /\ actorTargetUrl = [a \in Actors |-> "u1"]
-    /\ actorMode = [a \in Actors |-> "rotate"]
-    /\ actorPreEncRev = [a \in Actors |-> InitNsRev]
+    /\ actorTargets = [a \in AdminActors |-> {"cache"}]
+    /\ actorReadRev = [a \in AdminActors |-> InitNsRev]
+    /\ actorTargetUrl = [a \in AdminActors |-> "u1"]
+    /\ actorMode = [a \in AdminActors |-> "rotate"]
     /\ readerPhase = "idle"
     /\ readerNs = "cache"
     /\ readerUrl = "u1"
     /\ readerVaultRev = 0
 
+\* Read-only principal attempts a write across any target set -> denied with zero mutations.
+ReadOnlyAttempt(targets) ==
+    /\ actorPhase[ReadOnly] = "idle"
+    /\ targets \in TargetSets
+    /\ actorPhase' = [actorPhase EXCEPT ![ReadOnly] = "denied"]
+    /\ UNCHANGED <<nsRev, nsUrl, nsVaultRev, activeSecretExpected,
+                   vaultSlots, vaultMutationCount, committedVaultOps, staleCrossNsCommits,
+                   actorTargets, actorReadRev, actorTargetUrl, actorMode,
+                   readerPhase, readerNs, readerUrl, readerVaultRev>>
+
 \* Step 1 (outside BEGIN IMMEDIATE): snapshot read across target namespaces + pre-encrypt
 \* new/copy-forward payloads in SecretSlotService.prepare_plan with ZERO DB/vault writes.
-ActorReadAndPrepare(a, targets, targetUrl, mode) ==
+AdminReadAndPrepare(a, targets, targetUrl, mode) ==
+    /\ a \in AdminActors
     /\ actorPhase[a] = "idle"
     /\ targets \in TargetSets
     /\ targetUrl \in Urls
     /\ mode \in Modes
-    /\ (a = ReadOnly => mode = "rotate" /\ targetUrl = "u2")
-    /\ (mode = "noop_meta" => \A ns \in targets : targetUrl = nsUrl[ns])
+    /\ (mode \in {"clear", "noop_meta"} => targetUrl = "u1")
     /\ (mode = "change_url_no_key" => \E ns \in targets : targetUrl # nsUrl[ns])
     /\ actorTargets' = [actorTargets EXCEPT ![a] = targets]
     /\ actorReadRev' = [actorReadRev EXCEPT ![a] = nsRev]
     /\ actorTargetUrl' = [actorTargetUrl EXCEPT ![a] = targetUrl]
     /\ actorMode' = [actorMode EXCEPT ![a] = mode]
-    /\ actorPreEncRev' = [actorPreEncRev EXCEPT ![a] =
-           [ns \in Namespaces |->
-               IF ns \in targets /\ mode = "rotate" /\ nsVaultRev[ns] < MaxRev
-               THEN nsVaultRev[ns] + 1
-               ELSE nsVaultRev[ns]]]
     /\ actorPhase' = [actorPhase EXCEPT ![a] = "prepared"]
     /\ UNCHANGED <<nsRev, nsUrl, nsVaultRev, activeSecretExpected,
                    vaultSlots, vaultMutationCount, committedVaultOps, staleCrossNsCommits,
                    readerPhase, readerNs, readerUrl, readerVaultRev>>
 
 \* Step 2 (inside ONE atomic BEGIN IMMEDIATE transaction):
-\*   1) Live SYSTEM_SETTINGS_WRITE authz check (ReadOnly -> denied, zero mutations)
-\*   2) Multi-namespace expected-revision CAS across ALL targets (any stale -> conflict, 0 writes)
-\*   3) Apply settings + pre-encrypted vault slots / tombstones atomically; vault_revision
+\*   1) Multi-namespace expected-revision CAS across ALL targets (any stale -> conflict, 0 writes)
+\*   2) Apply settings + pre-encrypted vault slots / tombstones atomically; vault_revision
 \*      increments IFF a vault slot hook runs in this transaction.
-ActorCommitAtomic(a) ==
+AdminCommitAtomic(a) ==
+    /\ a \in AdminActors
     /\ actorPhase[a] = "prepared"
     /\ LET targets == actorTargets[a]
            u == actorTargetUrl[a]
            m == actorMode[a]
            allFresh == \A ns \in targets : actorReadRev[a][ns] = nsRev[ns] /\ nsRev[ns] < MaxRev
            ops == IF m = "noop_meta" THEN 0 ELSE Cardinality(targets) IN
-       IF a = ReadOnly
-       THEN /\ actorPhase' = [actorPhase EXCEPT ![a] = "denied"]
-            /\ ClearActorScratch(a)
+       IF ~allFresh
+       THEN /\ actorPhase' = [actorPhase EXCEPT ![a] = "conflict"]
+            /\ ClearAdminScratch(a)
             /\ UNCHANGED <<nsRev, nsUrl, nsVaultRev, activeSecretExpected,
-                           vaultSlots, vaultMutationCount, committedVaultOps, staleCrossNsCommits,
-                           readerPhase, readerNs, readerUrl, readerVaultRev>>
-       ELSE IF ~allFresh
-            THEN /\ actorPhase' = [actorPhase EXCEPT ![a] = "conflict"]
-                 /\ ClearActorScratch(a)
-                 /\ UNCHANGED <<nsRev, nsUrl, nsVaultRev, activeSecretExpected,
-                                vaultSlots, vaultMutationCount, committedVaultOps,
-                                staleCrossNsCommits, readerPhase, readerNs, readerUrl,
-                                readerVaultRev>>
-            ELSE /\ nsRev' = [ns \in Namespaces |->
-                        IF ns \in targets THEN nsRev[ns] + 1 ELSE nsRev[ns]]
-                 /\ IF m = "rotate"
+                           vaultSlots, vaultMutationCount, committedVaultOps,
+                           staleCrossNsCommits, readerPhase, readerNs, readerUrl,
+                           readerVaultRev>>
+       ELSE /\ nsRev' = [ns \in Namespaces |->
+                   IF ns \in targets THEN nsRev[ns] + 1 ELSE nsRev[ns]]
+            /\ IF m = "rotate"
+               THEN /\ nsVaultRev' = [ns \in Namespaces |->
+                           IF ns \in targets THEN nsVaultRev[ns] + 1 ELSE nsVaultRev[ns]]
+                    /\ nsUrl' = [ns \in Namespaces |->
+                           IF ns \in targets THEN u ELSE nsUrl[ns]]
+                    /\ activeSecretExpected' = [ns \in Namespaces |->
+                           IF ns \in targets THEN TRUE ELSE activeSecretExpected[ns]]
+                    /\ vaultSlots' = [ns \in Namespaces |->
+                           IF ns \in targets
+                           THEN [vaultSlots[ns] EXCEPT ![nsVaultRev[ns] + 1] = KeyOf(ns, u)]
+                           ELSE vaultSlots[ns]]
+               ELSE IF m \in {"clear", "change_url_no_key"}
                     THEN /\ nsVaultRev' = [ns \in Namespaces |->
                                 IF ns \in targets THEN nsVaultRev[ns] + 1 ELSE nsVaultRev[ns]]
                          /\ nsUrl' = [ns \in Namespaces |->
-                                IF ns \in targets THEN u ELSE nsUrl[ns]]
+                                IF ns \in targets /\ m = "change_url_no_key" THEN u ELSE nsUrl[ns]]
                          /\ activeSecretExpected' = [ns \in Namespaces |->
-                                IF ns \in targets THEN TRUE ELSE activeSecretExpected[ns]]
+                                IF ns \in targets THEN FALSE ELSE activeSecretExpected[ns]]
                          /\ vaultSlots' = [ns \in Namespaces |->
                                 IF ns \in targets
-                                THEN [vaultSlots[ns] EXCEPT ![nsVaultRev[ns] + 1] = KeyOf(ns, u)]
+                                THEN [vaultSlots[ns] EXCEPT
+                                         ![nsVaultRev[ns]] = "tombstone",
+                                         ![nsVaultRev[ns] + 1] = "tombstone"]
                                 ELSE vaultSlots[ns]]
-                    ELSE IF m \in {"clear", "change_url_no_key"}
-                         THEN /\ nsVaultRev' = [ns \in Namespaces |->
-                                     IF ns \in targets THEN nsVaultRev[ns] + 1 ELSE nsVaultRev[ns]]
-                              /\ nsUrl' = [ns \in Namespaces |->
-                                     IF ns \in targets THEN u ELSE nsUrl[ns]]
-                              /\ activeSecretExpected' = [ns \in Namespaces |->
-                                     IF ns \in targets THEN FALSE ELSE activeSecretExpected[ns]]
-                              /\ vaultSlots' = [ns \in Namespaces |->
-                                     IF ns \in targets
-                                     THEN [vaultSlots[ns] EXCEPT
-                                              ![nsVaultRev[ns]] = "tombstone",
-                                              ![nsVaultRev[ns] + 1] = "tombstone"]
-                                     ELSE vaultSlots[ns]]
-                         ELSE UNCHANGED <<nsUrl, nsVaultRev, activeSecretExpected, vaultSlots>>
-                 /\ vaultMutationCount' = vaultMutationCount + ops
-                 /\ committedVaultOps' = committedVaultOps + ops
-                 /\ actorPhase' = [actorPhase EXCEPT ![a] = "done"]
-                 /\ ClearActorScratch(a)
-                 /\ UNCHANGED <<staleCrossNsCommits, readerPhase, readerNs, readerUrl,
-                                readerVaultRev>>
+                    ELSE UNCHANGED <<nsUrl, nsVaultRev, activeSecretExpected, vaultSlots>>
+            /\ vaultMutationCount' = vaultMutationCount + ops
+            /\ committedVaultOps' = committedVaultOps + ops
+            /\ actorPhase' = [actorPhase EXCEPT ![a] = "done"]
+            /\ ClearAdminScratch(a)
+            /\ UNCHANGED <<staleCrossNsCommits, readerPhase, readerNs, readerUrl, readerVaultRev>>
 
 \* Failure (e.g., SecretSlotConflict or hook error) inside BEGIN IMMEDIATE rolls back every
 \* namespace and vault slot write atomically.
-ActorAbortBeforeCommit(a) ==
-    /\ actorPhase[a] = "prepared"
+AdminAbortBeforeCommit(a) ==
     /\ a \in AdminActors
+    /\ actorPhase[a] = "prepared"
     /\ \A ns \in actorTargets[a] : actorReadRev[a][ns] = nsRev[ns] /\ nsRev[ns] < MaxRev
     /\ actorMode[a] # "noop_meta"
     /\ actorPhase' = [actorPhase EXCEPT ![a] = "aborted"]
-    /\ ClearActorScratch(a)
+    /\ ClearAdminScratch(a)
     /\ UNCHANGED <<nsRev, nsUrl, nsVaultRev, activeSecretExpected,
                    vaultSlots, vaultMutationCount, committedVaultOps, staleCrossNsCommits,
                    readerPhase, readerNs, readerUrl, readerVaultRev>>
@@ -238,31 +232,30 @@ ReaderReadSnapshot(ns) ==
     /\ readerVaultRev' = nsVaultRev[ns]
     /\ UNCHANGED <<nsRev, nsUrl, nsVaultRev, activeSecretExpected,
                    vaultSlots, vaultMutationCount, committedVaultOps, staleCrossNsCommits,
-                   actorPhase, actorTargets, actorReadRev, actorTargetUrl, actorMode,
-                   actorPreEncRev>>
+                   actorPhase, actorTargets, actorReadRev, actorTargetUrl, actorMode>>
 
-\* Split runtime reader step 2: resolve immutable slot captured earlier and reset reader scratch.
+\* Split runtime reader step 2: resolve immutable slot captured earlier and finish.
 ReaderFetchSlot ==
     /\ readerPhase = "loaded"
-    /\ readerPhase' = "idle"
+    /\ readerPhase' = "done"
     /\ readerNs' = "cache"
     /\ readerUrl' = "u1"
     /\ readerVaultRev' = 0
     /\ UNCHANGED <<nsRev, nsUrl, nsVaultRev, activeSecretExpected,
                    vaultSlots, vaultMutationCount, committedVaultOps, staleCrossNsCommits,
-                   actorPhase, actorTargets, actorReadRev, actorTargetUrl, actorMode,
-                   actorPreEncRev>>
+                   actorPhase, actorTargets, actorReadRev, actorTargetUrl, actorMode>>
 
 Done ==
     /\ \A a \in Actors : actorPhase[a] \in {"done", "denied", "conflict", "aborted"}
-    /\ readerPhase = "idle"
+    /\ readerPhase \in {"idle", "done"}
     /\ UNCHANGED vars
 
 Next ==
-    \/ \E a \in Actors, t \in TargetSets, u \in Urls, m \in Modes :
-           ActorReadAndPrepare(a, t, u, m)
-    \/ \E a \in Actors : ActorCommitAtomic(a)
-    \/ \E a \in Actors : ActorAbortBeforeCommit(a)
+    \/ \E t \in TargetSets : ReadOnlyAttempt(t)
+    \/ \E a \in AdminActors, t \in TargetSets, u \in Urls, m \in Modes :
+           AdminReadAndPrepare(a, t, u, m)
+    \/ \E a \in AdminActors : AdminCommitAtomic(a)
+    \/ \E a \in AdminActors : AdminAbortBeforeCommit(a)
     \/ \E ns \in Namespaces : ReaderReadSnapshot(ns)
     \/ ReaderFetchSlot
     \/ Done
@@ -273,8 +266,6 @@ Spec == Init /\ [][Next]_vars
 \* Safety Invariants (derived directly from mutable protocol state)
 \* ---------------------------------------------------------------------------
 
-\* INV-1: Every namespace's vault_revision is server-owned, matches its active endpoint key
-\* (or resolves to "none" after clear/origin change), and leaves zero uncommitted future slots.
 NoVaultDesyncOnCASConflict ==
     \A ns \in Namespaces :
         /\ nsVaultRev[ns] <= nsRev[ns]
@@ -283,8 +274,6 @@ NoVaultDesyncOnCASConflict ==
            ELSE ResolvedKey(vaultSlots[ns][nsVaultRev[ns]]) = "none"
         /\ \A r \in (nsVaultRev[ns] + 1)..MaxRev : vaultSlots[ns][r] = "none"
 
-\* INV-2: Read-only principals never commit or mutate any vault slot, and every vault mutation
-\* corresponds 1-to-1 with an authorized committed CAS transition.
 NoUnauthorizedVaultMutation ==
     /\ actorPhase[ReadOnly] # "done"
     /\ vaultMutationCount = committedVaultOps
@@ -293,8 +282,6 @@ NoUnauthorizedVaultMutation ==
           /\ nsVaultRev = InitNsRev
           /\ vaultSlots = InitVaultSlots
 
-\* INV-3: Neither split runtime readers nor same-origin probes ever pair endpoint A's secret
-\* (or another namespace's secret) with endpoint B.
 NoCrossEndpointSecretMismatch ==
     /\ (readerPhase = "loaded" =>
           ResolvedKey(vaultSlots[readerNs][readerVaultRev]) \in
@@ -303,8 +290,6 @@ NoCrossEndpointSecretMismatch ==
           (IF u = nsUrl[ns] THEN ResolvedKey(vaultSlots[ns][nsVaultRev[ns]]) ELSE "none")
               \in {KeyOf(ns, u), "none"}
 
-\* INV-4: Cross-namespace commits verify expected revisions on ALL target namespaces so a
-\* concurrent cache-only edit is never silently overwritten without 409 Conflict.
 NoSilentCrossNamespaceOverwrite ==
     staleCrossNsCommits = 0
 

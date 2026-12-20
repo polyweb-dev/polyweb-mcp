@@ -40,7 +40,7 @@ InitNsRev == [ns \in Namespaces |-> 0]
 InitVaultSlots == [
     ns \in Namespaces |-> [r \in 0..MaxRev |-> IF r = 0 THEN KeyOf(ns, "u1") ELSE "none"]
 ]
-MaxVaultOps == 2 * Cardinality(Actors)
+MaxVaultOps == 2 * Cardinality(AdminActors)
 
 VARIABLES
     nsRev,
@@ -56,7 +56,6 @@ VARIABLES
     actorReadRev,
     actorTargetUrl,
     actorMode,
-    actorPreEncRev,
     readerPhase,
     readerNs,
     readerUrl,
@@ -64,15 +63,14 @@ VARIABLES
 
 vars == <<nsRev, nsUrl, nsVaultRev, activeSecretExpected,
           vaultSlots, vaultMutationCount, committedVaultOps, staleCrossNsCommits,
-          actorPhase, actorTargets, actorReadRev, actorTargetUrl, actorMode, actorPreEncRev,
+          actorPhase, actorTargets, actorReadRev, actorTargetUrl, actorMode,
           readerPhase, readerNs, readerUrl, readerVaultRev>>
 
-ClearActorScratch(a) ==
+ClearAdminScratch(a) ==
     /\ actorTargets' = [actorTargets EXCEPT ![a] = {"cache"}]
     /\ actorReadRev' = [actorReadRev EXCEPT ![a] = InitNsRev]
     /\ actorTargetUrl' = [actorTargetUrl EXCEPT ![a] = "u1"]
     /\ actorMode' = [actorMode EXCEPT ![a] = "rotate"]
-    /\ actorPreEncRev' = [actorPreEncRev EXCEPT ![a] = InitNsRev]
 
 TypeOK ==
     /\ nsRev \in [Namespaces -> 0..MaxRev]
@@ -82,14 +80,13 @@ TypeOK ==
     /\ vaultSlots \in [Namespaces -> [0..MaxRev -> SlotValues]]
     /\ vaultMutationCount \in 0..MaxVaultOps
     /\ committedVaultOps \in 0..MaxVaultOps
-    /\ staleCrossNsCommits \in 0..Cardinality(Actors)
+    /\ staleCrossNsCommits \in 0..Cardinality(AdminActors)
     /\ actorPhase \in [Actors -> {"idle", "prepared", "done", "denied", "conflict", "aborted"}]
-    /\ actorTargets \in [Actors -> TargetSets]
-    /\ actorReadRev \in [Actors -> [Namespaces -> 0..MaxRev]]
-    /\ actorTargetUrl \in [Actors -> Urls]
-    /\ actorMode \in [Actors -> Modes]
-    /\ actorPreEncRev \in [Actors -> [Namespaces -> 0..MaxRev]]
-    /\ readerPhase \in {"idle", "loaded"}
+    /\ actorTargets \in [AdminActors -> TargetSets]
+    /\ actorReadRev \in [AdminActors -> [Namespaces -> 0..MaxRev]]
+    /\ actorTargetUrl \in [AdminActors -> Urls]
+    /\ actorMode \in [AdminActors -> Modes]
+    /\ readerPhase \in {"idle", "loaded", "done"}
     /\ readerNs \in Namespaces
     /\ readerUrl \in Urls
     /\ readerVaultRev \in 0..MaxRev
@@ -104,96 +101,87 @@ Init ==
     /\ committedVaultOps = 0
     /\ staleCrossNsCommits = 0
     /\ actorPhase = [a \in Actors |-> "idle"]
-    /\ actorTargets = [a \in Actors |-> {"cache"}]
-    /\ actorReadRev = [a \in Actors |-> InitNsRev]
-    /\ actorTargetUrl = [a \in Actors |-> "u1"]
-    /\ actorMode = [a \in Actors |-> "rotate"]
-    /\ actorPreEncRev = [a \in Actors |-> InitNsRev]
+    /\ actorTargets = [a \in AdminActors |-> {"cache"}]
+    /\ actorReadRev = [a \in AdminActors |-> InitNsRev]
+    /\ actorTargetUrl = [a \in AdminActors |-> "u1"]
+    /\ actorMode = [a \in AdminActors |-> "rotate"]
     /\ readerPhase = "idle"
     /\ readerNs = "cache"
     /\ readerUrl = "u1"
     /\ readerVaultRev = 0
 
-ActorReadAndPrepare(a, targets, targetUrl, mode) ==
+AdminReadAndPrepare(a, targets, targetUrl, mode) ==
+    /\ a \in AdminActors
     /\ actorPhase[a] = "idle"
     /\ targets \in TargetSets
     /\ targetUrl \in Urls
     /\ mode \in Modes
-    /\ (a = ReadOnly => mode = "rotate" /\ targetUrl = "u2")
-    /\ (mode = "noop_meta" => \A ns \in targets : targetUrl = nsUrl[ns])
+    /\ (mode \in {"clear", "noop_meta"} => targetUrl = "u1")
     /\ (mode = "change_url_no_key" => \E ns \in targets : targetUrl # nsUrl[ns])
     /\ actorTargets' = [actorTargets EXCEPT ![a] = targets]
     /\ actorReadRev' = [actorReadRev EXCEPT ![a] = nsRev]
     /\ actorTargetUrl' = [actorTargetUrl EXCEPT ![a] = targetUrl]
     /\ actorMode' = [actorMode EXCEPT ![a] = mode]
-    /\ actorPreEncRev' = [actorPreEncRev EXCEPT ![a] = nsVaultRev]
     /\ actorPhase' = [actorPhase EXCEPT ![a] = "prepared"]
     /\ UNCHANGED <<nsRev, nsUrl, nsVaultRev, activeSecretExpected,
                    vaultSlots, vaultMutationCount, committedVaultOps, staleCrossNsCommits,
                    readerPhase, readerNs, readerUrl, readerVaultRev>>
 
 \* MUTATION: noop_meta increments nsVaultRev without running any vault slot hook!
-ActorCommitAtomic(a) ==
+AdminCommitAtomic(a) ==
+    /\ a \in AdminActors
     /\ actorPhase[a] = "prepared"
     /\ LET targets == actorTargets[a]
            u == actorTargetUrl[a]
            m == actorMode[a]
            allFresh == \A ns \in targets : actorReadRev[a][ns] = nsRev[ns] /\ nsRev[ns] < MaxRev
            ops == IF m = "noop_meta" THEN 0 ELSE Cardinality(targets) IN
-       IF a = ReadOnly
-       THEN /\ actorPhase' = [actorPhase EXCEPT ![a] = "denied"]
-            /\ ClearActorScratch(a)
+       IF ~allFresh
+       THEN /\ actorPhase' = [actorPhase EXCEPT ![a] = "conflict"]
+            /\ ClearAdminScratch(a)
             /\ UNCHANGED <<nsRev, nsUrl, nsVaultRev, activeSecretExpected,
-                           vaultSlots, vaultMutationCount, committedVaultOps, staleCrossNsCommits,
-                           readerPhase, readerNs, readerUrl, readerVaultRev>>
-       ELSE IF ~allFresh
-            THEN /\ actorPhase' = [actorPhase EXCEPT ![a] = "conflict"]
-                 /\ ClearActorScratch(a)
-                 /\ UNCHANGED <<nsRev, nsUrl, nsVaultRev, activeSecretExpected,
-                                vaultSlots, vaultMutationCount, committedVaultOps,
-                                staleCrossNsCommits, readerPhase, readerNs, readerUrl,
-                                readerVaultRev>>
-            ELSE /\ nsRev' = [ns \in Namespaces |->
-                        IF ns \in targets THEN nsRev[ns] + 1 ELSE nsRev[ns]]
-                 /\ nsVaultRev' = [ns \in Namespaces |->
-                        IF ns \in targets THEN nsVaultRev[ns] + 1 ELSE nsVaultRev[ns]]
-                 /\ IF m = "rotate"
+                           vaultSlots, vaultMutationCount, committedVaultOps,
+                           staleCrossNsCommits, readerPhase, readerNs, readerUrl,
+                           readerVaultRev>>
+       ELSE /\ nsRev' = [ns \in Namespaces |->
+                   IF ns \in targets THEN nsRev[ns] + 1 ELSE nsRev[ns]]
+            /\ nsVaultRev' = [ns \in Namespaces |->
+                   IF ns \in targets THEN nsVaultRev[ns] + 1 ELSE nsVaultRev[ns]]
+            /\ IF m = "rotate"
+               THEN /\ nsUrl' = [ns \in Namespaces |->
+                           IF ns \in targets THEN u ELSE nsUrl[ns]]
+                    /\ activeSecretExpected' = [ns \in Namespaces |->
+                           IF ns \in targets THEN TRUE ELSE activeSecretExpected[ns]]
+                    /\ vaultSlots' = [ns \in Namespaces |->
+                           IF ns \in targets
+                           THEN [vaultSlots[ns] EXCEPT ![nsVaultRev[ns] + 1] = KeyOf(ns, u)]
+                           ELSE vaultSlots[ns]]
+               ELSE IF m \in {"clear", "change_url_no_key"}
                     THEN /\ nsUrl' = [ns \in Namespaces |->
-                                IF ns \in targets THEN u ELSE nsUrl[ns]]
+                                IF ns \in targets /\ m = "change_url_no_key" THEN u ELSE nsUrl[ns]]
                          /\ activeSecretExpected' = [ns \in Namespaces |->
-                                IF ns \in targets THEN TRUE ELSE activeSecretExpected[ns]]
+                                IF ns \in targets THEN FALSE ELSE activeSecretExpected[ns]]
                          /\ vaultSlots' = [ns \in Namespaces |->
                                 IF ns \in targets
-                                THEN [vaultSlots[ns] EXCEPT ![nsVaultRev[ns] + 1] = KeyOf(ns, u)]
+                                THEN [vaultSlots[ns] EXCEPT
+                                         ![nsVaultRev[ns]] = "tombstone",
+                                         ![nsVaultRev[ns] + 1] = "tombstone"]
                                 ELSE vaultSlots[ns]]
-                    ELSE IF m \in {"clear", "change_url_no_key"}
-                         THEN /\ nsUrl' = [ns \in Namespaces |->
-                                     IF ns \in targets THEN u ELSE nsUrl[ns]]
-                              /\ activeSecretExpected' = [ns \in Namespaces |->
-                                     IF ns \in targets THEN FALSE ELSE activeSecretExpected[ns]]
-                              /\ vaultSlots' = [ns \in Namespaces |->
-                                     IF ns \in targets
-                                     THEN [vaultSlots[ns] EXCEPT
-                                              ![nsVaultRev[ns]] = "tombstone",
-                                              ![nsVaultRev[ns] + 1] = "tombstone"]
-                                     ELSE vaultSlots[ns]]
-                         ELSE UNCHANGED <<nsUrl, activeSecretExpected, vaultSlots>>
-                 /\ vaultMutationCount' = vaultMutationCount + ops
-                 /\ committedVaultOps' = committedVaultOps + ops
-                 /\ actorPhase' = [actorPhase EXCEPT ![a] = "done"]
-                 /\ ClearActorScratch(a)
-                 /\ UNCHANGED <<staleCrossNsCommits, readerPhase, readerNs, readerUrl,
-                                readerVaultRev>>
+                    ELSE UNCHANGED <<nsUrl, activeSecretExpected, vaultSlots>>
+            /\ vaultMutationCount' = vaultMutationCount + ops
+            /\ committedVaultOps' = committedVaultOps + ops
+            /\ actorPhase' = [actorPhase EXCEPT ![a] = "done"]
+            /\ ClearAdminScratch(a)
+            /\ UNCHANGED <<staleCrossNsCommits, readerPhase, readerNs, readerUrl, readerVaultRev>>
 
 Done ==
-    /\ \A a \in Actors : actorPhase[a] \in {"done", "denied", "conflict", "aborted"}
-    /\ readerPhase = "idle"
+    /\ \A a \in AdminActors : actorPhase[a] \in {"done", "conflict", "aborted"}
     /\ UNCHANGED vars
 
 Next ==
-    \/ \E a \in Actors, t \in TargetSets, u \in Urls, m \in Modes :
-           ActorReadAndPrepare(a, t, u, m)
-    \/ \E a \in Actors : ActorCommitAtomic(a)
+    \/ \E a \in AdminActors, t \in TargetSets, u \in Urls, m \in Modes :
+           AdminReadAndPrepare(a, t, u, m)
+    \/ \E a \in AdminActors : AdminCommitAtomic(a)
     \/ Done
 
 Spec == Init /\ [][Next]_vars
