@@ -24,7 +24,7 @@ export function CacheTierBadge({ tier, variant = "badge", bypassReason, similari
         title={tooltip}
         className={cn(
           "tnum whitespace-nowrap",
-          isHit ? "font-medium text-[var(--accent-seafoam)]" : "text-[var(--muted)]",
+          isHit ? "font-medium text-[var(--accent-seafoam)]" : "text-[var(--text-strong)]",
           className
         )}
       >

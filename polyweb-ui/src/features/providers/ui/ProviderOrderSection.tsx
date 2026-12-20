@@ -1,4 +1,5 @@
 import { useSearchParams } from "react-router"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 import { providerTypeName } from "@/domains/providers"
 import type { ProviderTypeView } from "@/domains/providers"
 import type { OrderOperation, OrderProvider, OrderStrategy, OrderUpdate, ProjectOrder } from "@/domains/routing"
@@ -63,7 +64,7 @@ export function ProviderOrderSection({ context }: { context: ProviderOrderContex
   const operation: OrderOperation = searchParams.get("operation") === "fetch" ? "fetch" : "search"
   const orderState = useProviderOrder(projectId, context.revision)
   const { state, pending, undo, save } = orderState
-  if (state.status === "loading") return <p role="status">Loading the order…</p>
+  if (state.status === "loading") return <LoadingRows label="Loading the order…" rows={4} />
   if (state.status === "error") return <div role="alert"><p>Cannot load the provider order</p><Button variant="outline" size="form" onClick={() => void orderState.reload()}>Retry</Button></div>
   const data = state.data
   const order = data[operation]

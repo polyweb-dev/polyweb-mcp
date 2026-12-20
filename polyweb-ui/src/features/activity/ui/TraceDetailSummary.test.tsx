@@ -263,3 +263,46 @@ describe("TraceDetailSummary total latency of an inconsistent root", () => {
     expect(within(uncertainMeta).getByText("Allowed")).toBeInTheDocument()
   })
 })
+
+
+/**
+ * #272 §3.3-3.4: the cache row sits on the same grid as the rows above it, and
+ * its dividers survive the wrap that a full cache-hit strip causes.
+ */
+describe("TraceDetailSummary cache provenance layout", () => {
+  it("lays the cache row on the same grid as the rows above it", () => {
+    const trace = mapTraceDetail(traceDetailFixture({ cache_hit_tier: "miss", cache_mode: "auto", cache_category: "dynamic" }))
+    render(<TraceDetailSummary trace={trace} attempt={null} />)
+    const strip = screen.getByLabelText("Cache provenance")
+    const rail = screen.getByText("Status").closest("dl")!
+    const gridOf = (el: Element) => el.className.split(" ").filter((c) => c.includes("grid-cols"))
+    expect(gridOf(strip)).toEqual(gridOf(rail))
+    expect(screen.getByText("Live")).toHaveClass("text-[var(--text-strong)]")
+  })
+
+  it("closes the wrapped row's dividers when a cache hit fills more than five cells", () => {
+    // A semantic hit carries Source, Saved, Age, Expires in, Similarity,
+    // Category and Cache mode: seven cells over a five-column lg grid.
+    const trace = mapTraceDetail(
+      traceDetailFixture({
+        cache_hit_tier: "semantic",
+        cache_mode: "auto",
+        cache_category: "dynamic",
+        cache_similarity: 0.93,
+        cache_savings_usd: 0.004,
+        cache_age_seconds: 120,
+        cache_ttl_remaining_seconds: 3_600,
+      })
+    )
+    render(<TraceDetailSummary trace={trace} attempt={null} />)
+    const cells = Array.from(screen.getByLabelText("Cache provenance").children)
+    expect(cells.length).toBeGreaterThan(5)
+    // First cell of each lg row opens it; the rest carry a left hairline.
+    expect(cells[0]).toHaveClass("lg:border-l-0")
+    expect(cells[5]).toHaveClass("lg:border-l-0")
+    expect(cells[1]).toHaveClass("lg:border-l")
+    // The wrapped row is separated from the one above it.
+    expect(cells[4]).toHaveClass("lg:border-t-0")
+    expect(cells[5]).toHaveClass("lg:border-t")
+  })
+})

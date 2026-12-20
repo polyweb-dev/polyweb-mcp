@@ -1,4 +1,5 @@
 import { ClaimProviderOwnership } from "@/domains/projects"
+import { LoadingRows } from "@/shared/ui/LoadingRows"
 import type { ProviderOwner } from "@/domains/projects"
 import { ApiError } from "@/shared/api/http"
 import { displayNameFromProfile, selfIdentityLabel } from "@/shared/lib/identity"
@@ -60,7 +61,7 @@ function renderAssignedOwner({ current, projectId, isAdmin, canConfigure, isOwne
 }
 
 export function ProviderOwnerLine({ owner, projectId, accountId, isAdmin, canConfigure, onClaimed }: Props) {
-  if (owner.status === "loading") return <p role="status">Loading provider owner…</p>
+  if (owner.status === "loading") return <LoadingRows label="Loading provider owner…" rows={1} rowClassName="h-6 max-w-80" />
   if (owner.status === "error") return <p role="alert">{owner.error instanceof ApiError && owner.error.status === 404
     ? "Provider ownership is not available yet" : "The provider owner could not be loaded"} <button className="underline" onClick={() => void owner.reload()}>Retry</button></p>
   return <div className="space-y-2 text-[13px]">

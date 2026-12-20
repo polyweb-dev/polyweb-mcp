@@ -146,7 +146,7 @@ describe("FetchResult", () => {
     )
     const liveValue = screen.getByText("Live")
     expect(liveValue).toHaveAttribute("title", "Bypassed by Live cache mode")
-    expect(liveValue).toHaveClass("text-[var(--muted)]")
+    expect(liveValue).toHaveClass("text-[var(--text-strong)]")
     expect(liveValue).not.toHaveClass("border")
     expect(liveValue).not.toHaveClass("text-[11px]")
     expect(screen.getAllByText("Semi-static")).toHaveLength(1)
