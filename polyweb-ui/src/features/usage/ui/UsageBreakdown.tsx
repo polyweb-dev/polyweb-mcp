@@ -1,6 +1,6 @@
 import { useState } from "react"
 import type { ProjectOrder } from "@/domains/routing"
-import { usageOperationLabel, type ProjectUsage } from "@/domains/usage"
+import { usageOperationLabel, usageTotalsView, type ProjectUsage } from "@/domains/usage"
 import { Section } from "@/shared/ui/Section"
 import { SegmentedControl } from "@/shared/ui/SegmentedControl"
 import { bucketLabel, metricValue, rankByMetric, type JoinedBucket, type UsageMetric } from "../model/usageDashboard"
@@ -17,6 +17,33 @@ function dayRows(buckets: readonly JoinedBucket[], withCache: boolean, hourly: b
   }))
 }
 
+/** Operation rollups carrying the same free, estimated, and credit-unit metadata as the Provider view. */
+function operationRows(usage: ProjectUsage, order: ProjectOrder | undefined, metric: UsageMetric): UsageRollupRow[] {
+  const byOp = new Map<string, { free: boolean; unreported: boolean; estimated: boolean; creditsRecorded: boolean }>()
+  for (const row of usageTotalsView(usage.totals, order).rows) {
+    const cur = byOp.get(row.operation) ?? { free: false, unreported: false, estimated: false, creditsRecorded: false }
+    cur.free = cur.free || row.free
+    cur.unreported = cur.unreported || row.unreportedCost
+    cur.estimated = cur.estimated || row.estimated
+    cur.creditsRecorded = cur.creditsRecorded || row.credits !== null
+    byOp.set(row.operation, cur)
+  }
+  return rankByMetric(
+    usage.byOperation.map((row) => {
+      const meta = byOp.get(row.operation)
+      return {
+        ...row,
+        key: row.operation,
+        label: usageOperationLabel(row.operation),
+        free: meta !== undefined && meta.free && !meta.unreported,
+        costEstimated: meta?.estimated ?? false,
+        creditsRecorded: meta?.creditsRecorded ?? false,
+      }
+    }),
+    (row) => metricValue(row, metric), (row) => row.label,
+  )
+}
+
 /** The window broken down by provider and operation, by operation, or by day/hour, ranked by the active metric. */
 export function UsageBreakdown({ usage, buckets, withCache, order, metric, hourly }: {
   usage: ProjectUsage
@@ -29,10 +56,7 @@ export function UsageBreakdown({ usage, buckets, withCache, order, metric, hourl
   const [view, setView] = useState<BreakdownView>("Provider")
   const bucketHeading = hourly ? "Hour" : "Day"
   const options = ["Provider", "Operation", bucketHeading] as const
-  const operations = rankByMetric(
-    usage.byOperation.map((row) => ({ ...row, key: row.operation, label: usageOperationLabel(row.operation) })),
-    (row) => metricValue(row, metric), (row) => row.label,
-  )
+  const operations = operationRows(usage, order, metric)
   return (
     <Section
       title="Breakdown"

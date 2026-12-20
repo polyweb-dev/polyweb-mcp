@@ -286,7 +286,7 @@ describe("ProjectUsagePage", () => {
     expect(within(operations).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
       "Operation", "Share", "Calls", "Cost", "Provider credits",
     ])
-    expect(within(operations).getByText("Search").closest("tr")).toHaveTextContent("Search100.0%19$0.0812")
+    expect(within(operations).getByText("Search").closest("tr")).toHaveTextContent("Search100.0%19Estimated ~$0.0812")
 
     await user.click(screen.getByRole("button", { name: "Day" }))
     const days = screen.getByRole("table", { name: "Usage breakdown" })
@@ -312,6 +312,7 @@ describe("ProjectUsagePage", () => {
   })
 
   it("shows free for zero-priced calls and not reported for unknown prices", async () => {
+    const user = userEvent.setup()
     const operation = {
       strategy: "lowest_cost", has_saved_custom: false, not_allowed: [],
       providers: [
@@ -327,6 +328,11 @@ describe("ProjectUsagePage", () => {
           totals: [
             { provider: "keenable", operation: "search", total_units: 1, event_count: 1, unit_kind: "REQUEST" },
             { provider: "tavily", operation: "search", total_units: 2, event_count: 2, unit_kind: "CREDIT" },
+            { provider: "tavily", operation: "fetch", total_units: 0, event_count: 1, unit_kind: "CREDIT", cost_usd: "0", unpriced_event_count: 0 },
+          ],
+          by_operation: [
+            { operation: "search", calls: 3, cost_usd: "0", provider_credits: "2" },
+            { operation: "fetch", calls: 1, cost_usd: "0", provider_credits: "0" },
           ],
           recent_usage: [], generated_at: "x",
         })
@@ -335,9 +341,15 @@ describe("ProjectUsagePage", () => {
     })
     render(page(PROJECT_ALPHA_ID))
     const totals = await screen.findByRole("table", { name: "Usage totals" })
-    expect(await within(totals).findByText("Free")).toBeInTheDocument()
-    const tavily = within(totals).getByText("Tavily").closest("tr")!
+    expect((await within(totals).findAllByText("Free")).length).toBeGreaterThanOrEqual(2)
+    const tavily = within(totals).getAllByText("Tavily")[0]!.closest("tr")!
     expect(within(tavily).getAllByText("—").length).toBeGreaterThan(0)
+
+    await user.click(screen.getByRole("button", { name: "Operation" }))
+    const opTable = screen.getByRole("table", { name: "Usage breakdown" })
+    const fetchRow = within(opTable).getByText("Fetch").closest("tr")!
+    expect(within(fetchRow).getByText("Free")).toBeInTheDocument()
+    expect(within(fetchRow).getByText("0")).toBeInTheDocument()
   })
 
   it("links to Activity from the page header instead of repeating the recent call ledger", async () => {

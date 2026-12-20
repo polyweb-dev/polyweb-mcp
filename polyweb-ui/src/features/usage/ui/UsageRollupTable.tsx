@@ -1,6 +1,8 @@
 import { formatPercent } from "@/domains/cache"
+import { formatCallCost } from "@/domains/providers"
 import type { UsageFigures } from "@/domains/usage"
 import { formatCacheSavingsUsd } from "@/shared/lib/cacheProvenance"
+import { EstimatedMark } from "@/shared/ui/EstimatedMark"
 import { formatMetric, metricValue, shareOf, USAGE_METRIC_TONES, type UsageMetric } from "../model/usageDashboard"
 import { renderShareCell, renderUsageTable, type UsageColumn } from "./usageTableParts"
 
@@ -8,12 +10,28 @@ import { renderShareCell, renderUsageTable, type UsageColumn } from "./usageTabl
 export interface UsageRollupRow extends UsageFigures {
   key: string
   label: string
+  free?: boolean
+  costEstimated?: boolean
+  creditsRecorded?: boolean
   cache?: { hits: number; misses: number; savedUsd: number }
 }
 
 const NUM = "tnum text-right"
 const NO_CACHE = { hits: 0, misses: 0, savedUsd: 0 }
 const dash = (text: string, zero: boolean) => (zero ? <span className="text-[var(--muted)]">—</span> : text)
+
+function renderCostCell(row: UsageRollupRow) {
+  if (row.costUsd > 0) {
+    return (
+      <td className={NUM} title={row.costEstimated ? "Estimated from the catalog price" : undefined}>
+        {row.costEstimated && <EstimatedMark />}
+        {formatMetric(row.costUsd, "cost")}
+      </td>
+    )
+  }
+  if (row.free) return <td className={NUM}>{formatCallCost(0)}</td>
+  return <td className={NUM}><span className="text-[var(--muted)]">—</span></td>
+}
 
 /** Operation or day rollups with an inline share bar of the active metric; per-day rows add cache columns. */
 export function UsageRollupTable({ heading, rows, metric }: { heading: string; rows: readonly UsageRollupRow[]; metric: UsageMetric }) {
@@ -44,9 +62,9 @@ export function UsageRollupTable({ heading, rows, metric }: { heading: string; r
               {lookups > 0 && <span className="ml-1.5 text-[12px] text-[var(--muted)]">{formatPercent(cache.hits / lookups, 0)}</span>}
             </td>
           )}
-          <td className={NUM}>{dash(formatMetric(row.costUsd, "cost"), row.costUsd === 0)}</td>
+          {renderCostCell(row)}
           {withCache && <td className={`${NUM} text-[var(--accent-seafoam)]`}>{dash(formatCacheSavingsUsd(cache.savedUsd), cache.savedUsd === 0)}</td>}
-          {withCredits && <td className={NUM}>{dash(formatMetric(row.credits, "credits"), row.credits === 0)}</td>}
+          {withCredits && <td className={NUM}>{dash(formatMetric(row.credits, "credits"), row.credits === 0 && !row.creditsRecorded)}</td>}
         </tr>
       )
     }),
