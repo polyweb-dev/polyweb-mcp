@@ -16,6 +16,16 @@ import pydantic
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
+class UsageWindow(StrEnum):
+    """Time window shared by project usage and cache metrics analytics."""
+
+    H24 = "24h"
+    D7 = "7d"
+    D30 = "30d"
+    D90 = "90d"
+    ALL = "all"
+
+
 class _CacheBaseModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
 
@@ -313,6 +323,7 @@ class HotQueryStat(_CacheBaseModel):
 
 
 class CacheMetricsSnapshot(_CacheBaseModel):
+    window: UsageWindow | None = None
     window_hours: int = Field(default=24, ge=1)
     total_lookups: int = Field(default=0, ge=0)
     total_hits: int = Field(default=0, ge=0)

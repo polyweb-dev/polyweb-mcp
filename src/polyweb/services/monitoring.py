@@ -24,7 +24,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime, Field, model_serializer
+from pydantic import AwareDatetime, Field, model_serializer, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from polyweb.adapters.base import ProviderAdapter
@@ -40,6 +40,7 @@ from polyweb.infrastructure.resilience import (
     reset_dispatch_observer,
 )
 from polyweb.infrastructure.secrets import ProviderName
+from polyweb.models import usage as um
 from polyweb.models.contracts import (
     ContractModel,
     FetchRequest,
@@ -81,11 +82,17 @@ from polyweb.persistence.fast_capacity import (
 )
 from polyweb.persistence.limit_repository import LimitRepository
 from polyweb.persistence.sqlite_fast import is_unpatched_method
-from polyweb.persistence.storage import LegacyUsageTotal, SQLiteRepository, UsageTotal
+from polyweb.persistence.storage import (
+    LegacyUsageTotal,
+    SQLiteRepository,
+    UsageAnalyticsRow,
+    UsageTotal,
+)
 from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.control_access import require_project_permission, run_control_read
 from polyweb.services.control_errors import ControlStorageUnavailable
 from polyweb.services.manual_quota import resolve_manual_reset_day
+from polyweb.services.usage_analytics import build_usage_analytics
 from polyweb.services.usage_cost import catalog_usage_event, usage_cost
 
 if TYPE_CHECKING:
@@ -293,12 +300,26 @@ class DashboardResponse(StatsResponse):
 
 
 class ProjectUsageResponse(ContractModel):
-    """Project-scoped usage totals and a privacy-projected recent ledger."""
+    """Project-scoped usage totals, windowed rollups, and privacy-projected recent ledger."""
 
     project_id: UUID
     totals: list[ProviderUsageTotal] = Field(default_factory=list)
     recent_usage: list[RecentUsageEntry] = Field(default_factory=list)
     generated_at: AwareDatetime
+    window: um.UsageWindow = um.UsageWindow.ALL
+    window_start: AwareDatetime | None = None
+    window_end: AwareDatetime
+    summary: um.UsageWindowSummary = Field(default_factory=um.UsageWindowSummary)
+    by_provider: list[um.UsageProviderRollup] = Field(default_factory=list)
+    by_operation: list[um.UsageOperationRollup] = Field(default_factory=list)
+    daily_buckets: list[um.UsageTimelineBucket] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_window_end(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "window_end" not in value and "generated_at" in value:
+            return {**value, "window_end": value["generated_at"]}
+        return value
 
 
 def _response_instant(response: SearchResponse | FetchResponse) -> datetime:
@@ -2273,16 +2294,25 @@ async def _project_usage_rows(
     *,
     project_id: UUID,
     recent_limit: int,
-) -> tuple[list[UsageTotal | LegacyUsageTotal], list[UsageEvent]]:
+    since: datetime | None = None,
+    until: datetime | None = None,
+    provider: str | None = None,
+) -> tuple[list[UsageTotal | LegacyUsageTotal], list[UsageAnalyticsRow], list[UsageEvent]]:
     try:
-        totals = await repository.project_usage_totals(project_id=project_id)
+        totals, rows = await repository.project_usage_window_data(
+            project_id=project_id, since=since, until=until, provider=provider
+        )
         recent = await repository.recent_project_usage(
-            project_id=project_id, limit=clamp_recent_limit(recent_limit)
+            project_id=project_id,
+            limit=clamp_recent_limit(recent_limit),
+            since=since,
+            until=until,
+            provider=provider,
         )
     except Exception as error:
         logger.warning("project usage reads could not be collected")
         raise ControlStorageUnavailable("project usage is unavailable") from error
-    return totals, recent
+    return totals, rows, recent
 
 
 async def collect_project_usage(
@@ -2291,18 +2321,38 @@ async def collect_project_usage(
     project_id: UUID,
     *,
     recent_limit: int = DEFAULT_RECENT_LIMIT,
+    window: um.UsageWindow = um.UsageWindow.ALL,
+    provider: str | None = None,
+    now: datetime | None = None,
 ) -> ProjectUsageResponse:
-    """Return only the authorized project's usage totals and recent ledger."""
+    """Return the authorized project's windowed usage totals, rollups, and recent ledger."""
 
     await _require_usage_read(repository, actor, project_id)
-    totals, recent = await _project_usage_rows(
-        repository, project_id=project_id, recent_limit=recent_limit
+    window_start, window_end = um.resolve_usage_window(window, now or datetime.now(UTC))
+    clean_provider = provider.strip() or None if provider is not None else None
+    totals, analytics_rows, recent = await _project_usage_rows(
+        repository,
+        project_id=project_id,
+        recent_limit=recent_limit,
+        since=window_start,
+        until=window_end,
+        provider=clean_provider,
+    )
+    rollups = build_usage_analytics(
+        analytics_rows, window=window, window_start=window_start, window_end=window_end
     )
     return ProjectUsageResponse(
         project_id=project_id,
         totals=_contract_totals(totals),
         recent_usage=_contract_recent(recent),
-        generated_at=datetime.now(UTC),
+        generated_at=window_end,
+        window=window,
+        window_start=window_start,
+        window_end=window_end,
+        summary=rollups.summary,
+        by_provider=rollups.by_provider,
+        by_operation=rollups.by_operation,
+        daily_buckets=rollups.daily_buckets,
     )
 
 

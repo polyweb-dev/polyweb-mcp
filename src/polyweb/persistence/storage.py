@@ -539,6 +539,19 @@ class LegacyUsageTotal:
     unpriced_event_count: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class UsageAnalyticsRow:
+    """One included usage event projected for windowed rollups and timeline buckets."""
+
+    provider: str
+    operation: UsageOperation
+    units: Decimal
+    unit_kind: UnitKind | None
+    cost_usd: Decimal | None
+    cost_estimated: bool
+    observed_at: datetime
+
+
 @dataclass
 class _TotalAccumulator:
     """Mutable running sum for one usage-total group."""
@@ -883,11 +896,43 @@ def _trace_events(events_json: str) -> list[TraceEventDetail]:
     return events
 
 
+def _is_cached_usage_metadata(raw: object) -> bool:
+    if not isinstance(raw, str) or '"cached"' not in raw:
+        return False
+    try:
+        return isinstance(data := json.loads(raw), dict) and data.get("cached") is True
+    except ValueError:
+        return False
+
+
+def _decode_usage_row(
+    row: Row[Any],
+) -> tuple[str, UsageOperation, Decimal, UnitKind | None, Decimal | None, bool] | None:
+    units = Decimal(str(row.units))
+    if (
+        (row.status == UsageStatus.FAILURE.value and units == 0)
+        or row.provider == AGGREGATED_PROVIDER
+        or _is_cached_usage_metadata(row.metadata_json)
+    ):
+        return None
+    kind_str = _optional_enum_str(row.unit_kind, UnitKind)
+    kind = UnitKind(kind_str) if kind_str is not None else None
+    cost, estimated = _row_cost(row.cost_usd, row.cost_source)
+    if cost is None:
+        if kind is UnitKind.USD and units.is_finite() and units >= 0:
+            cost = units
+        elif kind is UnitKind.FREE:
+            cost = Decimal("0")
+    return str(row.provider), UsageOperation(str(row.operation)), units, kind, cost, estimated
+
+
 def _known_total_sort_key(total: UsageTotal) -> tuple[str, str, str]:
     return (total.provider, total.operation.value, total.unit_kind.value)
 
 
-def _sum_usage_rows(rows: Sequence[Row[Any]]) -> list[UsageTotal | LegacyUsageTotal]:
+def _sum_usage_rows(
+    rows: Sequence[Row[Any]], *, analytics: list[UsageAnalyticsRow] | None = None
+) -> list[UsageTotal | LegacyUsageTotal]:
     """Group known dimensions and retain all-legacy totals for compatibility.
 
     The fan-out bookkeeping row is not provider usage, so totals skip it.
@@ -896,18 +941,14 @@ def _sum_usage_rows(rows: Sequence[Row[Any]]) -> list[UsageTotal | LegacyUsageTo
     groups: dict[tuple[str, UsageOperation, UnitKind], _TotalAccumulator] = {}
     legacy_groups: dict[tuple[str, UsageOperation], _TotalAccumulator] = {}
     for row in rows:
-        if row.status == UsageStatus.FAILURE.value and Decimal(str(row.units)) == 0:
+        if (decoded := _decode_usage_row(row)) is None:
             continue
-        if row.provider == AGGREGATED_PROVIDER:
-            continue
-        key_base = (str(row.provider), UsageOperation(str(row.operation)))
-        units = Decimal(str(row.units))
-        cost, estimated = _row_cost(row.cost_usd, row.cost_source)
-        raw_kind = row.unit_kind
-        try:
-            kind = UnitKind(str(raw_kind)) if raw_kind is not None else None
-        except ValueError:
-            kind = None
+        provider, op, units, kind, cost, estimated = decoded
+        if analytics is not None:
+            if (ts := _parse_iso_optional(row.observed_at)) is None:
+                continue
+            analytics.append(UsageAnalyticsRow(provider, op, units, kind, cost, estimated, ts))
+        key_base = (provider, op)
         if kind is None:
             legacy_groups.setdefault(key_base, _TotalAccumulator()).add(units, cost, estimated)
         else:
@@ -1647,15 +1688,51 @@ class SQLiteRepository:
 
         return await self._usage_totals(UsageEventRow.project_id == str(project_id), since=since)
 
+    async def project_usage_window_data(
+        self,
+        *,
+        project_id: UUID,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        provider: str | None = None,
+    ) -> tuple[list[UsageTotal | LegacyUsageTotal], list[UsageAnalyticsRow]]:
+        """Read one project's windowed totals and analytics rows in a single indexed scan."""
+
+        u = UsageEventRow
+        c = (u.provider, u.operation, u.units, u.status, u.unit_kind, u.cost_usd, u.cost_source)
+        p = [u.project_id == str(project_id)]
+        if provider is not None:
+            p.append(u.provider == provider)
+        if since is not None:
+            p.append(u.observed_at >= _timestamp(since))
+        if until is not None:
+            p.append(u.observed_at <= _timestamp(until))
+        stmt = select(*c, u.metadata_json, u.observed_at).where(*p).order_by(u.observed_at, u.id)
+        async with self._session_factory() as session:
+            rows = (await session.execute(stmt)).all()
+        analytics: list[UsageAnalyticsRow] = []
+        return _sum_usage_rows(rows, analytics=analytics), analytics
+
     async def recent_installation_usage(self, *, limit: int = 20) -> list[UsageEvent]:
         """Return the installation's newest usage events first (a system aggregate)."""
 
         return await self._recent_usage(None, limit=limit)
 
-    async def recent_project_usage(self, *, project_id: UUID, limit: int = 20) -> list[UsageEvent]:
+    async def recent_project_usage(
+        self,
+        *,
+        project_id: UUID,
+        limit: int = 20,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        provider: str | None = None,
+    ) -> list[UsageEvent]:
         """Return one project's newest usage events first, up to ``limit`` rows."""
 
-        return await self._recent_usage(UsageEventRow.project_id == str(project_id), limit=limit)
+        scope: ColumnElement[bool] = UsageEventRow.project_id == str(project_id)
+        if provider is not None:
+            scope = and_(scope, UsageEventRow.provider == provider)
+        return await self._recent_usage(scope, limit=limit, since=since, until=until)
 
     async def _usage_ledger(
         self,
@@ -1686,6 +1763,7 @@ class SQLiteRepository:
             UsageEventRow.unit_kind,
             UsageEventRow.cost_usd,
             UsageEventRow.cost_source,
+            UsageEventRow.metadata_json,
         )
         if scope is not None:
             statement = statement.where(scope)
@@ -1696,11 +1774,20 @@ class SQLiteRepository:
         return _sum_usage_rows(rows)
 
     async def _recent_usage(
-        self, scope: ColumnElement[bool] | None, *, limit: int
+        self,
+        scope: ColumnElement[bool] | None,
+        *,
+        limit: int,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> list[UsageEvent]:
         statement = select(UsageEventRow)
         if scope is not None:
             statement = statement.where(scope)
+        if since is not None:
+            statement = statement.where(UsageEventRow.observed_at >= _timestamp(since))
+        if until is not None:
+            statement = statement.where(UsageEventRow.observed_at <= _timestamp(until))
         statement = statement.order_by(
             UsageEventRow.observed_at.desc(), UsageEventRow.id.desc()
         ).limit(limit)
