@@ -168,6 +168,8 @@ async def _probe_embedding(
         draft.model_copy(update={"dimensions": None}) if draft.backend == "fastembed" else draft
     )
     try:
+        if draft.backend != "fastembed" and draft.base_url:
+            cm.validate_model_endpoint_url(draft.base_url, allow_private=allow_priv)
         adapter = reg.build_embedder_from_binding(
             build_draft, key=api_key, priv=allow_priv, strict=False, http=http_client
         )
@@ -226,6 +228,8 @@ async def _probe_rerank(
             ok=False, error=f"Reranker backend {draft.backend!r} is not supported for live probes."
         )
     try:
+        if draft.base_url:
+            cm.validate_model_endpoint_url(draft.base_url, allow_private=allow_priv)
         adapter = reg.build_reranker_from_binding(
             draft, key=api_key, priv=allow_priv, http=http_client
         )
@@ -284,6 +288,7 @@ async def _probe_custom_decisions(
 ) -> _ProbeOutcome:
     base = draft.base_url or cc.DEFAULT_OPENROUTER_BASE_URL
     try:
+        cm.validate_model_endpoint_url(base, allow_private=allow_priv)
         endpoint = cc._resolve_endpoint(base, allow_private=allow_priv)
         headers = {
             **build_cache_json_headers(api_key),
@@ -354,6 +359,9 @@ async def _probe_systemone_decisions(
     http_client: httpx.AsyncClient | None,
 ) -> _ProbeOutcome:
     try:
+        cm.validate_model_endpoint_url(
+            draft.base_url or cc.DEFAULT_OPENROUTER_BASE_URL, allow_private=allow_priv
+        )
         clf = reg.build_decisions_classifier_from_binding(
             draft, key=api_key, priv=allow_priv, http=http_client
         )

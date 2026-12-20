@@ -154,6 +154,7 @@ async def test_semantic_probes_embedding_rerank_decisions_and_fastembed(
         priv_emb = emb_b.model_copy(update={"base_url": "http://127.0.0.1:8080/v1"})
         ssrf_emb = await sem._probe_embedding(priv_emb, secret, False, query="hi", http_client=http)
         assert ssrf_emb.ok is False and ssrf_emb.error and secret not in ssrf_emb.error
+        assert "cache endpoint" not in ssrf_emb.error.lower()
 
         rr_b = mr.CapabilityBinding(
             enabled=True,
@@ -176,6 +177,7 @@ async def test_semantic_probes_embedding_rerank_decisions_and_fastembed(
             http_client=http,
         )
         assert ssrf_rr.ok is False and ssrf_rr.error
+        assert "cache endpoint" not in ssrf_rr.error.lower()
 
         dec_h = mr.CapabilityBinding(
             enabled=True,
@@ -222,6 +224,7 @@ async def test_semantic_probes_embedding_rerank_decisions_and_fastembed(
             http_client=http,
         )
         assert ssrf_dec.ok is False and ssrf_dec.error
+        assert "cache endpoint" not in ssrf_dec.error.lower()
 
         # SystemOne decisions probe scrubs upstream model ID and handles 500/disabled.
         s_out = await sem._probe_decisions(
