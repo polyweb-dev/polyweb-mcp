@@ -339,12 +339,7 @@ async def test_search_normalizes_results_with_joined_excerpts_and_publish_date()
         1,
         15,
     )
-    assert first.metadata == {
-        "excerpts": [
-            "First relevant markdown excerpt.",
-            "Second relevant markdown excerpt.",
-        ]
-    }
+    assert first.metadata == {}
     assert response.provider_metadata == {
         "search_id": "search_fcb2b4f3c75e418687bccaa1a8381331",
         "warnings": None,
@@ -355,7 +350,8 @@ async def test_search_normalizes_results_with_joined_excerpts_and_publish_date()
     assert second.title == ""
     assert second.snippet == "Single excerpt without a title."
     assert second.published_at is None
-    assert second.metadata == {"excerpts": ["Single excerpt without a title."]}
+    # Excerpts are the snippet; they are not repeated in metadata (POLYWEBMCP-84).
+    assert second.metadata == {}
 
 
 @pytest.mark.parametrize(

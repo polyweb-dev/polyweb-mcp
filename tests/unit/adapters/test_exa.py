@@ -603,9 +603,10 @@ async def test_search_preserves_exa_content_and_response_metadata() -> None:
         "extras": {"links": ["https://example.com/related"]},
         "text": "Full extracted text.",
         "summary": "Short summary.",
-        "highlights": ["Useful passage."],
         "highlight_scores": [0.9],
     }
+    # The snippet's own source is not repeated in metadata (POLYWEBMCP-84).
+    assert "highlights" not in response.results[0].metadata
 
 
 async def test_search_normalizes_results_and_metadata() -> None:
@@ -647,7 +648,6 @@ async def test_search_normalizes_results_and_metadata() -> None:
         "id": "abc-1",
         "favicon": "https://example.com/favicon.ico",
         "published_date": "2025-01-02T03:04:05Z",
-        "highlights": ["A snippet."],
     }
 
     second = response.results[1]
@@ -659,12 +659,13 @@ async def test_search_normalizes_results_and_metadata() -> None:
     assert response.total_results == 2
 
 
-async def test_search_snippet_prefers_first_highlight_then_text() -> None:
+async def test_search_snippet_joins_highlights_then_falls_back_to_text_then_summary() -> None:
     sdk = _FakeSDK()
     sdk.search_response = _response(
         [
             _result(highlights=["First highlight.", "Second highlight."], text="full text"),
             _result(highlights=[], text="fallback text"),
+            _result(highlights=[], text=None, summary="a summary"),
             _result(highlights=None, text=None),
         ]
     )
@@ -674,9 +675,41 @@ async def test_search_snippet_prefers_first_highlight_then_text() -> None:
         SearchRequest(project_id="00000000-0000-4000-8000-0000000000aa", query="snippet")
     )
 
-    assert response.results[0].snippet == "First highlight."
+    # All highlights land in the snippet once; the text the caller asked for
+    # stays in metadata, but text used as the snippet is not repeated.
+    assert response.results[0].snippet == "First highlight.\n\nSecond highlight."
+    assert response.results[0].metadata["text"] == "full text"
+    assert "highlights" not in response.results[0].metadata
     assert response.results[1].snippet == "fallback text"
-    assert response.results[2].snippet == ""
+    assert "text" not in response.results[1].metadata
+    # The third fallback: summary becomes the snippet, so it is not repeated either.
+    assert response.results[2].snippet == "a summary"
+    assert "summary" not in response.results[2].metadata
+    assert response.results[3].snippet == ""
+
+
+async def test_search_without_highlights_is_a_bare_search() -> None:
+    sdk = _FakeSDK()
+    sdk.search_response = _response([_result(highlights=None, text=None)])
+    adapter = make_adapter(sdk=sdk)
+
+    await adapter.search(
+        SearchRequest(
+            project_id="00000000-0000-4000-8000-0000000000aa",
+            query="bare",
+            provider_options={"exa": {"contents": {"highlights": False}}},
+        )
+    )
+    await adapter.search(
+        SearchRequest(
+            project_id="00000000-0000-4000-8000-0000000000aa",
+            query="text only",
+            provider_options={"exa": {"contents": {"highlights": False, "text": True}}},
+        )
+    )
+
+    assert sdk.search_calls[0]["contents"] is False
+    assert sdk.search_calls[1]["contents"] == {"text": True}
 
 
 @pytest.mark.parametrize("score", [1.5, -0.1])
