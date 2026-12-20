@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router"
 import { ProjectScopeContext, ProjectsContext } from "@/domains/projects/state/context"
@@ -59,7 +59,10 @@ function dashboardPayload() {
       { provider: "tavily", ...figures(4, "0", "12") },
     ],
     by_operation: [{ operation: "search", ...figures(19, "0.08", "12") }],
-    daily_buckets: [],
+    daily_buckets: [
+      { date: "2026-12-12", bucket_start: "2026-12-12T00:00:00Z", ...figures(15, "0.06", "8") },
+      { date: "2026-12-13", bucket_start: "2026-12-13T00:00:00Z", ...figures(4, "0.02", "4") },
+    ],
   }
 }
 
@@ -70,7 +73,7 @@ function metricsPayload(overrides: Record<string, unknown> = {}) {
     avg_hit_latency_ms: 12, avg_miss_latency_ms: 210, speedup_factor: 17.5,
     storage_entries: 4, storage_bytes: 2048, max_cache_bytes: 536_870_912, head_hit_share: 0.68, one_hit_tail_ratio: 0.24,
     categories: [{ category: "semi_static", entries: 4, pinned_entries: 0, payload_bytes: 2048, hits: 15, misses: 5, hit_rate: 0.75, avg_ttl_seconds: 3600 }],
-    timeline: [],
+    timeline: [{ bucket_start: "2026-12-13T00:00:00Z", exact_hits: 12, semantic_hits: 0, bm25_hits: 0, hybrid_hits: 0, url_hits: 0, misses: 3, savings_usd: "0.04" }],
     active_backend: "sqlite", active_retrieval_mode: "hybrid", active_scope: "project", generated_at: "2026-12-13T11:00:00Z",
     ...overrides,
   }
@@ -92,7 +95,9 @@ function page(
 }
 
 const stat = (label: string): HTMLElement => screen.getByText(label, { selector: "dt" }).parentElement as HTMLElement
+const headline = (): HTMLElement => screen.getByRole("list", { name: "Usage by provider" }).previousElementSibling as HTMLElement
 const urls = (stub: { requests: RecordedRequest[] }, path: string): string[] => stub.requests.map((req) => req.url).filter((url) => url.startsWith(path))
+const shareBar = (item: HTMLElement): HTMLElement | null => item.querySelector("div[aria-hidden='true'] > span")
 
 describe("ProjectUsagePage", () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
@@ -125,7 +130,6 @@ describe("ProjectUsagePage", () => {
     expect(within(totals).getByText("12")).toBeInTheDocument()
     expect(stat("Live upstream calls")).toHaveTextContent("12 provider credits")
     expect(stat("Live upstream calls")).not.toHaveTextContent("$0.00 spent")
-    expect(screen.queryByRole("group", { name: "Usage metric" })).toBeNull()
     expect(within(screen.getByRole("group", { name: "Usage time window" })).getByRole("button", { name: "30d" })).toHaveAttribute("aria-pressed", "true")
   })
 
@@ -139,6 +143,16 @@ describe("ProjectUsagePage", () => {
     render(page(PROJECT_ALPHA_ID))
 
     await screen.findByRole("table", { name: "Usage totals" })
+    const providers = screen.getByRole("list", { name: "Usage by provider" })
+    expect(headline()).toHaveTextContent("Estimated ~$0.0819 live calls, 3 providers, partly estimated from catalog prices, 4 calls without a known price")
+    const ranked = within(providers).getAllByRole("listitem")
+    expect(ranked[0]).toHaveTextContent(/Brave Search\s*9 calls\s*\$0\.045/)
+    expect(ranked[1]).toHaveTextContent(/Exa\s*6 calls\s*\$0\.035/)
+    expect(ranked[2]).toHaveTextContent(/Tavily\s*4 calls\s*\$0\.00\s*0\.0% of cost/)
+    expect(shareBar(ranked[0]!)).toHaveStyle({ width: "56.25%" })
+    expect(shareBar(ranked[2]!)).toHaveStyle({ width: "0%" })
+    expect(screen.getByText("Dec 12", { selector: "span" }).parentElement).toHaveClass("justify-between")
+
     expect(urls(stub, USAGE_PATH)).toEqual([`${USAGE_PATH}?window=30d`])
     expect(urls(stub, CACHE_PATH)).toEqual([`${CACHE_PATH}?window=30d`])
     await waitFor(() => expect(stat("Processed calls")).toHaveTextContent("34"))
@@ -150,17 +164,39 @@ describe("ProjectUsagePage", () => {
     expect(stat("Estimated cache savings")).toHaveTextContent("$0.05")
     expect(stat("Cache speed")).toHaveTextContent("17.5x faster")
     expect(stat("Cache speed")).toHaveTextContent("12 ms hit vs 210 ms live")
+    expect(within(screen.getByRole("list", { name: "Spend" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Paid upstream$0.0862%", "Avoided by cache$0.0538%",
+    ])
+    expect(within(screen.getByRole("list", { name: "Traffic" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Exact cache (L1)1029%", "Semantic cache (L2)515%", "Live upstream1956%",
+    ])
+    expect(screen.getByRole("list", { name: "Retrieval tier breakdown" })).toBeInTheDocument()
 
     await user.click(within(screen.getByRole("group", { name: "Usage time window" })).getByRole("button", { name: "7d" }))
     await waitFor(() => expect(urls(stub, USAGE_PATH)).toContain(`${USAGE_PATH}?window=7d`))
     expect(urls(stub, CACHE_PATH)).toContain(`${CACHE_PATH}?window=7d`)
     await screen.findByRole("table", { name: "Usage totals" })
+    await waitFor(() => expect(stat("Processed calls")).toHaveTextContent("34"))
 
+    await user.click(within(screen.getByRole("group", { name: "Usage metric" })).getByRole("button", { name: "Calls" }))
+    expect(headline()).toHaveTextContent(/^1919 live calls, 3 providers, \$0\.08 spent$/)
+    expect(screen.getByRole("heading", { name: "Daily calls" })).toBeInTheDocument()
+    const column = screen.getByRole("button", { name: "Dec 13: 4 live, 12 cached (75.0% cached)" })
+    fireEvent.focus(column)
+    expect(screen.getByText("Dec 13: 4 live, 12 cached (75.0% cached)")).toBeInTheDocument()
+    await user.click(column)
+    expect(column).toHaveAttribute("aria-pressed", "true")
+    await user.click(within(screen.getByRole("group", { name: "Usage metric" })).getByRole("button", { name: "Credits" }))
+    expect(screen.getByRole("heading", { name: "Daily credits" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Dec 13: 4 credits" })).toHaveAttribute("aria-pressed", "false")
+    await user.click(within(screen.getByRole("group", { name: "Usage metric" })).getByRole("button", { name: "Cost" }))
     await user.click(screen.getByRole("combobox", { name: "Provider filter" }))
     await user.click(screen.getByRole("option", { name: "Exa" }))
     await waitFor(() => expect(urls(stub, USAGE_PATH)).toContain(`${USAGE_PATH}?window=7d&provider=exa`))
     await screen.findByRole("table", { name: "Usage totals" })
     expect(screen.getByText(/Cache figures cover every provider/)).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: "Spend and traffic" })).toBeNull()
+    expect(screen.queryByText("Saved by cache")).toBeNull()
     expect(stat("Processed calls")).toHaveTextContent("Live calls only")
     expect(stat("Cache hits")).toHaveTextContent("No cache figures for this view")
     expect(stat("Estimated cache savings")).toHaveTextContent("—")
@@ -181,6 +217,9 @@ describe("ProjectUsagePage", () => {
     await screen.findByRole("table", { name: "Usage totals" })
     expect(urls(stub, USAGE_PATH)).toEqual([`${USAGE_PATH}?window=30d`])
     expect(urls(stub, CACHE_PATH)).toEqual([])
+    expect(screen.queryByRole("heading", { name: "Spend and traffic" })).toBeNull()
+    expect(screen.queryByText("Saved by cache")).toBeNull()
+    expect(screen.getByRole("button", { name: "Dec 13: $0.02 spent" })).toBeInTheDocument()
     expect(stat("Processed calls")).toHaveTextContent("19")
     expect(stat("Processed calls")).toHaveTextContent("Live calls only")
     expect(stat("Estimated cache savings")).toHaveTextContent("—")
@@ -216,6 +255,18 @@ describe("ProjectUsagePage", () => {
 
     await waitFor(() => expect(stat("Cache speed")).toHaveTextContent("64.1x faster"))
     expect(stat("Cache speed")).toHaveTextContent("<1 ms hit vs 37 ms live")
+  })
+
+  it("centers the only tick of a single-bucket timeline under its column", async () => {
+    installFetchStub((req) => {
+      if (req.url.startsWith(CACHE_PATH)) return ok(metricsPayload({ timeline: [] }))
+      if (req.url.startsWith(USAGE_PATH)) return ok({ ...dashboardPayload(), daily_buckets: [dashboardPayload().daily_buckets[1]] })
+      return err(404, null)
+    })
+    render(page(PROJECT_ALPHA_ID))
+
+    const tick = await screen.findByText("Dec 13", { selector: "span" })
+    expect(tick.parentElement).toHaveClass("justify-center")
   })
 
   it("shows free for zero-priced calls and not reported for unknown prices", async () => {
