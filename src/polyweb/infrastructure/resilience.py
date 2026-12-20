@@ -9,7 +9,6 @@ import asyncio
 import email.utils
 import math
 import random
-import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
@@ -22,6 +21,11 @@ from pydantic import AliasChoices, AliasPath, BaseModel
 from pydantic.fields import FieldInfo
 
 from polyweb.infrastructure.logging import redact_secrets
+from polyweb.infrastructure.secret_redaction import (
+    TEXT_BOUNDARY,
+    is_credential_name,
+    redact_credentials,
+)
 from polyweb.models.contracts import ProviderError
 
 T = TypeVar("T")
@@ -126,60 +130,6 @@ def consume_retry_budget() -> bool:
     return budget.consume()
 
 
-# Credential-like key tokens, compared against keys with all non-alphanumeric
-# characters removed and lowercased, so ``api_key``, ``x-api-key``, ``access
-# key``, and ``bearer_token`` all match.
-_SENSITIVE_KEY_TOKENS = frozenset(
-    {
-        "accesskey",
-        "apikey",
-        "authorization",
-        "bearer",
-        "credential",
-        "password",
-        "privatekey",
-        "secret",
-        "token",
-    }
-)
-
-# Auth scheme words: after a credential-like field name, the value can name
-# the scheme and carry the credential after it (``Authorization: Basic
-# <blob>``), so the scheme and credential are redacted as one unit.
-_AUTH_SCHEME_WORDS = frozenset({"basic", "bearer", "digest", "mac", "negotiate", "token"})
-
-# ``Bearer <token>`` including an optional separator, redacted as a unit so a
-# preceding ``Authorization:`` field cannot swallow the keyword first. Quoted
-# tokens (``Bearer "token with spaces"``) redact as a whole value, quotes kept.
-_QUOTED_VALUE_PATTERN = r"(?P<quote>[\"'])(?:\\.|(?!(?P=quote)).)*(?P=quote)?"
-_QUOTED_STRING_RE = re.compile(_QUOTED_VALUE_PATTERN)
-# Quoted string with optional leading whitespace, for values following a
-# keyword with a gap (e.g. the token after ``Bearer``).
-_QUOTED_AFTER_RE = re.compile(r"\s*" + _QUOTED_VALUE_PATTERN)
-_BEARER_RE = re.compile(
-    r"(?i)\bbearer(?P<sep>(?:\s*:\s*|\s+))"
-    r"(?:(?P<quoted>" + _QUOTED_VALUE_PATTERN + r")|[^\s,;\"']+)"
-)
-
-# Field prefixes only (``name:`` / ``name=``). Values are extracted separately:
-# a prefix+value single match lets a non-sensitive word (``refused:``) swallow
-# an adjacent credential field as its value. Quotes are left to the value
-# matchers so ``password="multi word secret"`` redacts as a whole. Keys may
-# start with a digit or contain dots (``2fa_token``, ``api.key``).
-_FIELD_PREFIX_RE = re.compile(r"(?i)\b\w[\w.-]*\s*[:=]\s*")
-_VALUE_RE = re.compile(r"[^\s,;\"']+")
-# The word immediately before a field prefix, for multi-word credential names
-# ("access key:") that the prefix regex can only capture the last word of.
-_WORD_BEFORE_RE = re.compile(r"([A-Za-z0-9_-]+)[ \t]*\Z")
-
-# Quoted key followed by a quoted or bare value (``{"api_key": sk-1}``): the
-# bare alternative catches malformed or partially serialized payloads.
-_QUOTED_FIELD_RE = re.compile(
-    r"(?P<prefix>(?P<key_quote>[\"'])(?P<key>[^\"']+)(?P=key_quote)\s*[:=]\s*)"
-    r"(?:(?P<value_quote>[\"'])(?:\\.|(?!(?P=value_quote)).)*(?P=value_quote)"
-    r"|(?P<bare_value>[^\s,;\"'\]}]+))"
-)
-
 __all__ = [
     "RETRYABLE_STATUS_CODES",
     "BreakerSnapshot",
@@ -203,73 +153,7 @@ class BreakerSnapshot:
 
 def _is_sensitive_key(key: str) -> bool:
     """True when ``key`` names a credential-like field (``api_key``, ``token``...)."""
-    normalized = "".join(ch for ch in key.lower() if ch.isalnum())
-    return any(token in normalized for token in _SENSITIVE_KEY_TOKENS)
-
-
-def _redact_quoted_field(match: re.Match[str]) -> str:
-    if not _is_sensitive_key(match.group("key")):
-        return match.group(0)
-    quote = match.group("value_quote")
-    if quote is None:
-        return f"{match.group('prefix')}[REDACTED]"
-    return f"{match.group('prefix')}{quote}[REDACTED]{quote}"
-
-
-def _redact_bearer(match: re.Match[str]) -> str:
-    quote = match.group("quote")
-    if quote is not None:
-        return f"Bearer{match.group('sep')}{quote}[REDACTED]{quote}"
-    return f"Bearer{match.group('sep')}[REDACTED]"
-
-
-def _names_sensitive_field(value: str, match: re.Match[str]) -> bool:
-    """True when the field prefix at ``match`` names a credential.
-
-    Multi-word names (``access key:``): the prefix regex captures only the
-    final word, so it is also tested joined with the word immediately before.
-    """
-    field = match.group(0).rstrip(":= \t\"'")
-    if _is_sensitive_key(field):
-        return True
-    before = _WORD_BEFORE_RE.search(value[: match.start()])
-    return before is not None and _is_sensitive_key(before.group(1) + field)
-
-
-def _redact_field_value(value: str, match: re.Match[str]) -> tuple[str, int] | None:
-    """The redacted ``prefix + value`` for a sensitive field and where it ends.
-
-    ``None`` when no value follows the prefix.
-    """
-    prefix = match.group(0)
-    quoted = _QUOTED_STRING_RE.match(value, match.end())
-    if quoted is not None:
-        # ``password="multi word secret"`` — redact the whole quoted value,
-        # keeping the quotes, so suffix words cannot leak.
-        quote = quoted.group("quote")
-        return f"{prefix}{quote}[REDACTED]{quote}", quoted.end()
-    value_match = _VALUE_RE.match(value, match.end())
-    if value_match is None:
-        return None
-    if value_match.group(0).lower() in _AUTH_SCHEME_WORDS:
-        return _redact_scheme_value(value, prefix, value_match)
-    return f"{prefix}[REDACTED]", value_match.end()
-
-
-def _redact_scheme_value(value: str, prefix: str, value_match: re.Match[str]) -> tuple[str, int]:
-    """Redact ``Authorization: Basic <credential>`` as one unit.
-
-    The value names an auth scheme, so the scheme and the credential after it
-    are redacted together; otherwise the gap redaction would treat the scheme
-    word itself as the field's value and leave the credential behind it.
-    """
-    scheme = value_match.group(0)
-    quoted_tail = _QUOTED_AFTER_RE.match(value, value_match.end())
-    if quoted_tail is not None:
-        quote = quoted_tail.group("quote")
-        return f"{prefix}{scheme} {quote}[REDACTED]{quote}", quoted_tail.end()
-    tail = _VALUE_RE.search(value, value_match.end())
-    return f"{prefix}{scheme} [REDACTED]", tail.end() if tail else value_match.end()
+    return is_credential_name(key)
 
 
 def _redact_text(value: str) -> str:
@@ -277,23 +161,7 @@ def _redact_text(value: str) -> str:
     ``Basic``...), and compound credential fields (``access_token=``,
     ``client_secret=``, ``access_key=``, ``credential=``) in text."""
 
-    value = _QUOTED_FIELD_RE.sub(_redact_quoted_field, value)
-    value = _BEARER_RE.sub(_redact_bearer, value)
-    redacted: list[str] = []
-    end = 0
-    for match in _FIELD_PREFIX_RE.finditer(value):
-        if match.start() < end:
-            continue  # inside an already-redacted value
-        if not _names_sensitive_field(value, match):
-            continue
-        replacement = _redact_field_value(value, match)
-        if replacement is None:
-            continue
-        field_text, field_end = replacement
-        redacted.extend((redact_secrets(value[end : match.start()]), field_text))
-        end = field_end
-    redacted.append(redact_secrets(value[end:]))
-    return "".join(redacted)
+    return redact_credentials(value, TEXT_BOUNDARY, gap=redact_secrets)
 
 
 def _alias_names(alias: str | AliasChoices | AliasPath | None) -> list[str]:
