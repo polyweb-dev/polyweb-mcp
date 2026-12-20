@@ -507,3 +507,20 @@ async def test_plan_slot_reset_tombstone_and_project_commit_cas(
             proj_doc,
             pid=_PID,
         )
+
+    assert await br._prepare_plans(vault, noop_lp, noop_ep, prev_lrev=1, prev_erev=0, pid=_PID) == (
+        None,
+        None,
+    )
+    prep_l, prep_e = await br._prepare_plans(vault, lp, ep, prev_lrev=1, prev_erev=0, pid=_PID)
+    assert prep_l is not None and (prep_l.prev_rev, prep_l.next_rev) == (1, 2)
+    assert prep_e is not None and (prep_e.prev_rev, prep_e.next_rev) == (0, 1)
+    sys_lp: dict[str, tuple[str | None, bool]] = {
+        "qdrant": (None, False),
+        "embedding": ("sk-e", False),
+        "rerank": (None, False),
+        "classifier": (None, False),
+    }
+    sys_ep: dict[str, tuple[str | None, bool]] = {"llm": ("sk-l", False)}
+    s_l, s_e = await br._prepare_plans(vault, sys_lp, sys_ep, prev_lrev=0, prev_erev=0)
+    assert s_l is not None and s_e is not None
