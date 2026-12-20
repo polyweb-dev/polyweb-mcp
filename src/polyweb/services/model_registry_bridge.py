@@ -23,8 +23,17 @@ from polyweb.models import settings as sm
 from polyweb.persistence import settings as ps
 from polyweb.services import cache_admin as ca
 from polyweb.services import cache_admin_probes as probes
+from polyweb.services import secret_slots as slots_mod
 from polyweb.services import settings as ss
 from polyweb.services.cache_policy import embedding_fingerprint
+from polyweb.services.secret_slots import (
+    PreparedVaultPlan,
+    SecretSlotService,
+    SessionSecretStore,
+    clean_secret,
+    plan_needs_bump,
+    require_session_secret_store,
+)
 
 MODELS_NAMESPACE: Final = "models"
 MODELS_SCHEMA_VERSION: Final = 1
@@ -51,10 +60,10 @@ def model_vault_slot_name(slot: str, rev: int = 0, *, project_id: UUID | None = 
     if project_id is None:
         if slot in _LSYS:
             return ca.vault_slot_name(_LSYS[slot], rev)
-        return f"models.system.{slot}.r{rev}"
+        return slots_mod.format_vault_slot_name("models.system", slot, rev)
     if slot in _LPRJ:
         return ca.project_vault_slot_name(project_id, _LPRJ[slot], rev)
-    return f"models.project.{project_id}.{slot}.r{rev}"
+    return slots_mod.format_vault_slot_name(f"models.project.{project_id}", slot, rev)
 
 
 def sanitize_model_error(
@@ -117,28 +126,6 @@ def _fp(b: _B) -> str | None:
     return embedding_fingerprint(model_id=mdl, dimensions=b.dimensions or 512)
 
 
-def _clean(value: str | None) -> str | None:
-    return value.strip() or None if value is not None else None
-
-
-async def _read_vault_slot(
-    store: AsyncSecretStore, slot_name: str, session: AsyncSession | None = None
-) -> str | None:
-    if session is not None and isinstance(store, ca.SessionSecretStore):
-        return _clean(await store.get_in_session(session, slot_name))
-    return _clean(await store.get(slot_name))
-
-
-async def _slot_has_secret(
-    s: AsyncSession, store: AsyncSecretStore | None, slot_name: str | None
-) -> bool:
-    if not slot_name or store is None:
-        return False
-    if isinstance(store, ca.SessionSecretStore):
-        return _clean(await store.get_in_session(s, slot_name)) is not None
-    return _clean(await store.get(slot_name)) is not None
-
-
 def _from_leg(src: object, slot: mr.ActiveCapabilitySlot, vs: str | None, orig: str | None) -> _B:
     px = _LSYS[slot]
     if (be_e := getattr(src, f"{px}_backend")) is None:
@@ -191,13 +178,18 @@ async def _resolve_secret(
     is_legacy_sys = b.vault_slot.startswith("cache.") and not b.vault_slot.startswith(
         "cache.project."
     )
-    if is_legacy_sys:
-        exp = b.vault_origin or _orig(slot, b.backend, b.base_url, b.enabled)
-    else:
-        exp = b.vault_origin
-    if (to := cm.cache_endpoint_origin(eff)) is None or exp is None or to != exp:
-        return None
-    return await _read_vault_slot(store, b.vault_slot, session)
+    exp = (
+        b.vault_origin or _orig(slot, b.backend, b.base_url, b.enabled)
+        if is_legacy_sys
+        else b.vault_origin
+    )
+    return await SecretSlotService(store).resolve_same_origin_secret(
+        None,
+        slot_name=b.vault_slot,
+        target_origin=cm.cache_endpoint_origin(eff),
+        saved_origin=exp,
+        session=session,
+    )
 
 
 async def resolve_binding_secret(
@@ -300,34 +292,38 @@ def _merge(doc: _SD | _PD, st: _ST, pid: UUID | None = None) -> tuple[_SMap, boo
     return out, bool(raw.get("allow_private_endpoints", True)), erev
 
 
-def _bump(p: _Plan) -> bool:
-    return any(v is not None or t for v, t in p.values())
+_bump = plan_needs_bump
 
 
 async def _plan_slot(
-    s: AsyncSession,
+    s: AsyncSession | None,
     store: AsyncSecretStore | None,
     sl: _S,
     prev: _B,
     u: mr.CapabilityBindingUpdate | None,
     rst: bool,
 ) -> tuple[tuple[str | None, bool], _B, str | None]:
+    slots_svc = SecretSlotService(store)
     if rst:
         has = prev is not None and (
-            prev.vault_origin is not None or await _slot_has_secret(s, store, prev.vault_slot)
+            prev.vault_origin is not None
+            or (
+                bool(prev.vault_slot)
+                and await slots_svc.slot_configured(prev.vault_slot or "", session=s)
+            )
         )
         return (None, has), None, None
     if u is None:
         return (None, False), prev, (prev.vault_origin if prev else None)
-    nk, no = ca.clean_secret(u.api_key), _orig(sl, u.backend, u.base_url, u.enabled)
+    nk, no = clean_secret(u.api_key), _orig(sl, u.backend, u.base_url, u.enabled)
     if nk is not None and no is None:
         raise ss.SettingsValidationError(f"{sl} api_key requires an active HTTP endpoint")
     ps = prev.vault_origin if prev is not None else None
     pc = _orig(sl, prev.backend, prev.base_url, prev.enabled) if prev is not None else None
-    chg = (ps != no) if ps is not None else (pc != no)
+    chg = (pc != no) or (ps is not None and ps != pc)
     has = ps is not None
-    if not has and prev is not None and nk is None and not u.clear_api_key:
-        has = await _slot_has_secret(s, store, prev.vault_slot)
+    if not has and prev is not None and prev.vault_slot and nk is None and not u.clear_api_key:
+        has = await slots_svc.slot_configured(prev.vault_slot, session=s)
     tomb = u.clear_api_key or (chg and nk is None and has)
     orig = None if tomb else (no if (nk is not None or has) else None)
     prev_dims = prev.dimensions if prev is not None and prev.dimensions is not None else 512
@@ -338,7 +334,7 @@ async def _plan_slot(
 
 
 async def _plan_all(
-    s: AsyncSession,
+    s: AsyncSession | None,
     store: AsyncSecretStore | None,
     cur_b: _SMap,
     upd: mr.ProjectModelsOverrideUpdate,
@@ -360,8 +356,55 @@ async def _plan_all(
             ep[sl] = act
     for sl, b in nb.items():
         if b is not None and (url := _eff_url(sl, b.backend, b.base_url, b.enabled) or b.base_url):
-            cm.validate_cache_endpoint_url(url, allow_private=priv)
+            cm.validate_model_endpoint_url(url, allow_private=priv)
     return lp, ep, lo, nb
+
+
+async def _prepare_plans(
+    store: AsyncSecretStore | SessionSecretStore | None,
+    lp: _Plan,
+    ep: _Plan,
+    *,
+    prev_lrev: int,
+    prev_erev: int,
+    pid: UUID | None = None,
+) -> tuple[PreparedVaultPlan | None, PreparedVaultPlan | None]:
+    lb, eb = plan_needs_bump(lp), plan_needs_bump(ep)
+    if not (lb or eb):
+        return None, None
+    svc = SecretSlotService(require_session_secret_store(store))
+    pl: PreparedVaultPlan | None = None
+    pe: PreparedVaultPlan | None = None
+    if lb:
+        sl = ca.VAULT_SLOTS if pid is None else ca.PROJECT_VAULT_SLOTS
+        fn = ca.vault_slot_name if pid is None else partial(ca.project_vault_slot_name, pid)
+        pl = await svc.prepare_plan(
+            lp, prev_rev=prev_lrev, next_rev=prev_lrev + 1, slots=sl, slot_fn=fn
+        )
+    if eb:
+        esl = ("llm",) if pid is None else ("embedding", "llm")
+        efn = partial(model_vault_slot_name, project_id=pid)
+        pe = await svc.prepare_plan(
+            ep, prev_rev=prev_erev, next_rev=prev_erev + 1, slots=esl, slot_fn=efn
+        )
+    return pl, pe
+
+
+async def _apply_legacy_plan(
+    s: AsyncSession,
+    tx: AsyncSecretStore | SessionSecretStore | None,
+    lp: _Plan,
+    *,
+    prev_rev: int,
+    next_rev: int,
+    pid: UUID | None = None,
+    prepared: PreparedVaultPlan | None = None,
+) -> None:
+    sl = ca.VAULT_SLOTS if pid is None else ca.PROJECT_VAULT_SLOTS
+    fn = ca.vault_slot_name if pid is None else partial(ca.project_vault_slot_name, pid)
+    await SecretSlotService(tx).apply_plan_in_session(
+        s, lp, prev_rev=prev_rev, next_rev=next_rev, slots=sl, slot_fn=fn, prepared=prepared
+    )
 
 
 def _sync_legacy(
@@ -394,34 +437,35 @@ async def _get_ns(s: AsyncSession, ns: str, pid: UUID | None = None) -> _ST:
 
 async def _commit_ns(
     s: AsyncSession,
-    tx: AsyncSecretStore | ca.SessionSecretStore | None,
+    tx: AsyncSecretStore | SessionSecretStore | None,
     plans: tuple[_Plan, _Plan, tuple[int, int]],
     nb: _SMap,
     doc: _SD | _PD,
     *,
     pid: UUID | None = None,
     npriv: bool | None = None,
+    prepared: tuple[PreparedVaultPlan | None, PreparedVaultPlan | None] = (None, None),
+    apply_legacy: bool = True,
+    settings_svc: ss.SettingsService | None = None,
 ) -> ps.StoredSettings:
     lp, ep, lr = plans
-    lb, eb = _bump(lp), _bump(ep)
+    lb, eb = plan_needs_bump(lp), plan_needs_bump(ep)
     if lr[1] != lr[0] + int(lb):
         raise ValueError(f"legacy vault revision mismatch: {lr} for bump={lb}")
-    tx_store = ca.require_session_secret_store(tx) if (lb or eb) else None
+    tx_store = require_session_secret_store(tx) if (lb or eb) else None
     lmap, ek = (_LSYS, "llm_vault_revision") if pid is None else (_LPRJ, "models_vault_revision")
     mrw = await _get_ns(s, MODELS_NAMESPACE, pid)
     mrev, per = (0, 0) if mrw is None else (mrw.revision, int(mrw.document.get(ek, 0)))
     ner = per + int(eb)
-    if tx_store is not None and lb:
-        sl = ca.VAULT_SLOTS if pid is None else ca.PROJECT_VAULT_SLOTS
-        fn = ca.vault_slot_name if pid is None else partial(ca.project_vault_slot_name, pid)
-        await ca.apply_vault_plan(
-            s, tx_store, lp, prev_rev=lr[0], next_rev=lr[1], slots=sl, slot_fn=fn
+    if tx_store is not None and apply_legacy and lb:
+        await _apply_legacy_plan(
+            s, tx_store, lp, prev_rev=lr[0], next_rev=lr[1], pid=pid, prepared=prepared[0]
         )
     if tx_store is not None and eb:
         esl = ("llm",) if pid is None else ("embedding", "llm")
         efn = partial(model_vault_slot_name, project_id=pid)
-        await ca.apply_vault_plan(
-            s, tx_store, ep, prev_rev=per, next_rev=ner, slots=esl, slot_fn=efn
+        await SecretSlotService(tx_store).apply_plan_in_session(
+            s, ep, prev_rev=per, next_rev=ner, slots=esl, slot_fn=efn, prepared=prepared[1]
         )
     ex = {"api_key_configured", "api_key_hint"}
     slots: dict[str, Any] = {}
@@ -434,18 +478,14 @@ async def _commit_ns(
             slots[k] = stamped.model_dump(mode="json", exclude=ex)
     snap = {k: _lkey(_leg_slot(doc, cast(_S, k), lr[1], pid)) for k in lmap}
     pay: dict[str, Any] = {ek: ner, "slots": slots, "legacy_snapshot": snap}
-    kw: dict[str, Any] = {
-        "namespace": MODELS_NAMESPACE,
-        "schema_version": MODELS_SCHEMA_VERSION,
-        "expected_revision": mrev,
-    }
     if pid is None:
         pay["allow_private_endpoints"] = True if npriv is None else npriv
-        ok = await ps.SystemSettingsRepository(s).compare_and_set(document=pay, **kw)
-    else:
-        ok = await ps.ProjectSettingsRepository(s).compare_and_set(
-            project_id=pid, overrides=pay, **kw
-        )
-    if not ok:
-        raise ss.SettingsRevisionConflict()
-    return ps.StoredSettings(MODELS_NAMESPACE, MODELS_SCHEMA_VERSION, pay, mrev + 1)
+    svc = settings_svc or ss.SettingsService(cast(Any, None))
+    return await svc.cas_namespace_in_session(
+        s,
+        namespace=MODELS_NAMESPACE,
+        schema_version=MODELS_SCHEMA_VERSION,
+        document=pay,
+        expected_revision=mrev,
+        project_id=pid,
+    )

@@ -313,6 +313,7 @@ async def test_merge_plan_sync_and_commit_namespace(monkeypatch: pytest.MonkeyPa
             return True
 
     monkeypatch.setattr(ps, "SystemSettingsRepository", _FakeSysRepo)
+    monkeypatch.setattr(ss, "SystemSettingsRepository", _FakeSysRepo)
     next_doc = sys_doc.model_copy(
         update={"cache": synced.model_copy(update={"vault_revision": 2}), "revision": 2}
     )
@@ -421,6 +422,7 @@ async def test_plan_slot_reset_tombstone_and_project_commit_cas(
             return True
 
     monkeypatch.setattr(ps, "ProjectSettingsRepository", _FakeProjRepo)
+    monkeypatch.setattr(ss, "ProjectSettingsRepository", _FakeProjRepo)
     proj_doc = sm.ProjectSettingsDocument(revision=1, cache_models_vault_revision=2)
     proj_slots: dict[mr.CapabilitySlot, mr.CapabilityBinding | None] = {
         "embedding": b_chg,
@@ -483,8 +485,9 @@ async def test_plan_slot_reset_tombstone_and_project_commit_cas(
         "decisions": None,
         "llm": None,
     }
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as priv_exc:
         await br._plan_all(fake_session, vault, empty_slots, priv_upd, br._LPRJ, False, False)
+    assert "cache endpoint" not in str(priv_exc.value).lower()
 
     noop_lp: dict[str, tuple[str | None, bool]] = {
         "rerank": (None, False),
