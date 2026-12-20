@@ -1,30 +1,13 @@
-"""The full request a trace shows for debugging, with credentials and PII masked.
+"""Record full trace requests with credentials masked.
 
-The Activity trace detail serves this JSON so an operator can see exactly what
-was asked: every field of the search or fetch request, defaults included. Two
-kinds of value never leave the process unmasked:
+Structured credential keys retain their shape with a redacted value. The
+shared credential redactor handles inline secrets. URL parameters are also
+checked after percent-decoding, and presigned URL signatures are masked by name.
 
-* Credentials. A credential-, header-, cookie- or token-shaped key keeps its
-  place in the JSON with the value ``"[REDACTED]"``, so the shape of the
-  request stays readable. Inline secrets inside text are redacted by the shared
-  engine in :mod:`polyweb.infrastructure.secret_redaction`, which trace masking
-  and provider-error logging both use.
-* Personal data inside text. Email addresses, payment card numbers (Luhn
-  checked), US social security numbers, phone numbers and IP addresses become
-  ``[EMAIL]``, ``[CARD]``, ``[SSN]``, ``[PHONE]`` and ``[IP]``.
-
-A URL hides both kinds behind percent-encoding, so each query parameter is also
-examined decoded, and a parameter whose decoded value holds a secret or
-personal data is redacted whole. Signature parameters of presigned cloud URLs
-are redacted by name.
-
-Every pattern is bounded, so masking stays linear on long input.
-
-Callers decide whether payload content may be kept at all (the project's
-metadata-only policy and zero data retention); this module only masks.
+Project capture policy determines whether request content may be recorded.
+Metadata-only capture and zero data retention omit that content.
 """
 
-import ipaddress
 import json
 import math
 import re
@@ -80,19 +63,6 @@ _PRESIGNED_PARAMS: Final = frozenset(
     }
 )
 
-_EMAIL_RE: Final = re.compile(
-    r"(?<![\w.%+-])[\w.%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,16}[A-Za-z]{2,63}\b"
-)
-# ``-`` is a boundary character, so digits inside UUIDs and slugs stay as they are.
-_CARD_RE: Final = re.compile(r"(?<![\w.-])\d(?:[ -]?\d){12,18}(?![\w.-])")
-_SSN_RE: Final = re.compile(r"(?<![\w.-])\d{3}-\d{2}-\d{4}(?![\w.-])")
-_PHONE_RE: Final = re.compile(
-    r"(?<![\w.+-])(?:\+\d{1,3}(?:[ .-]?\(?\d{1,4}\)?){2,5}"
-    r"|\(?\d{3}\)?[ .-]?\d{3}[ .-]\d{4})(?![\w.-])"
-)
-_IPV4_RE: Final = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
-_IPV6_RE: Final = re.compile(r"(?<![\w:])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
-
 INLINE_TOKEN_RE: Final = VENDOR_TOKEN_RE
 
 
@@ -120,53 +90,6 @@ def redact_inline_secrets(text: str) -> str:
     return redact_credentials(text, URL_BOUNDARY, names_credential=_sensitive_name)
 
 
-def _digits(text: str) -> str:
-    return "".join(character for character in text if character.isdigit())
-
-
-def _luhn(number: str) -> bool:
-    total = 0
-    for index, character in enumerate(reversed(number)):
-        digit = int(character)
-        if index % 2:
-            digit = digit * 2 - 9 if digit > 4 else digit * 2
-        total += digit
-    return total % 10 == 0
-
-
-def _card(match: re.Match[str]) -> str:
-    return "[CARD]" if _luhn(_digits(match.group())) else match.group()
-
-
-def _phone(match: re.Match[str]) -> str:
-    return "[PHONE]" if 9 <= len(_digits(match.group())) <= 15 else match.group()
-
-
-def _ip(match: re.Match[str]) -> str:
-    try:
-        ipaddress.ip_address(match.group())
-    except ValueError:
-        return match.group()
-    return "[IP]"
-
-
-def _mask_personal_data(text: str) -> str:
-    if "@" in text:
-        text = _EMAIL_RE.sub("[EMAIL]", text)
-    text = _IPV4_RE.sub(_ip, text)
-    if ":" in text:
-        text = _IPV6_RE.sub(_ip, text)
-    text = _CARD_RE.sub(_card, text)
-    text = _SSN_RE.sub("[SSN]", text)
-    return _PHONE_RE.sub(_phone, text)
-
-
-def _hides_secret(decoded: str) -> bool:
-    """True when a percent-decoded value holds a credential or personal data."""
-
-    return redact_inline_secrets(decoded) != decoded or _mask_personal_data(decoded) != decoded
-
-
 def _mask_query_param(match: re.Match[str]) -> str:
     separator, name, value = match.group(1), match.group(2), match.group(3)
     canonical = "".join(character for character in name.lower() if character.isalnum())
@@ -175,7 +98,7 @@ def _mask_query_param(match: re.Match[str]) -> str:
     decoded = unquote_plus(value)
     # Only act when decoding reveals something: a parameter that is already
     # plain text is left to the normal text passes, which keep its wording.
-    if decoded != value and _hides_secret(decoded):
+    if decoded != value and redact_inline_secrets(decoded) != decoded:
         return f"{separator}{name}={REDACTED}"
     return match.group(0)
 
@@ -193,9 +116,9 @@ def _mask_urls(text: str) -> str:
 
 
 def mask_text(text: str) -> str:
-    """Replace inline secrets and personal data inside one string."""
+    """Replace inline credentials inside one string."""
 
-    return _mask_personal_data(redact_inline_secrets(_mask_urls(text)))
+    return redact_inline_secrets(_mask_urls(text))
 
 
 def mask_value(
@@ -248,7 +171,7 @@ def _capped_json(raw: object, mask: Callable[[str], str]) -> str:
 
 
 def masked_request_json(request: SearchRequest | FetchRequest) -> str:
-    """Return the whole request as compact JSON, with credentials and PII masked.
+    """Return the whole request as compact JSON, with credentials masked.
 
     Long strings and lists are cut until the JSON fits ``MAX_REQUEST_JSON_CHARS``.
     The result is marked as already scrubbed, so span capture keeps the masked
@@ -261,8 +184,7 @@ def masked_request_json(request: SearchRequest | FetchRequest) -> str:
 def masked_options_json(options: object) -> str:
     """Return request options as JSON: credential keys dropped, text masked.
 
-    Masked and capped exactly like the request itself, so options cannot carry
-    personal data the request has masked, nor grow past the size cap.
+    Inline credential masking and size limits match the request itself.
 
     Options come from a provider-specific schema that can nest far deeper than
     a request, so a ``RecursionError`` is reported as a marker rather than

@@ -427,7 +427,7 @@ class TraceDetail(TraceSummary):
     output: TraceOutput | None = None
     request_options: dict[str, Any] | None = None
     request: dict[str, Any] | None = None
-    """The whole request as sent, with credentials and personal data masked."""
+    """The whole request as sent, with credentials masked."""
     spans: list[TraceSpanDetail] = Field(default_factory=list)
 
 

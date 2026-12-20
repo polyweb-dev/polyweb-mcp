@@ -21,20 +21,19 @@ from polyweb.models.contracts import FetchRequest, SearchRequest
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("mail bob.smith+x@example.co.uk now", "mail [EMAIL] now"),
-        ("card 4111 1111 1111 1111 ok", "card [CARD] ok"),
-        ("card 4111-1111-1111-1112 fails Luhn", "card 4111-1111-1111-1112 fails Luhn"),
-        ("call +1 (415) 555-0100 today", "call [PHONE] today"),
-        ("call 415-555-0100 today", "call [PHONE] today"),
-        ("host 192.168.10.4 and ::1", "host [IP] and [IP]"),
-        ("v6 fe80::1ff:fe23:4567:890a", "v6 [IP]"),
+        ("mail bob.smith+x@example.co.uk now", "mail bob.smith+x@example.co.uk now"),
+        ("card 4111 1111 1111 1111 ok", "card 4111 1111 1111 1111 ok"),
+        ("call +1 (415) 555-0100 today", "call +1 (415) 555-0100 today"),
+        ("call 415-555-0100 today", "call 415-555-0100 today"),
+        ("host 192.168.10.4 and ::1", "host 192.168.10.4 and ::1"),
+        ("v6 fe80::1ff:fe23:4567:890a", "v6 fe80::1ff:fe23:4567:890a"),
         # The scheme word stays: it tells an operator which credential was
         # sent, and only the credential itself is secret.
         ("Bearer abc.def and api_key=s3cr3t", "Bearer [REDACTED] and api_key=[REDACTED]"),
         ("key pw_abcdefgh123 and sk-abcdefghijkl", "key [REDACTED] and [REDACTED]"),
     ],
 )
-def test_mask_text_masks_secrets_and_personal_data(text: str, expected: str) -> None:
+def test_mask_text_masks_only_credentials(text: str, expected: str) -> None:
     assert mask_text(text) == expected
 
 
@@ -57,7 +56,7 @@ def test_mask_value_keeps_credential_keys_with_a_redacted_value() -> None:
     )
     assert masked == {
         "headers": "[REDACTED]",
-        "nested": [{"api_key": "[REDACTED]", "q": "[EMAIL]"}],
+        "nested": [{"api_key": "[REDACTED]", "q": "a@b.io"}],
         "n": 3,
     }
 
@@ -71,17 +70,17 @@ def test_masked_request_json_records_every_field_including_defaults() -> None:
     body = json.loads(masked_request_json(request))
     assert (
         body["project_id"] == "00000000-0000-4000-8000-000000000001"
-        and body["query"] == "who emailed [EMAIL]"
+        and body["query"] == "who emailed ada@example.com"
     )
     assert body["limit"] == request.limit and body["routing"]["mode"] == "auto"
     assert body["provider_options"]["firecrawl"]["scrape_options"]["headers"] == "[REDACTED]"
 
 
-def test_masked_request_json_masks_a_fetch_url() -> None:
+def test_masked_request_json_preserves_noncredential_fetch_url() -> None:
     body = json.loads(
         masked_request_json(FetchRequest(url="https://10.0.0.7/u?mail=ada@example.com"))
     )
-    assert body["url"] == "https://[IP]/u?mail=[EMAIL]"
+    assert body["url"] == "https://10.0.0.7/u?mail=ada@example.com"
 
 
 @pytest.mark.parametrize(
@@ -127,14 +126,6 @@ def test_mask_text_preserves_uuidv4_and_ordinary_prose_and_urls(text: str) -> No
     assert mask_text(text) == text
 
 
-def test_mask_text_email_regex_avoids_quadratic_redos() -> None:
-    payload = "a" * 10_000
-    started = time.perf_counter()
-    assert mask_text(payload) == payload
-    elapsed = time.perf_counter() - started
-    assert elapsed < 0.1, f"mask_text took {elapsed:.2f}s on 10 KB input (quadratic ReDoS)"
-
-
 def test_masked_request_json_caps_oversized_payloads() -> None:
     request = SearchRequest(
         query="polyweb",
@@ -148,7 +139,7 @@ def test_masked_request_json_caps_oversized_payloads() -> None:
     ("text", "expected"),
     [
         ("https://alice:s3cr3t!pass@example.com/path", "https://[REDACTED]@example.com/path"),
-        ("SSN 123-45-6789", "SSN [SSN]"),
+        ("SSN 123-45-6789", "SSN 123-45-6789"),
         ("max_tokens=500", "max_tokens=500"),
         ("Cookie: a=1; b=secret2", "Cookie: [REDACTED]"),
         ('password="multi word secret" ok', 'password="[REDACTED]" ok'),
@@ -194,7 +185,7 @@ def test_mask_text_leaves_every_uuid_alone() -> None:
 
 def test_mask_value_masks_keys_tuples_and_non_finite_numbers() -> None:
     masked = mask_value({"ada@example.com": (1.5, float("nan")), "total_max_tokens": 9})
-    assert masked == {"[EMAIL]": [1.5, "nan"], "total_max_tokens": 9}
+    assert masked == {"ada@example.com": [1.5, "nan"], "total_max_tokens": 9}
 
 
 def test_masked_request_json_cuts_long_lists_and_stays_valid_json() -> None:
@@ -288,9 +279,9 @@ def test_mask_value_does_not_split_a_marker_at_the_cut() -> None:
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        # Percent-encoding hides both credentials and personal data from a raw
+        # Percent-encoding hides credentials from a raw
         # text scan, so each query parameter is also read decoded.
-        ("https://e.com/u?mail=ada%40example.com", "https://e.com/u?mail=[REDACTED]"),
+        ("https://e.com/u?mail=ada%40example.com", "https://e.com/u?mail=ada%40example.com"),
         (
             "https://e.com/l?next=https%3A%2F%2Fa%3ASuperSecret123%40int.corp%2Fp",
             "https://e.com/l?next=[REDACTED]",
@@ -298,8 +289,11 @@ def test_mask_value_does_not_split_a_marker_at_the_cut() -> None:
         ("https://e.com/s?q=api_key%3DSUPER_SECRET_123", "https://e.com/s?q=[REDACTED]"),
         ("https://e.com/c?auth=Bearer%20myOpaqueSecretToken1", "https://e.com/c?auth=[REDACTED]"),
         ("https://e.com/c?q=Bearer+myOpaqueSecretToken12345", "https://e.com/c?q=[REDACTED]"),
-        ("https://e.com/u?phone=%2B1-415-555-0100", "https://e.com/u?phone=[REDACTED]"),
-        ("https://e.com/u?card=4111%201111%201111%201111", "https://e.com/u?card=[REDACTED]"),
+        ("https://e.com/u?phone=%2B1-415-555-0100", "https://e.com/u?phone=%2B1-415-555-0100"),
+        (
+            "https://e.com/u?card=4111%201111%201111%201111",
+            "https://e.com/u?card=4111%201111%201111%201111",
+        ),
         # Presigned cloud URLs carry the credential in a signature parameter,
         # which reads as neither a credential name nor a secret shape.
         (
@@ -355,7 +349,7 @@ def test_mask_text_redacts_a_secret_longer_than_the_old_regex_bound() -> None:
 
 def test_mask_text_keeps_a_neighbouring_json_field_out_of_url_userinfo() -> None:
     text = '{"url":"https://example.com","email":"ada@example.com"}'
-    assert mask_text(text) == '{"url":"https://example.com","email":"[EMAIL]"}'
+    assert mask_text(text) == text
 
 
 def test_mask_text_does_not_cross_a_line_after_a_header_name() -> None:
@@ -369,9 +363,9 @@ def test_mask_text_is_linear_on_repeated_field_prefixes() -> None:
     assert _growth("a:", 12_500, 50_000) < 8.0
 
 
-def test_masked_options_json_masks_personal_data_not_only_credentials() -> None:
+def test_masked_options_json_preserves_noncredential_text() -> None:
     options = json.loads(masked_options_json({"location": "ada@example.com, +1 415 555 0100"}))
-    assert options["location"] == "[EMAIL], [PHONE]"
+    assert options["location"] == "ada@example.com, +1 415 555 0100"
 
 
 def test_masked_options_json_caps_oversized_options() -> None:
