@@ -347,7 +347,7 @@ async def test_legacy_project_idna_origin_divergence_tombstones_and_blocks_probe
         secret_store=v,
         allow_private=True,
         cache_db_path=None,
-        http_client=None,
+        client=None,
         project_doc=cur,
         project_id=pid,
         is_project_ov=True,
