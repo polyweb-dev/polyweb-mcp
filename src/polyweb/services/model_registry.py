@@ -38,6 +38,7 @@ from polyweb.services.model_registry_bridge import (
     resolve_binding_secret,
     sanitize_model_error,
 )
+from polyweb.services.secret_slots import PreEncryptingSecretStore, clean_secret
 
 __all__ = [
     "MODELS_NAMESPACE",
@@ -102,14 +103,20 @@ class ModelRegistryService:
         return out
 
     async def _sys_resp(
-        self, doc: _SD, st: _ST, *, session: AsyncSession | None = None
+        self,
+        doc: _SD,
+        st: _ST,
+        *,
+        session: AsyncSession | None = None,
+        runtime_priv: bool | None = None,
     ) -> mr.SystemModelsConfig:
         b, priv, _ = br._merge(doc, st)
         h = await self._hyd(b, session=session)
+        eff_priv = (self._priv if runtime_priv is None else runtime_priv) and priv
         d: dict[str, object] = {
             "revision": doc.revision,
             "vault_revision": doc.cache.vault_revision,
-            "allow_private_endpoints": priv,
+            "allow_private_endpoints": eff_priv,
             "embedding_fingerprint": br._fp(h["embedding"]),
         }
         return mr.SystemModelsConfig.model_validate(d | h)
@@ -124,13 +131,16 @@ class ModelRegistryService:
         smr: _ST,
         *,
         session: AsyncSession | None = None,
+        runtime_priv: bool | None = None,
     ) -> mr.ProjectModelsOverrideConfig:
         b, _, _ = br._merge(pd, pmr, pid)
         d: dict[str, object] = {
             "project_id": pid,
             "revision": rev,
             "vault_revision": pd.cache_models_vault_revision,
-            "system_defaults": await self._sys_resp(sd, smr, session=session),
+            "system_defaults": await self._sys_resp(
+                sd, smr, session=session, runtime_priv=runtime_priv
+            ),
         }
         h = await self._hyd(b, session=session)
         return mr.ProjectModelsOverrideConfig.model_validate(d | h)
@@ -147,6 +157,35 @@ class ModelRegistryService:
         except OperationalError as error:
             raise ss.SettingsStorageUnavailable("the settings store is unavailable") from error
 
+    async def _prepare_system_plans(
+        self,
+        svc: ss.SettingsService,
+        principal: UserPrincipal,
+        update: mr.SystemModelsConfigUpdate,
+        epriv: bool,
+    ) -> tuple[br.PreparedVaultPlan | None, br.PreparedVaultPlan | None]:
+        if not isinstance(self._store, PreEncryptingSecretStore):
+            return None, None
+        try:
+            async with self._repo.session() as s:
+                await begin_read_snapshot(s)
+                cur = await svc.read_system_settings_in_session(
+                    s, principal, permission=pm.PermissionAction.SYSTEM_SETTINGS_WRITE
+                )
+                if cur.revision != update.expected_revision:
+                    raise ss.SettingsRevisionConflict()
+                cur_m = await br._get_ns(s, MODELS_NAMESPACE)
+                cb, cpriv, per = br._merge(cur, cur_m)
+                ap = update.allow_private_endpoints
+                npriv = cpriv if ap is None else ap
+                lp, ep, _, _ = await br._plan_all(
+                    s, self._store, cb, update, br._LSYS, True, epriv and npriv
+                )
+                prev_lrev = cur.cache.vault_revision
+        except OperationalError as error:
+            raise ss.SettingsStorageUnavailable("the settings store is unavailable") from error
+        return await br._prepare_plans(self._store, lp, ep, prev_lrev=prev_lrev, prev_erev=per)
+
     async def update_system_models(
         self,
         principal: UserPrincipal,
@@ -158,10 +197,12 @@ class ModelRegistryService:
         """Atomically update system capability bindings, vault CAS slots, and legacy cache."""
         epriv = self._epriv(allow_private_endpoints)
         svc = ss.SettingsService(self._repo)
-        saved_m: list[mr.SystemModelsConfig] = []
+        prep_lp, prep_ep = await self._prepare_system_plans(svc, principal, update, epriv)
 
-        async def _tx(s: AsyncSession, cur: _SD) -> tuple[_SD, list[str]]:
-            saved_m.clear()
+        async def _tx(s: AsyncSession) -> tuple[_SD, mr.SystemModelsConfig]:
+            cur, _ = ss.system_document(await br._get_ns(s, sm.SETTINGS_NAMESPACE))
+            if cur.revision != update.expected_revision:
+                raise ss.SettingsRevisionConflict()
             cur_m = await br._get_ns(s, MODELS_NAMESPACE)
             cb, cpriv, _ = br._merge(cur, cur_m)
             ap = update.allow_private_endpoints
@@ -169,30 +210,63 @@ class ModelRegistryService:
             lp, ep, _, nb = await br._plan_all(
                 s, self._store, cb, update, br._LSYS, True, epriv and npriv
             )
-            lb, eb = br._bump(lp), br._bump(ep)
+            lb, eb = br.plan_needs_bump(lp), br.plan_needs_bump(ep)
             pv = cur.cache.vault_revision
             nv = pv + int(lb)
-            tx = ca.require_session_secret_store(self._store) if (lb or eb) else None
-            nc = br._sync_legacy(nb, br._LSYS, cur.cache).model_copy(update={"vault_revision": nv})
-            nxt = cur.model_copy(update={"cache": nc, "revision": cur.revision + 1})
-            row = await br._commit_ns(s, tx, (lp, ep, (pv, nv)), nb, nxt, npriv=npriv)
-            saved_m.append(await self._sys_resp(nxt, row, session=s))
+            tx = br.require_session_secret_store(self._store) if (lb or eb) else None
+            nc = br._sync_legacy(nb, br._LSYS, cur.cache).model_copy(update={"vault_revision": pv})
             fset = update.model_fields_set
             changed = [f"models.{sl}" for sl in mr.CAPABILITY_SLOTS if sl in fset]
             if "allow_private_endpoints" in fset:
                 changed.append("models.allow_private_endpoints")
-            return nxt, changed
+
+            async def _before_commit(
+                session: AsyncSession, saved_doc: _SD, prev_doc: _SD | None
+            ) -> None:
+                prev_rev = prev_doc.cache.vault_revision if prev_doc is not None else pv
+                await br._apply_legacy_plan(
+                    session,
+                    tx,
+                    lp,
+                    prev_rev=prev_rev,
+                    next_rev=saved_doc.cache.vault_revision,
+                    prepared=prep_lp,
+                )
+
+            saved = await svc.apply_system_settings_in_session(
+                s,
+                principal,
+                sm.SystemSettingsUpdate(
+                    expected_revision=update.expected_revision,
+                    routing=cur.routing,
+                    execution=cur.execution,
+                    trace=cur.trace,
+                    safety_limits=cur.safety_limits,
+                    cache=nc,
+                ),
+                bump_cache_vault_revision=lb,
+                before_commit=_before_commit if lb else None,
+                extra_audit_fields=changed,
+            )
+            row = await br._commit_ns(
+                s,
+                tx,
+                (lp, ep, (pv, nv)),
+                nb,
+                saved,
+                npriv=npriv,
+                prepared=(prep_lp, prep_ep),
+                apply_legacy=False,
+                settings_svc=svc,
+            )
+            return saved, await self._sys_resp(saved, row, session=s, runtime_priv=epriv)
 
         try:
-            saved = await svc.mutate_system_settings_document(
-                principal,
-                expected_revision=update.expected_revision,
-                transform=_tx,
-            )
+            saved, resp = await svc.run_system_transaction(principal, _tx)
         except SecretSlotConflict as exc:
             raise ss.SettingsConflict("SETTINGS_CONFLICT", _CONFLICT) from exc
         await ca.notify_config_updated(on_config_updated, saved)
-        return saved_m[-1]
+        return resp
 
     async def get_project_models(
         self, principal: UserPrincipal, project_id: UUID
@@ -211,6 +285,47 @@ class ModelRegistryService:
         except OperationalError as error:
             raise ss.SettingsStorageUnavailable("the settings store is unavailable") from error
 
+    async def _prepare_project_plans(
+        self,
+        svc: ss.SettingsService,
+        principal: UserPrincipal,
+        project_id: UUID,
+        update: mr.ProjectModelsOverrideUpdate,
+        extra: Sequence[pm.PermissionAction],
+        epriv: bool,
+    ) -> tuple[br.PreparedVaultPlan | None, br.PreparedVaultPlan | None]:
+        if not isinstance(self._store, PreEncryptingSecretStore):
+            return None, None
+        perms = (pm.PermissionAction.SETTINGS_WRITE, *extra)
+        try:
+            async with self._repo.session() as s:
+                await begin_read_snapshot(s)
+                cp, rev, _ = await svc.read_project_settings_document_in_session(
+                    s, principal, project_id, permissions=perms
+                )
+                if rev != update.expected_revision:
+                    raise ss.SettingsRevisionConflict()
+                smr = await br._get_ns(s, MODELS_NAMESPACE)
+                spriv = bool(smr.document.get("allow_private_endpoints", True)) if smr else True
+                prow = await br._get_ns(s, MODELS_NAMESPACE, project_id)
+                cb, _, per = br._merge(cp, prow, project_id)
+                lp, ep, _, _ = await br._plan_all(
+                    s, self._store, cb, update, br._LPRJ, False, epriv and spriv
+                )
+                prev_lrev = cp.cache_models_vault_revision
+                if (br.plan_needs_bump(lp) or br.plan_needs_bump(ep)) and not extra:
+                    await svc.read_project_settings_document_in_session(
+                        s,
+                        principal,
+                        project_id,
+                        permissions=(pm.PermissionAction.CREDENTIALS_MANAGE_PRIVATE,),
+                    )
+        except OperationalError as error:
+            raise ss.SettingsStorageUnavailable("the settings store is unavailable") from error
+        return await br._prepare_plans(
+            self._store, lp, ep, prev_lrev=prev_lrev, prev_erev=per, pid=project_id
+        )
+
     async def update_project_models(
         self,
         principal: UserPrincipal,
@@ -226,6 +341,10 @@ class ModelRegistryService:
             for s in mr.CAPABILITY_SLOTS
         )
         extra = (pm.PermissionAction.CREDENTIALS_MANAGE_PRIVATE,) if sec_op else ()
+        svc = ss.SettingsService(self._repo)
+        prep_lp, prep_ep = await self._prepare_project_plans(
+            svc, principal, project_id, update, extra, epriv
+        )
         holder: list[mr.ProjectModelsOverrideConfig] = []
 
         async def _tx(s: AsyncSession, cp: _PD, req: _ReqP) -> tuple[_PD, list[str]]:
@@ -237,12 +356,12 @@ class ModelRegistryService:
             lp, ep, lo, nb = await br._plan_all(
                 s, self._store, cb, update, br._LPRJ, False, epriv and spriv
             )
-            lb, eb = br._bump(lp), br._bump(ep)
+            lb, eb = br.plan_needs_bump(lp), br.plan_needs_bump(ep)
             if (lb or eb) and not sec_op:
                 await req((pm.PermissionAction.CREDENTIALS_MANAGE_PRIVATE,))
             pv = cp.cache_models_vault_revision
             nv = pv + int(lb)
-            tx = ca.require_session_secret_store(self._store) if (lb or eb) else None
+            tx = br.require_session_secret_store(self._store) if (lb or eb) else None
             up: dict[str, Any] = {
                 "cache_models": br._sync_legacy(nb, br._LPRJ),
                 "cache_models_vault_revision": nv,
@@ -250,10 +369,23 @@ class ModelRegistryService:
                 "cache_models_classifier_vault_origin": lo["classifier"],
             }
             np = cp.model_copy(update=up)
-            row = await br._commit_ns(s, tx, (lp, ep, (pv, nv)), nb, np, pid=project_id)
+            row = await br._commit_ns(
+                s,
+                tx,
+                (lp, ep, (pv, nv)),
+                nb,
+                np,
+                pid=project_id,
+                prepared=(prep_lp, prep_ep),
+                settings_svc=svc,
+            )
             sd, _ = ss.system_document(await br._get_ns(s, sm.SETTINGS_NAMESPACE))
             nr = update.expected_revision + 1
-            holder.append(await self._prj_resp(project_id, nr, np, row, sd, smr, session=s))
+            holder.append(
+                await self._prj_resp(
+                    project_id, nr, np, row, sd, smr, session=s, runtime_priv=epriv
+                )
+            )
             fset = update.model_fields_set
             changed = [f"models.{sl}" for sl in mr.CAPABILITY_SLOTS if sl in fset]
             if lb:
@@ -261,7 +393,7 @@ class ModelRegistryService:
             return np, changed
 
         try:
-            await ss.SettingsService(self._repo).mutate_project_settings_document(
+            await svc.mutate_project_settings_document(
                 principal,
                 project_id,
                 expected_revision=update.expected_revision,
@@ -316,7 +448,7 @@ class ModelRegistryService:
         Fails closed when ``target_url`` is omitted, and never falls back to system vault
         secrets when ``project_id`` is provided.
         """
-        if (inline := ca.clean_secret(inline_key)) is not None:
+        if (inline := clean_secret(inline_key)) is not None:
             return inline
         if target_url is None:
             return None

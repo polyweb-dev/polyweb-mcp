@@ -29,7 +29,6 @@ from polyweb.services.authorization import AuthorizationDenied
 
 type _Doc = sm.SystemSettingsDocument
 type _Tx = tuple[dict[str, str], set[str]]
-type _SysTx = Callable[[AsyncSession, _Doc], Awaitable[tuple[_Doc, list[str]]]]
 
 _UID = uuid4()
 _PID = uuid4()
@@ -105,32 +104,99 @@ class _Harness:
         yield cast(AsyncSession, ({}, set()))
 
     async def read_system_settings_in_session(
-        self, _s: AsyncSession, _actor: UserPrincipal
-    ) -> _Doc:
-        return self.sdoc
-
-    async def mutate_system_settings_document(
         self,
+        _s: AsyncSession,
         _actor: UserPrincipal,
         *,
-        expected_revision: int,
-        transform: _SysTx,
+        permission: pm.PermissionAction = pm.PermissionAction.SYSTEM_SETTINGS_READ,
     ) -> _Doc:
-        if expected_revision != self.sdoc.revision:
+        _ = permission
+        return self.sdoc
+
+    async def cas_namespace_in_session(
+        self,
+        _s: AsyncSession,
+        *,
+        namespace: str,
+        schema_version: int,
+        document: dict[str, Any],
+        expected_revision: int,
+        project_id: UUID | None = None,
+    ) -> ps.StoredSettings:
+        if project_id is None:
+            cur = self.sys_ns.get(namespace)
+            if (0 if cur is None else cur.revision) != expected_revision:
+                raise ss.SettingsRevisionConflict()
+            row = ps.StoredSettings(
+                namespace, schema_version, dict(document), expected_revision + 1
+            )
+            self.sys_ns[namespace] = row
+            return row
+        cur = self.prj_ns.get((project_id, namespace))
+        if (0 if cur is None else cur.revision) != expected_revision:
             raise ss.SettingsRevisionConflict()
-        if self.retry_hook is not None:
-            hook, self.retry_hook = self.retry_hook, None
-            snap_ns = dict(self.sys_ns)
-            await transform(cast(AsyncSession, ({}, set())), self.sdoc)
-            self.sys_ns = snap_ns
-            hook()
-        tx: _Tx = ({}, set())
-        nxt, _ = await transform(cast(AsyncSession, tx), self.sdoc)
-        doc = nxt.model_copy(update={"revision": self.sdoc.revision + 1})
-        if self.vault is not None:
-            self.vault.commit(tx)
+        row = ps.StoredSettings(namespace, schema_version, dict(document), expected_revision + 1)
+        self.prj_ns[(project_id, namespace)] = row
+        return row
+
+    async def apply_system_settings_in_session(
+        self,
+        session: AsyncSession,
+        _actor: UserPrincipal,
+        update: sm.SystemSettingsUpdate,
+        *,
+        bump_cache_vault_revision: bool = False,
+        before_commit: Callable[[AsyncSession, _Doc, _Doc | None], Awaitable[None]] | None = None,
+        expected_revisions: dict[str, int] | None = None,
+        extra_audit_fields: Sequence[str] = (),
+    ) -> _Doc:
+        _ = expected_revisions, extra_audit_fields
+        if bump_cache_vault_revision and before_commit is None:
+            raise ss.SettingsValidationError("bump requires before_commit")
+        if update.expected_revision != self.sdoc.revision:
+            raise ss.SettingsRevisionConflict()
+        prev = self.sdoc
+        next_vrev = prev.cache.vault_revision + int(bump_cache_vault_revision)
+        cache_doc = update.cache.model_copy(update={"vault_revision": next_vrev})
+        doc = sm.SystemSettingsDocument(
+            routing=update.routing,
+            execution=update.execution,
+            trace=update.trace,
+            safety_limits=update.safety_limits,
+            cache=cache_doc,
+            revision=prev.revision + 1,
+        )
+        if before_commit is not None:
+            await before_commit(session, doc, prev)
         self.sdoc = doc
         return doc
+
+    async def run_system_transaction(
+        self,
+        _actor: UserPrincipal,
+        operation: Callable[[AsyncSession], Awaitable[Any]],
+        *,
+        expected_revisions: dict[str, int] | None = None,
+        extra_permissions: Sequence[pm.PermissionAction] = (),
+        invalidate_resolution_cache: bool = True,
+    ) -> Any:
+        _ = expected_revisions, extra_permissions, invalidate_resolution_cache
+        if self.retry_hook is not None:
+            hook, self.retry_hook = self.retry_hook, None
+            snap_sdoc, snap_ns = self.sdoc, dict(self.sys_ns)
+            await operation(cast(AsyncSession, ({}, set())))
+            self.sdoc, self.sys_ns = snap_sdoc, snap_ns
+            hook()
+        tx: _Tx = ({}, set())
+        snap_sdoc, snap_ns = self.sdoc, dict(self.sys_ns)
+        try:
+            res = await operation(cast(AsyncSession, tx))
+        except Exception:
+            self.sdoc, self.sys_ns = snap_sdoc, snap_ns
+            raise
+        if self.vault is not None:
+            self.vault.commit(tx)
+        return res
 
     async def read_project_settings_document_in_session(
         self,
@@ -242,6 +308,8 @@ class _Harness:
         mp.setattr(ss, "SettingsService", lambda _r: h)
         mp.setattr(ps, "SystemSettingsRepository", _SysRepo)
         mp.setattr(ps, "ProjectSettingsRepository", _PrjRepo)
+        mp.setattr(ss, "SystemSettingsRepository", _SysRepo)
+        mp.setattr(ss, "ProjectSettingsRepository", _PrjRepo)
         return svc.ModelRegistryService(h.repo, h.vault)
 
 
@@ -517,7 +585,7 @@ async def test_keyless_local_ssrf_and_zero_env_leakage(monkeypatch: pytest.Monke
                 ),
             ),
         )
-    with pytest.raises(ValueError, match="private"):
+    with pytest.raises(ValueError, match="private") as priv_exc:
         await reg.update_system_models(
             _ADMIN,
             mr.SystemModelsConfigUpdate(
@@ -531,6 +599,9 @@ async def test_keyless_local_ssrf_and_zero_env_leakage(monkeypatch: pytest.Monke
                 ),
             ),
         )
+    assert "cache endpoint" not in str(priv_exc.value).lower()
+    locked_reg = svc.ModelRegistryService(h.repo, h.vault, allow_private_endpoints=False)
+    assert (await locked_reg.get_system_models(_ADMIN)).allow_private_endpoints is False
 
 
 async def test_secret_scrubbing_and_probe_secret_origin_guard(
