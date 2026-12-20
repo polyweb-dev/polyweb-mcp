@@ -246,12 +246,26 @@ describe("Provider order section", () => {
     // A divider opens the group, inside the table, and the row reads as greyed.
     const divider = within(table).getByText("Not in this order").closest("tr")
     expect(divider?.closest("table")).toBe(table)
-    expect(excluded.className).toContain("text-[var(--muted)]")
-    // The switch is the way back into the order, so it is not dimmed with the row.
-    expect(excluded.className).toContain("[&_[role=switch]]:opacity-100")
+    expect(excluded.className).toContain("[&_td]:text-[var(--muted)]")
     // The old loose block is gone.
     expect(screen.queryByText("Not in this order:")).not.toBeInTheDocument()
     expect(screen.queryByText(/Not in this list/)).not.toBeInTheDocument()
+  })
+
+  it("repro #278: greying an excluded row never dims the switch that puts it back", async () => {
+    // An owner with pool slots gets a working switch on the excluded row.
+    render(<ProviderOrderSection context={context({ isOwner: true, changePoolOperation: vi.fn(),
+      poolOperations: (id) => (id === "brave" ? ["fetch"] : ["search", "fetch"]) })} />)
+    const table = await screen.findByRole("table", { name: "Search provider order" })
+    const excluded = within(table).getByText("Brave Search").closest("tr")
+    if (!excluded) throw new Error("Missing Brave Search row")
+    const sw = within(excluded).getByRole("switch", { name: "Use Brave Search for Search" })
+    expect(sw).not.toBeChecked()
+    // Opacity on any ancestor composites the switch with it, and no class on the
+    // switch can undo that, so nothing from the switch up to the row may carry it.
+    for (let node: HTMLElement | null = sw.parentElement; node && node !== excluded.parentElement; node = node.parentElement) {
+      expect(`${node.tagName} ${node.className}`).not.toMatch(/(^|\s|:)opacity-/)
+    }
   })
 
   it("shows empty state copy for the owner and other users", async () => {

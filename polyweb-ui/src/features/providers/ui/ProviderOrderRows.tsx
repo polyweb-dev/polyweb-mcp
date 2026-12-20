@@ -50,7 +50,7 @@ export function ProviderOrderRows(props: {
             // A labelled divider opens the out-of-order group, so the break is
             // explicit inside the table instead of a list trailing below it.
             const divider = index === inOrderCount && outside.length > 0
-              ? <tr key="outside-divider" aria-hidden="true" className="border-t border-[var(--border-subtle)]">
+              ? <tr key="outside-divider" className="border-t border-[var(--border-subtle)]">
                   <td colSpan={colCount} className="bg-[var(--raised)] py-1.5 text-[12px] text-[var(--muted)]">
                     Not in this order
                   </td>

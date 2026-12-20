@@ -58,7 +58,7 @@ function providerCell(props: ProviderOrderRowProps, enabled: boolean, opLabel: s
   return (
     <td>
         <span className="flex items-center gap-2">
-          <ProviderBadge providerId={providerIdentity(item.provider).id} name={providerIdentity(item.provider).name} logoClassName="size-4" />
+          <ProviderBadge providerId={providerIdentity(item.provider).id} name={providerIdentity(item.provider).name} logoClassName={props.inOrder === false ? "size-4 opacity-60 grayscale" : "size-4"} />
           {item.keyless && <Tag>No key needed</Tag>}
           {provider?.killSwitch && <Tag tone="warning">Disabled by system</Tag>}
         </span>
@@ -89,9 +89,10 @@ function operationEnabled(props: ProviderOrderRowProps): boolean {
 
 function rowClassName(dragging: boolean | undefined, target: boolean, inOrder: boolean): string {
   const state = dragging ? "relative bg-[var(--raised)] shadow-lg" : target ? "shadow-[inset_0_2px_0_var(--signal)]" : ""
-  // Out of the order reads as greyed, but only the text: the switch is what
-  // puts the provider back, so it keeps the contrast the off state just won.
-  const muted = inOrder ? "" : "text-[var(--muted)] [&_td]:opacity-80 [&_[role=switch]]:opacity-100"
+  // Out of the order reads as greyed through text colour alone. No opacity on
+  // the row or its cells: opacity composites every descendant, so it would dim
+  // the switch too, and the switch is what puts the provider back in the order.
+  const muted = inOrder ? "" : "[&_td]:text-[var(--muted)]"
   return `h-[46px] ${state} ${muted}`
 }
 
