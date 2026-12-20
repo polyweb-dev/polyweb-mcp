@@ -1205,7 +1205,7 @@ function journeySections({ faults }) {
         { auth: "admin" },
         { goto: "/p/{alpha}/usage" },
         { expect: r("heading", "Usage") },
-        { expect: { text: "Totals by provider" } },
+        { expect: r("heading", "Breakdown") },
         { expect: r("table", "Usage totals") },
         { capture: "project-usage" },
         { click: r("link", "See every call in Activity") },

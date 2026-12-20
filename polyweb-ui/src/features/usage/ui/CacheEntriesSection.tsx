@@ -5,6 +5,7 @@ import { errorMessage } from "@/shared/api/http"
 import { formatVolatilityLabel } from "@/shared/lib/cacheProvenance"
 import { Button } from "@/shared/ui/button"
 import { EmptyState } from "@/shared/ui/EmptyState"
+import { LinkButton } from "@/shared/ui/LinkButton"
 import { Section } from "@/shared/ui/Section"
 import { Select } from "@/shared/ui/select"
 import { Tag } from "@/shared/ui/Tag"
@@ -66,19 +67,20 @@ function renderFilterBar(ctrl: EntriesCtrl, showReset: boolean): ReactNode {
   )
 }
 
-function renderEmptyEntries(ctrl: EntriesCtrl, total: number, canWrite: boolean, activeScope?: CacheScope): ReactNode {
+function renderEmptyEntries(ctrl: EntriesCtrl, total: number, opts: { canWrite: boolean; activeScope?: CacheScope; projectId: string }): ReactNode {
   if (total > 0 && ctrl.filters.offset > 0) return <EmptyState title="No entries on this page" description="Cached entries changed while you were browsing this page" action={<Button type="button" variant="outline" size="form" onClick={() => ctrl.setOffset(Math.max(0, ctrl.filters.offset - ENTRY_PAGE_SIZE))}>Previous page</Button>} />
   if (ctrl.hasFilters) return <EmptyState title="No entries match these filters" description="Adjust or clear your filters to view stored cache entries" action={<Button type="button" variant="outline" size="form" onClick={ctrl.resetFilters}>Clear filters</Button>} />
-  if (activeScope === "account") {
-    const description = canWrite
-      ? "Change Cache scope to Project only or Shared read, private write in Project settings to inspect or clear entries per project"
-      : "Ask a project admin to change Cache scope in Project settings to inspect entries per project"
-    return <EmptyState title="Entries live in the account-shared cache" description={description} />
+  if (opts.activeScope === "account") {
+    const description = opts.canWrite
+      ? "Change Cache scope to Project only or Shared read, private write in General → Caching to inspect or clear entries per project"
+      : "Ask a project admin to change Cache scope in General → Caching to inspect entries per project"
+    const action = opts.canWrite ? <LinkButton to={`/p/${opts.projectId}/settings?tab=caching`}>Open General → Caching</LinkButton> : undefined
+    return <EmptyState title="Entries live in the account-shared cache" description={description} action={action} />
   }
   return <EmptyState title="No cached entries yet" description="Run searches or fetches in this project to populate the cache" />
 }
 
-function renderEntriesBody(ctrl: EntriesCtrl, canWrite: boolean, onDeleteEntry: (entry: CacheEntryRecord) => void, activeScope?: CacheScope): ReactNode {
+function renderEntriesBody(ctrl: EntriesCtrl, opts: { canWrite: boolean; activeScope?: CacheScope; projectId: string; onDeleteEntry: (entry: CacheEntryRecord) => void }): ReactNode {
   const { entries, filters, setOffset } = ctrl
   if (entries.status === "loading") return <p role="status" className="text-[13px] text-[var(--muted)]">Loading cached entries…</p>
   if (entries.status === "error") return (
@@ -88,11 +90,11 @@ function renderEntriesBody(ctrl: EntriesCtrl, canWrite: boolean, onDeleteEntry: 
     </div>
   )
   const { items, total } = entries.data
-  if (items.length === 0) return renderEmptyEntries(ctrl, total, canWrite, activeScope)
+  if (items.length === 0) return renderEmptyEntries(ctrl, total, opts)
   const display = buildEntryDisplay(items), hasPrev = filters.offset > 0, hasNext = filters.offset + items.length < total
   return (
     <>
-      {renderUsageTable({ label: "Cached entries", columns: canWrite ? ADMIN_COLS : BASE_COLS, tableClassName: "[&_td]:px-3 [&_th]:px-3", rows: items.map((entry) => renderEntryRow(entry, display.get(`${entry.kind}:${entry.entryId}`) ?? { subtitle: null, target: entry.label }, { canWrite, ctrl, onDeleteEntry })) })}
+      {renderUsageTable({ label: "Cached entries", columns: opts.canWrite ? ADMIN_COLS : BASE_COLS, tableClassName: "[&_td]:px-3 [&_th]:px-3", rows: items.map((entry) => renderEntryRow(entry, display.get(`${entry.kind}:${entry.entryId}`) ?? { subtitle: null, target: entry.label }, { canWrite: opts.canWrite, ctrl, onDeleteEntry: opts.onDeleteEntry })) })}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
         <p className="tnum text-[12px] text-[var(--muted)]">Showing {(filters.offset + 1).toLocaleString("en-US")}–{Math.min(filters.offset + items.length, total).toLocaleString("en-US")} of {total.toLocaleString("en-US")} {total === 1 ? "entry" : "entries"}</p>
         {(hasPrev || hasNext) && <div className="flex items-center gap-2">
@@ -113,7 +115,7 @@ function renderSectionActions(ctrl: EntriesCtrl, onClearCache: () => void): Reac
 }
 
 /** Filterable, paginated Cached Entries Explorer with admin pin, delete, sweep, and clear controls. */
-export function CacheEntriesSection({ ctrl, canWrite, activeScope, onClearCache, onDeleteEntry }: { ctrl: EntriesCtrl; canWrite: boolean; activeScope?: CacheScope; onClearCache: () => void; onDeleteEntry: (entry: CacheEntryRecord) => void }) {
+export function CacheEntriesSection({ projectId, ctrl, canWrite, activeScope, onClearCache, onDeleteEntry }: { projectId: string; ctrl: EntriesCtrl; canWrite: boolean; activeScope?: CacheScope; onClearCache: () => void; onDeleteEntry: (entry: CacheEntryRecord) => void }) {
   const ready = ctrl.entries.status === "ready" ? ctrl.entries.data : null
   const showReset = ctrl.hasFilters && !(ready !== null && ready.items.length === 0 && ready.total === 0)
   return (
@@ -122,7 +124,7 @@ export function CacheEntriesSection({ ctrl, canWrite, activeScope, onClearCache,
         {renderFilterBar(ctrl, showReset)}
         {ctrl.actionError !== null && <p role="alert" className="text-[13px] text-[var(--status-danger)]">{ctrl.actionError}</p>}
         {ctrl.actionError === null && ctrl.statusNote !== null && <p role="status" className="text-[12px] text-[var(--muted)]">{ctrl.statusNote}</p>}
-        {renderEntriesBody(ctrl, canWrite, onDeleteEntry, activeScope)}
+        {renderEntriesBody(ctrl, { canWrite, activeScope, projectId, onDeleteEntry })}
       </div>
     </Section>
   )
