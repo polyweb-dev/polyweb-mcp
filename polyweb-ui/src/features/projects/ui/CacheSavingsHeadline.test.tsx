@@ -22,7 +22,7 @@ describe("CacheSavingsHeadline", () => {
     const headline = await screen.findByRole("region", { name: "Savings" })
     expect(headline).toHaveTextContent("The cache saved this project $1.25 in the last 30 days")
     expect(headline).toHaveTextContent("4 provider calls avoided")
-    expect(api.getProjectCacheMetrics).toHaveBeenCalledWith("p1", 720, expect.anything())
+    expect(api.getProjectCacheMetrics).toHaveBeenCalledWith("p1", "30d", expect.anything())
     expect(screen.getByRole("link", { name: "See cache details" })).toHaveAttribute("href", "/p/p1/usage?tab=cache&window=30d")
   })
 

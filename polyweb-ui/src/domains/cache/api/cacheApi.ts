@@ -1,9 +1,10 @@
 /** HTTP client and wire decoders for project cache metrics, entries, purges, and cleanup endpoints. */
 import { requestJson } from "@/shared/api/client"
+import type { UsageWindow } from "@/shared/lib/usageWindow"
 import { asRecord, decodeList, decodeOne, readEnum, readFlag, readInt, readString, type JsonRecord } from "@/shared/api/decode"
 import {
   CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CACHE_SCOPES, CACHE_VOLATILITY_TIERS,
-  type CacheCategoryStats, type CacheMetricsSnapshot, type CacheTimeBucket, type CacheWindowHours,
+  type CacheCategoryStats, type CacheMetricsSnapshot, type CacheTimeBucket,
 } from "../model/metrics"
 import type {
   CacheCleanupResult, CacheEntriesPage, CacheEntriesQuery, CacheEntryKind, CacheEntryRecord, CachePurgeFilter,
@@ -110,9 +111,9 @@ export const decodeCacheMetrics = (raw: unknown): CacheMetricsSnapshot =>
 
 /** Fetch project-scoped cache metrics for the selected time window. */
 export async function getProjectCacheMetrics(
-  projectId: string, windowHours: CacheWindowHours = 24, signal?: AbortSignal
+  projectId: string, window: UsageWindow = "24h", signal?: AbortSignal
 ): Promise<CacheMetricsSnapshot> {
-  const path = `/api/v1/projects/${encodeURIComponent(projectId)}/cache/metrics?window_hours=${windowHours}`
+  const path = `${cacheBase(projectId)}/metrics?window=${window}`
   return decodeCacheMetrics(await requestJson<unknown>(path, signal === undefined ? {} : { signal }))
 }
 

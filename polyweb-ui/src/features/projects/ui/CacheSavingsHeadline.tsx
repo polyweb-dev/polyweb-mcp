@@ -5,8 +5,6 @@ import { getProjectCacheMetrics } from "@/domains/cache"
 import { formatCacheSavingsUsd } from "@/shared/lib/cacheProvenance"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 
-/** The headline covers the last 30 days (the longest cache metrics window). */
-const WINDOW_HOURS = 720
 
 /**
  * "Polyweb saved you $X" on the project overview: spend the cache avoided in
@@ -22,7 +20,7 @@ export function CacheSavingsHeadline({ accountId, projectId, enabled, canViewUsa
   /** The Usage page needs usage.read; without it the details link is left out. */
   canViewUsage: boolean
 }) {
-  const load = useCallback((signal: AbortSignal) => getProjectCacheMetrics(projectId, WINDOW_HOURS, signal), [projectId])
+  const load = useCallback((signal: AbortSignal) => getProjectCacheMetrics(projectId, "30d", signal), [projectId])
   const metrics = useScopedResource({ scopeKey: `savings:${accountId}:${projectId}`, load, enabled })
   if (metrics.status !== "ready" || metrics.data.estimatedSavingsUsd <= 0) return null
   const { estimatedSavingsUsd, quotaCallsAvoided, speedupFactor } = metrics.data
