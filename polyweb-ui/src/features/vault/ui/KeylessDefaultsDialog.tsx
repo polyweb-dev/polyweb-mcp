@@ -8,6 +8,7 @@ import { BulkDialogActions } from "./BulkDialogActions"
 import { useProvisionRun } from "./useProvisionRun"
 import { summarizeOutcomes } from "../model/bulkPools"
 import type { BulkVaultRow, ProviderOutcome } from "../model/bulkPools"
+import { onlyProjectId, projectPlaceholder } from "./projectPicker"
 
 /** The preselected project, once the project list has it (it loads after the dialog opens). */
 function listedProject(projects: readonly VaultProject[], projectId: string | undefined): string {
@@ -34,7 +35,7 @@ export function KeylessDefaultsDialog({ rows, projects, initialProjectId, onClos
 }) {
   const supported = keylessProviderTypes()
   const [chosenId, setProjectId] = useState("")
-  const projectId = chosenId || listedProject(projects, initialProjectId)
+  const projectId = chosenId || listedProject(projects, initialProjectId) || onlyProjectId(projects)
   const projectName = projects.find((project) => project.id === projectId)?.name ?? "project"
   const notice = (outcomes: readonly ProviderOutcome[]) =>
     outcomes.length > 0 && outcomes.every((outcome) => outcome.status === "created")
@@ -51,7 +52,7 @@ export function KeylessDefaultsDialog({ rows, projects, initialProjectId, onClos
         <p>Turn on the free tiers of {supported.map(providerTypeName).join(", ")} for one project. No API key is needed, and anything already set up is reused.</p>
         <Field id="defaults-project" label="Project" hint="Only projects where you are the provider owner">
           <Select id="defaults-project" value={projectId} onValueChange={setProjectId} disabled={run.pending || attempted}
-            options={projects.map((entry) => ({ value: entry.id, label: entry.name }))} placeholder="No available projects" />
+            options={projects.map((entry) => ({ value: entry.id, label: entry.name }))} placeholder={projectPlaceholder(projects.length)} />
         </Field>
         {supported.length === 0 && <p>No supported keyless providers are configured</p>}
         {attempted && (
@@ -61,7 +62,8 @@ export function KeylessDefaultsDialog({ rows, projects, initialProjectId, onClos
         )}
         {run.error && <p role="alert" className="fs-field-error">{run.error}</p>}
         <BulkDialogActions
-          attempted={attempted}
+          settled={run.settled}
+          canRetry={run.retryable}
           pending={run.pending}
           canSave={projectId !== "" && supported.length > 0}
           createLabel="Turn on free providers"

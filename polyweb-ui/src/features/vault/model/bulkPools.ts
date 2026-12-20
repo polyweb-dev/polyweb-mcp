@@ -23,6 +23,12 @@ export interface ProviderOutcome {
   providerType: string
   status: OutcomeStatus
   message: string
+  /**
+   * A rejected write, which may succeed when tried again. A provider blocked
+   * by its plan (no key, several keys) is not: the dialog plans from the rows
+   * it opened with, so a retry would block it the same way.
+   */
+  retryable?: boolean
 }
 
 /** Next step for one provider: create its pool on a key, create the keyless
@@ -312,7 +318,10 @@ export async function executeProvisionRun(
     try {
       hooks.publish(await provisionProvider(run, providerType, hooks, clients))
     } catch (error) {
-      hooks.publish({ providerType, status: "blocked", message: `${providerTypeName(providerType)}: ${hooks.describeFailure(error)}` })
+      hooks.publish({
+        providerType, status: "blocked", message: `${providerTypeName(providerType)}: ${hooks.describeFailure(error)}`,
+        retryable: true,
+      })
     }
   }
 }
