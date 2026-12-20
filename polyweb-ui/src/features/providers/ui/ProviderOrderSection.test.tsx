@@ -94,10 +94,17 @@ describe("Provider order section", () => {
     render(<ProviderOrderSection context={context()} />)
     expect(await screen.findByRole("tab", { name: "Search 2" })).toBeInTheDocument()
     expect(screen.getByText("$0.0076")).toBeInTheDocument()
-    expect(screen.getByText(/Not in this list: Brave/)).toHaveTextContent("This project does not allow Search for it")
+    // A provider the project excludes is an unranked row of the same table now,
+    // not a sentence below it, so its switch lines up with every other one.
+    const table = await screen.findByRole("table", { name: "Search provider order" })
+    const excluded = within(table).getByText("Brave Search").closest("tr")
+    if (!excluded) throw new Error("Missing Brave Search row")
+    expect(within(excluded).getAllByRole("cell")[0]).toHaveTextContent("—")
+    expect(within(excluded).getByLabelText("Not in dispatch order")).toBeInTheDocument()
+    expect(excluded).toHaveTextContent("This project does not allow Search for it")
     await userEvent.click(screen.getByRole("tab", { name: "Fetch 1" }))
     expect(screen.getByText("Free")).toBeInTheDocument()
-    expect(screen.queryByText(/Not in this list/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/does not allow Fetch for it/)).not.toBeInTheDocument()
   })
 
   it("saves a preset and undoes it", async () => {
@@ -222,6 +229,23 @@ describe("Provider order section", () => {
     expect(screen.queryByRole("button", { name: /priority up/ })).not.toBeInTheDocument()
     expect(screen.queryByLabelText(/Drag .* priority/)).not.toBeInTheDocument()
     expect(screen.queryByRole("columnheader", { name: "On" })).toBeNull()
+  })
+
+  it("repro #278: an excluded provider is a row of the table, not a loose list below it", async () => {
+    render(<ProviderOrderSection context={context()} />)
+    const table = await screen.findByRole("table", { name: "Search provider order" })
+    const excluded = within(table).getByText("Brave Search").closest("tr")
+    if (!excluded) throw new Error("Missing Brave Search row")
+    // It lives in the table body, so its cells line up with every other row.
+    expect(excluded.closest("table")).toBe(table)
+    const cells = within(excluded).getAllByRole("cell")
+    expect(cells).toHaveLength(within(table).getAllByRole("row")[1]!.querySelectorAll("td").length)
+    // No rank, and it cannot be dragged into one.
+    expect(within(excluded).getByLabelText("Not in dispatch order")).toBeInTheDocument()
+    expect(within(excluded).queryByLabelText(/Drag .* priority/)).toBeNull()
+    // The old loose block is gone.
+    expect(screen.queryByText("Not in this order:")).not.toBeInTheDocument()
+    expect(screen.queryByText(/Not in this list/)).not.toBeInTheDocument()
   })
 
   it("shows empty state copy for the owner and other users", async () => {

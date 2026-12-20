@@ -36,10 +36,10 @@ export function SampleProjectPreview({ onClose }: { onClose: () => void }) {
             <tbody>
               {SAMPLE_CALLS.map((call) => (
                 <tr key={call.when}>
-                  <td className="text-[var(--muted)]">{call.when}</td>
+                  <td className="whitespace-nowrap text-[var(--muted)]">{call.when}</td>
                   <td>{call.operation}</td>
                   <td>{call.story}{call.outcome === "Fell back" && <Tag tone="warning" className="ml-2">Fell back</Tag>}</td>
-                  <td className="tnum">{call.latency}</td>
+                  <td className="tnum whitespace-nowrap">{call.latency}</td>
                 </tr>
               ))}
             </tbody>

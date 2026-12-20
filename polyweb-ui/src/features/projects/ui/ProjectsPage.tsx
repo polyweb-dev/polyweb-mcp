@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { useSearchParams } from "react-router"
 import { Button } from "@/shared/ui/button"
 import { EmptyState } from "@/shared/ui/EmptyState"
@@ -43,6 +43,10 @@ export function ProjectsPage() {
   const [creating, setCreating] = useCreateDialog()
   // A create in flight keeps the dialog open: closing it would still navigate when it lands.
   const [createPending, setCreatePending] = useState(false)
+  // One close path for the backdrop, Escape and Cancel, so the guard holds for all three.
+  const closeCreate = useCallback(() => {
+    if (!createPending) setCreating(false)
+  }, [createPending, setCreating])
 
   // Refresh the list on entry so membership changes made elsewhere appear.
   useEffect(() => {
@@ -95,8 +99,8 @@ export function ProjectsPage() {
         <ProjectsTable projects={projects} lastProjectId={lastProjectId} />
       )}
       {canCreate && (
-        <Modal isOpen={creating} onClose={() => { if (!createPending) setCreating(false) }} title="New project" maxWidth="md">
-          <ProjectCreateForm onCreated={() => setCreating(false)} onPendingChange={setCreatePending} />
+        <Modal isOpen={creating} onClose={closeCreate} title="New project" maxWidth="md">
+          <ProjectCreateForm onCreated={() => setCreating(false)} onCancel={closeCreate} onPendingChange={setCreatePending} />
         </Modal>
       )}
     </section>

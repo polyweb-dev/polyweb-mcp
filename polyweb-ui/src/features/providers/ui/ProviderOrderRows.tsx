@@ -11,9 +11,11 @@ export function ProviderOrderRows(props: {
   operation: OrderOperation
   pending: boolean
   showOperation: boolean
+  /** Providers this project holds that are not in this operation's order. */
+  outside: readonly OrderProvider[]
   move: (source: string, target: string) => Promise<void>
 }) {
-  const { context, order, operation, pending, move, showOperation } = props
+  const { context, order, operation, pending, move, showOperation, outside } = props
   const drag = useDragReorder(move)
   const isEnabled = (item: OrderProvider) => {
     const provider = context.providers.find((entry) => entry.providerType === item.provider)
@@ -21,8 +23,13 @@ export function ProviderOrderRows(props: {
   }
   const enabled = order.providers.filter(isEnabled)
   const disabled = order.providers.filter((item) => !isEnabled(item))
-  const displayed = [...enabled, ...disabled]
+  // Ranked first, then the order's own disabled rows, then providers that are
+  // not in this order at all. All three are the same kind of thing -- a
+  // provider of this project -- so they share one table and one set of
+  // columns rather than trailing off below it.
+  const displayed = [...enabled, ...disabled, ...outside]
   const tbody = useFlipReorder(displayed.map((item) => item.provider).join("|"))
+  const inOrderCount = enabled.length + disabled.length
   return (
     <div className="fs-panel relative min-w-0 overflow-x-auto" onDragLeave={drag.leaveList}>
       <table aria-label={`${operation === "search" ? "Search" : "Fetch"} provider order`} className="fs-table table-fixed min-w-[1080px]">
@@ -42,6 +49,7 @@ export function ProviderOrderRows(props: {
               count={enabled.length} ranked={index < enabled.length} canConfigure={context.canConfigure} pending={pending || Boolean(context.operationPending)}
               target={drag.targetId === item.provider} dragging={drag.draggingId === item.provider} canEditSystem={context.canEditSystem} pool={context.renderPool?.(item, operation)} menu={context.renderMenu?.(item)}
               poolOperations={context.poolOperations?.(item.provider)} isOwner={context.isOwner} showOperation={showOperation}
+              inOrder={index < inOrderCount}
               onToggle={(enabled) => context.changePoolOperation?.(item.provider, operation, enabled)}
               onMove={(direction) => { const target = enabled[index + (direction === "up" ? -1 : 1)]; if (target) void move(item.provider, target.provider) }}
               onDragStart={(event) => drag.startDrag(item.provider, event)} onDragEnd={drag.clearDrag}

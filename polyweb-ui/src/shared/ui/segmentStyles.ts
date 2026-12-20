@@ -10,6 +10,7 @@ export const SEGMENT_TRACK =
 export const SEGMENT_ITEM =
   "h-full rounded-[4px] px-3 text-[13px] font-medium transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--signal)]/40 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50"
 
-export const SEGMENT_SELECTED = "bg-[var(--raised)] text-[var(--text-strong)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+export const SEGMENT_SELECTED =
+  "border border-[var(--segment-selected-border)] bg-[var(--raised)] text-[var(--text-strong)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
 
-export const SEGMENT_IDLE = "text-[var(--muted)] hover:text-[var(--text-strong)]"
+export const SEGMENT_IDLE = "border border-transparent text-[var(--muted)] hover:text-[var(--text-strong)]"

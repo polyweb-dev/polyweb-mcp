@@ -64,16 +64,18 @@ export const Switch: React.FC<SwitchProps> = ({
           "before:absolute before:-inset-2 before:content-['']",
           "focus-visible:border-[var(--signal)] focus-visible:ring-2 focus-visible:ring-[var(--signal)]/40",
           checked
-            ? "border-transparent bg-[var(--signal)] disabled:opacity-70"
-            : "border-[var(--border-subtle)] bg-transparent disabled:opacity-45",
+            ? "border-transparent bg-[var(--control-on)] disabled:opacity-70"
+            : "border-[var(--control-off-border)] bg-[var(--control-off)] disabled:opacity-45",
           "disabled:cursor-not-allowed"
         )}
       >
         <SwitchPrimitive.Thumb
           aria-hidden="true"
           className={cn(
-            "pointer-events-none block h-4 w-4 rounded-full bg-[var(--text-strong)] shadow-sm transition-transform duration-200 ease-in-out motion-reduce:transition-none",
-            checked && "translate-x-[14px]"
+            "pointer-events-none block h-4 w-4 rounded-full shadow-sm transition-transform duration-200 ease-in-out motion-reduce:transition-none",
+            checked
+              ? "translate-x-[14px] bg-[var(--control-thumb)]"
+              : "border border-[var(--control-off-border)] bg-[var(--control-off-thumb)]"
           )}
         />
       </SwitchPrimitive.Root>

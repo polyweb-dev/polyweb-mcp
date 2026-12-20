@@ -291,4 +291,15 @@ describe("ProjectsPage", () => {
     expect(screen.getByLabelText("Project name")).toHaveAttribute("aria-invalid", "true")
     expect(stub.requests.filter((r) => r.method === "POST")).toHaveLength(0)
   })
+
+  it("repro #261: New project dialog includes a Cancel button alongside Create project", async () => {
+    renderPage(["project.create"])
+    await screen.findByText("No projects yet")
+    await openCreate(userEvent.setup())
+    const dialog = screen.getByRole("dialog", { name: "New project" })
+    expect(within(dialog).getByRole("button", { name: "Create project" })).toBeInTheDocument()
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" })
+    await userEvent.setup().click(cancel)
+    expect(screen.queryByRole("dialog", { name: "New project" })).not.toBeInTheDocument()
+  })
 })

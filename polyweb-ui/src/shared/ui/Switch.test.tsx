@@ -198,10 +198,34 @@ describe("Switch contract", () => {
     const sw = screen.getByRole("switch", { name: "Demo" })
     expect(sw).toBeChecked()
     expect(sw).toBeDisabled()
-    expect(sw).toHaveClass("bg-[var(--signal)]", "disabled:opacity-70")
+    expect(sw).toHaveClass("bg-[var(--control-on)]", "disabled:opacity-70")
     expect(sw.parentElement).not.toHaveClass("opacity-45")
     rerender(<Switch checked={false} disabled onChange={() => {}} ariaLabel="Demo" />)
     expect(sw).not.toBeChecked()
-    expect(sw).toHaveClass("bg-transparent", "disabled:opacity-45")
+    // The off track carries its own fill and border now, so it stays visible on
+    // white instead of collapsing to a hairline (PR #278 review).
+    expect(sw).toHaveClass("bg-[var(--control-off)]", "border-[var(--control-off-border)]", "disabled:opacity-45")
+  })
+
+  it("repro #278: the off switch keeps a bounded track and thumb, not a bare dot on white", () => {
+    render(<Switch checked={false} onChange={() => {}} ariaLabel="Demo" />)
+    const sw = screen.getByRole("switch", { name: "Demo" })
+    // The track is filled and bordered rather than transparent, so it does not
+    // vanish against a white page.
+    expect(sw).toHaveClass("bg-[var(--control-off)]", "border-[var(--control-off-border)]")
+    expect(sw.className).not.toContain("bg-transparent")
+    const thumb = sw.querySelector("span")
+    // The thumb carries its own boundary, so it reads as a thumb on the track
+    // instead of a floating dot.
+    expect(thumb?.className).toContain("border-[var(--control-off-border)]")
+    expect(thumb?.className).toContain("bg-[var(--control-off-thumb)]")
+    expect(thumb?.className).not.toContain("bg-[var(--text-strong)]")
+  })
+
+  it("repro #248: uses a light/high-contrast thumb instead of --text-strong (which is near-black in Light theme)", () => {
+    render(<Switch checked onChange={() => {}} ariaLabel="Demo" />)
+    const thumb = screen.getByRole("switch", { name: "Demo" }).querySelector("span")
+    expect(thumb).not.toBeNull()
+    expect(thumb?.className).not.toContain("bg-[var(--text-strong)]")
   })
 })

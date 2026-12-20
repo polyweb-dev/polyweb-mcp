@@ -86,7 +86,6 @@ export function CommandPalette() {
   return (
     <Dialog open={open} onOpenChange={close}>
       <DialogPopup
-        overlayClassName="bg-black/50"
         aria-label="Find"
         className="fixed top-[12vh] left-1/2 z-50 flex max-h-[70vh] w-[min(640px,calc(100%-2rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--elevated)] text-[var(--text)] shadow-2xl"
       >
@@ -114,7 +113,7 @@ export function CommandPalette() {
             {results.map((item, index) => (
               <div key={item.id}>
                 {(index === 0 || results[index - 1]?.group !== item.group) && (
-                  <p className="px-2.5 pt-2.5 pb-1 text-[11px] font-medium tracking-wide text-[var(--muted)] uppercase">{item.group}</p>
+                  <p className="px-2.5 pt-2.5 pb-1 text-[12px] font-medium text-[var(--muted)]">{item.group}</p>
                 )}
                 <div
                   id={`command-${item.id}`}

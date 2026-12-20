@@ -21,7 +21,7 @@ export function TraceDetailError({ trace, error, compact }: { trace: TraceDetail
     const bypass = trace.cacheBypassReason ?? (trace.cacheHitTier === "bypass" ? "cache_bypass" : undefined)
     const copy = cacheOnlyMissCopy(bypass)
     return (
-      <div role={compact ? undefined : "status"} className="flex flex-col gap-1 rounded-md border border-[var(--status-warning)]/35 bg-[var(--elevated)] px-3 py-2.5 text-[13px]">
+      <div role={compact ? undefined : "status"} className="flex flex-col gap-1 rounded-md border border-[var(--status-warning)]/35 bg-[var(--status-warning-wash)] px-3 py-2.5 text-[13px]">
         <div className="flex items-center gap-2 font-medium text-[var(--status-warning)]">
           <Info aria-hidden="true" className="size-4 shrink-0" />
           <span>{copy.title}</span>
