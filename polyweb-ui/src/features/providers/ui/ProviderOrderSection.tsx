@@ -1,15 +1,13 @@
 import { useSearchParams } from "react-router"
 import { providerTypeName } from "@/domains/providers"
 import type { ProviderTypeView } from "@/domains/providers"
-import type { OrderOperation, OrderStrategy, OrderUpdate, ProjectOrder } from "@/domains/routing"
+import type { OrderOperation, OrderProvider, OrderStrategy, OrderUpdate, ProjectOrder } from "@/domains/routing"
 import { reorderProviderPriority } from "@/shared/lib/reorderProviderPriority"
 import { Button } from "@/shared/ui/button"
 import { EmptyState } from "@/shared/ui/EmptyState"
 import { PillTabs } from "@/shared/ui/PillTabs"
 import { PillTabsPanel } from "@/shared/ui/PillTabsPanel"
 import { Section } from "@/shared/ui/Section"
-import { Switch } from "@/shared/ui/Switch"
-import { Tag } from "@/shared/ui/Tag"
 import { TabsList, TabsTrigger } from "@/shared/ui/tabs"
 import { useProviderOrder } from "../model/useProviderOrder"
 import type { ProviderOrderContext } from "../model/providerOrderContext"
@@ -30,21 +28,25 @@ function showOperationColumn(context: ProviderOrderContext, data: ProjectOrder):
   }))
 }
 
-function notAllowed(ids: string[], context: ProviderOrderContext, operation: OrderOperation) {
-  if (ids.length === 0) return null
-  if (context.poolOperations) {
-    const pools = ids.filter((id) => context.poolOperations?.(id))
-    if (pools.length === 0) return null
-    return <div className="space-y-2"><p className="text-[13px] text-[var(--muted)]">Not in this order:</p>
-      {pools.map((id) => <div key={id} className="flex items-center gap-3">
-        <span>{nameOf(id, context.providers)}</span>
-        {context.isOwner ? <Switch checked={false} disabled={context.operationPending} ariaLabel={`Use ${nameOf(id, context.providers)} for ${operation === "search" ? "Search" : "Fetch"}`}
-          onChange={(enabled) => context.changePoolOperation?.(id, operation, enabled)} /> : <Tag>Off</Tag>}
-      </div>)}
-    </div>
-  }
-  const names = ids.map((id) => nameOf(id, context.providers)).join(", ")
-  return <p className="text-[13px] text-[var(--muted)]">Not in this list: {names}. This project does not allow {operation === "search" ? "Search" : "Fetch"} for {ids.length === 1 ? "it" : "them"}</p>
+/**
+ * Providers this project holds that are not in this operation's order.
+ *
+ * They are the same kind of row as the rest -- a provider of this project --
+ * so they go in the table as unranked rows rather than in a loose list below
+ * it, where the same switch sat a thousand pixels from the On column.
+ */
+function outsideOrder(ids: string[], context: ProviderOrderContext): OrderProvider[] {
+  // With pool slots, only providers whose pool reaches this project can be
+  // turned on here, so the rest stay out of the table exactly as before.
+  const shown = context.poolOperations ? ids.filter((id) => context.poolOperations?.(id)) : ids
+  return shown.map((id) => ({ provider: id, name: nameOf(id, context.providers), callCostUsd: null, keyless: false }))
+}
+
+/** Copy for a project with no provider at all for this operation. */
+function emptyDescription(context: ProviderOrderContext, opLabel: string, hasOutside: boolean) {
+  return context.isOwner
+    ? <>Set up a provider{context.addCapacity || hasOutside ? " below" : ""} and turn on {opLabel}. Providers you set up appear here in calling order</>
+    : <>No provider of this project allows {opLabel}. Ask {context.ownerContact ?? "the provider owner"} to turn on {opLabel}</>
 }
 
 /** The update that restores this order: its strategy, and its exact list when it was custom. */
@@ -66,6 +68,7 @@ export function ProviderOrderSection({ context }: { context: ProviderOrderContex
   const data = state.data
   const order = data[operation]
   const opLabel = operation === "search" ? "Search" : "Fetch"
+  const outside = outsideOrder(order.notAllowed, context)
   const canServe = order.providers.some((item) =>
     context.providers.find((provider) => provider.providerType === item.provider)?.effectiveOperations.includes(operation))
   const change = (strategy: OrderStrategy) => {
@@ -107,16 +110,14 @@ export function ProviderOrderSection({ context }: { context: ProviderOrderContex
               <span>No provider can serve {opLabel} in this project</span>
               {context.isOwner && context.addCapacity && <Button variant="outline" size="sm" onClick={context.addCapacity}>Add capacity</Button>}
             </div>}
-            {order.providers.length === 0 ? <EmptyState title={`No provider serves ${opLabel} yet`}
-              description={context.isOwner
-                ? <>Set up a provider{context.addCapacity || order.notAllowed.length > 0 ? " below" : ""} and turn on {opLabel}. Providers you set up appear here in calling order</>
-                : <>No provider of this project allows {opLabel}. Ask {context.ownerContact ?? "the provider owner"} to turn on {opLabel}</>} /> : <>
-              <div className="flex justify-between gap-4 text-[13px] text-[var(--muted)]">
+            {order.providers.length === 0
+              ? <EmptyState title={`No provider serves ${opLabel} yet`} description={emptyDescription(context, opLabel, outside.length > 0)} />
+              : <div className="flex justify-between gap-4 text-[13px] text-[var(--muted)]">
                 <p>Calls use providers from top to bottom. Providers that are down are skipped, and degraded ones move later</p>
-              </div>
-              <ProviderOrderRows key={operation} context={context} order={order} operation={operation} pending={pending} move={move} showOperation={showOperationColumn(context, data)} />
-            </>}
-            {notAllowed(order.notAllowed, context, operation)}
+              </div>}
+            {(order.providers.length > 0 || outside.length > 0) &&
+              <ProviderOrderRows key={operation} context={context} order={order} operation={operation} pending={pending} move={move} showOperation={showOperationColumn(context, data)}
+                outside={outside} />}
           </div>
         </PillTabsPanel>)}
       </PillTabs>

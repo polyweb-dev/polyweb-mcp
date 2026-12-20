@@ -25,6 +25,8 @@ export interface ProviderOrderRowProps {
   poolOperations?: readonly OrderOperation[]
   isOwner?: boolean
   showOperation?: boolean
+  /** False for a provider this project holds but has not put in this order. */
+  inOrder?: boolean
   onToggle: (enabled: boolean) => void
   onMove: (direction: "up" | "down") => void
   onDragStart: (event: DragEvent) => void
@@ -33,9 +35,26 @@ export interface ProviderOrderRowProps {
   onDrop: (event: DragEvent) => void
 }
 
-function providerCell(props: ProviderOrderRowProps, enabled: boolean, opLabel: string) {
-  const { item, provider, operation, canEditSystem } = props
+/** Why this provider is not serving the operation, under its name. */
+function providerNote(props: ProviderOrderRowProps, enabled: boolean, opLabel: string) {
+  const { provider, operation, canEditSystem } = props
+  if (props.inOrder === false) {
+    return <span className="block text-[12px] text-[var(--muted)]">
+      {props.poolOperations
+        ? <>Not in the {opLabel} order. Turn it on to add it to the end</>
+        : <>This project does not allow {opLabel} for it</>}
+    </span>
+  }
+  if (enabled) return null
   const systemOff = provider && (provider.killSwitch || !provider.systemEnabledOperations.includes(operation))
+  return <span className="block text-[12px] text-[var(--muted)]">
+    Off for {opLabel}. {systemOff ? <>Off in system. {canEditSystem && <a className="text-[var(--signal)] underline" href="/system/providers">Turn on in System Providers</a>}</>
+      : provider ? "Not available for this project" : "Provider status is not available"}
+  </span>
+}
+
+function providerCell(props: ProviderOrderRowProps, enabled: boolean, opLabel: string) {
+  const { item, provider } = props
   return (
     <td>
         <span className="flex items-center gap-2">
@@ -43,15 +62,14 @@ function providerCell(props: ProviderOrderRowProps, enabled: boolean, opLabel: s
           {item.keyless && <Tag>No key needed</Tag>}
           {provider?.killSwitch && <Tag tone="warning">Disabled by system</Tag>}
         </span>
-        {!enabled && <span className="block text-[12px] text-[var(--muted)]">
-          Off for {opLabel}. {systemOff ? <>Off in system. {canEditSystem && <a className="text-[var(--signal)] underline" href="/system/providers">Turn on in System Providers</a>}</>
-            : provider ? "Not available for this project" : "Provider status is not available"}
-        </span>}
+        {providerNote(props, enabled, opLabel)}
     </td>
   )
 }
 
 function poolCell(props: ProviderOrderRowProps) {
+  // A provider outside this order is not drawing on a pool for it.
+  if (props.inOrder === false) return "—"
   if (props.item.keyless && !props.poolOperations) return "—"
   return props.pool ?? "—"
 }
@@ -63,6 +81,8 @@ function operationCell(props: ProviderOrderRowProps, enabled: boolean, opLabel: 
 }
 
 function operationEnabled(props: ProviderOrderRowProps): boolean {
+  // A provider outside this order is off for it, whatever the catalog allows.
+  if (props.inOrder === false) return false
   if (props.provider) return props.provider.effectiveOperations.includes(props.operation)
   return props.poolOperations?.includes(props.operation) ?? false
 }
