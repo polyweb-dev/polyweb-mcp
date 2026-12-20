@@ -40,6 +40,7 @@ from polyweb.models.cache import (
     SparseMatch,
     compute_age_seconds,
     validate_cache_endpoint_url,
+    validate_model_endpoint_url,
 )
 from polyweb.models.contracts import (
     FetchedDocument,
@@ -467,6 +468,9 @@ def test_validate_cache_endpoint_url_allow_private_false_rejects_private_endpoin
 ) -> None:
     with pytest.raises(ValueError):
         validate_cache_endpoint_url(private_url, allow_private=False)
+    with pytest.raises(ValueError) as model_exc:
+        validate_model_endpoint_url(private_url, allow_private=False)
+    assert "cache endpoint" not in str(model_exc.value).lower()
 
 
 @pytest.mark.parametrize(
