@@ -399,59 +399,74 @@ def _extract_endpoint_ips(host: str) -> tuple[IPv4Address | IPv6Address, ...]:
     return _ipv6_endpoint_ips(addr) if isinstance(addr, IPv6Address) else (addr,)
 
 
-def _check_endpoint_ip(addr: IPv4Address | IPv6Address, *, allow_private: bool) -> None:
+def _check_endpoint_ip(
+    addr: IPv4Address | IPv6Address, *, allow_private: bool, label: str = "cache endpoint"
+) -> None:
     is_special = addr.is_link_local or addr.is_unspecified or addr.is_multicast
     if is_special or any(addr in net for net in _BLOCKED_NETS):
         raise ValueError("link-local, multicast, unspecified, broadcast, or metadata IP blocked")
     if not allow_private and not addr.is_global:
-        raise ValueError("private or non-global IP addresses are not allowed for cache endpoints")
+        raise ValueError(f"private or non-global IP addresses are not allowed for {label}s")
 
 
-def _check_endpoint_host(host: str, *, allow_private: bool) -> None:
+def _check_endpoint_host(host: str, *, allow_private: bool, label: str = "cache endpoint") -> None:
     if f".{host}".endswith(_METADATA_SUFFIXES):
-        raise ValueError("cloud metadata hosts are not allowed for cache endpoints")
+        raise ValueError(f"cloud metadata hosts are not allowed for {label}s")
     if ips := _extract_endpoint_ips(host):
         for addr in ips:
-            _check_endpoint_ip(addr, allow_private=allow_private)
+            _check_endpoint_ip(addr, allow_private=allow_private, label=label)
     elif not allow_private and ("." not in host or f".{host}".endswith(".localhost")):
-        raise ValueError("private or local hosts are not allowed for cache endpoints")
+        raise ValueError(f"private or local hosts are not allowed for {label}s")
 
 
-def _normalize_host(raw_host: str) -> str:
+def _normalize_host(raw_host: str, *, label: str = "cache endpoint") -> str:
     if not raw_host.isascii():
         try:
             raw_host = idna.encode(raw_host.lower()).decode("ascii")
         except idna.IDNAError as exc:
-            raise ValueError("cache endpoint URL hostname is invalid") from exc
+            raise ValueError(f"{label} URL hostname is invalid") from exc
     host = raw_host.rstrip(".").lower()
     if not host or any(ch.isspace() or ch in "?#\\/@%" for ch in host):
-        raise ValueError("cache endpoint URL hostname is invalid")
+        raise ValueError(f"{label} URL hostname is invalid")
     return host
 
 
-def _split_and_check_syntax(cleaned: str) -> str:
+def _split_and_check_syntax(cleaned: str, *, label: str = "cache endpoint") -> str:
     parsed = urlsplit(cleaned)
     if parsed.scheme.lower() not in ("http", "https"):
-        raise ValueError("cache endpoint URL must use http or https scheme")
+        raise ValueError(f"{label} URL must use http or https scheme")
     if "@" in parsed.netloc or "%" in parsed.netloc:
-        raise ValueError("cache endpoint URL must not include userinfo or percent-encoding")
+        raise ValueError(f"{label} URL must not include userinfo or percent-encoding")
     if parsed.port == 0 or parsed.netloc.endswith(":"):
-        raise ValueError("cache endpoint URL port must be between 1 and 65535")
-    return _normalize_host((parsed.hostname or "").strip().strip("[]"))
+        raise ValueError(f"{label} URL port must be between 1 and 65535")
+    return _normalize_host((parsed.hostname or "").strip().strip("[]"), label=label)
 
 
-def validate_cache_endpoint_url(value: str | None, *, allow_private: bool = True) -> str | None:
-    """Validate a cache service URL against SSRF, IMDS, credential leaks, and URL smuggling."""
+def validate_cache_endpoint_url(
+    value: str | None, *, allow_private: bool = True, endpoint_label: str = "cache endpoint"
+) -> str | None:
+    """Validate a service URL against SSRF, IMDS, credential leaks, and URL smuggling."""
     if value is None:
         return None
     if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch in "\u2028\u2029" for ch in value):
-        raise ValueError("cache endpoint URL must not contain control characters")
+        raise ValueError(f"{endpoint_label} URL must not contain control characters")
     if not (cleaned := value.strip()):
         return None
     if any(ch.isspace() or ch in "?#\\" for ch in cleaned):
-        raise ValueError("cache endpoint URL must not include whitespace, query, or fragment")
-    _check_endpoint_host(_split_and_check_syntax(cleaned), allow_private=allow_private)
+        raise ValueError(f"{endpoint_label} URL must not include whitespace, query, or fragment")
+    _check_endpoint_host(
+        _split_and_check_syntax(cleaned, label=endpoint_label),
+        allow_private=allow_private,
+        label=endpoint_label,
+    )
     return cleaned.rstrip("/")
+
+
+def validate_model_endpoint_url(value: str | None, *, allow_private: bool = True) -> str | None:
+    """Validate a model endpoint URL without emitting cache-specific error phrasing."""
+    return validate_cache_endpoint_url(
+        value, allow_private=allow_private, endpoint_label="model endpoint"
+    )
 
 
 DEFAULT_CLASSIFIER_BASE_URL: Final[str] = "https://openrouter.ai"
