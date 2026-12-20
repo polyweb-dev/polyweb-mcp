@@ -35,8 +35,37 @@ class SecretSlotConflict(Exception):
         super().__init__(f"secret slot {name!r} is already occupied")
 
 
+@dataclass(frozen=True, repr=False)
+class PreEncryptedSecretSlot:
+    """AES-GCM ciphertext envelope pre-encrypted outside ``BEGIN IMMEDIATE``."""
+
+    name: str
+    payload_json: str
+
+    def __repr__(self) -> str:
+        return f"PreEncryptedSecretSlot(name={self.name!r})"
+
+
 def _decode_row(row: RuntimeSettingRow) -> Any:
     return json.loads(row.value_json)
+
+
+def _row_present(row: RuntimeSettingRow | None, *, default_on_error: bool) -> bool:
+    if row is None:
+        return False
+    try:
+        return _decode_row(row) is not None
+    except (TypeError, ValueError):
+        return default_on_error
+
+
+async def has_active_secret_slot_row(session: AsyncSession, name: str) -> bool:
+    """Return whether ``name`` has an un-tombstoned encrypted row (fail-closed on corrupt JSON)."""
+    tomb = await session.get(RuntimeSettingRow, TOMBSTONE_PREFIX + name)
+    if _row_present(tomb, default_on_error=False):
+        return False
+    enc = await session.get(RuntimeSettingRow, ENCRYPTED_SECRET_PREFIX + name)
+    return _row_present(enc, default_on_error=True)
 
 
 class EncryptedDbSecretStore:
@@ -152,16 +181,24 @@ class EncryptedDbSecretStore:
             logger.warning("encrypted secret could not be decrypted")
             return None
 
-    async def create_slot_in_session(self, session: AsyncSession, name: str, value: str) -> None:
-        """Write ciphertext into a never-used slot; write-once only.
-
-        Raises :class:`SecretSlotConflict` when a ciphertext row with a
-        non-null value or a tombstone row already exists; a tombstone is never
-        cleared by this path.
-        """
-
+    def encrypt_slot(self, name: str, value: str) -> PreEncryptedSecretSlot:
+        """Encrypt a slot payload outside ``BEGIN IMMEDIATE`` (zero DB I/O)."""
         if not value:
             raise ValueError("secret must not be empty")
+        enc = self._codec.encrypt(value, context=name)
+        return PreEncryptedSecretSlot(name, json.dumps(enc, separators=(",", ":"), allow_nan=False))
+
+    async def has_active_slot_in_session(self, session: AsyncSession, name: str) -> bool:
+        return await has_active_secret_slot_row(session, name)
+
+    async def create_slot_in_session(self, session: AsyncSession, name: str, value: str) -> None:
+        await self.write_preencrypted_slot_in_session(session, self.encrypt_slot(name, value))
+
+    async def write_preencrypted_slot_in_session(
+        self, session: AsyncSession, slot: PreEncryptedSecretSlot
+    ) -> None:
+        """Write a pre-encrypted slot envelope; write-once only, zero crypto."""
+        name = slot.name
         ciphertext_key = self._key(name)
         existing = await session.get(RuntimeSettingRow, ciphertext_key)
         if existing is not None and _decode_row(existing) is not None:
@@ -169,11 +206,7 @@ class EncryptedDbSecretStore:
         tombstone = await session.get(RuntimeSettingRow, self._tombstone_key(name))
         if tombstone is not None:
             raise SecretSlotConflict(name)
-        payload = json.dumps(
-            self._codec.encrypt(value, context=name),
-            separators=(",", ":"),
-            allow_nan=False,
-        )
+        payload = slot.payload_json
         statement = sqlite_insert(RuntimeSettingRow).values(key=ciphertext_key, value_json=payload)
         statement = statement.on_conflict_do_update(
             index_elements=[RuntimeSettingRow.key],

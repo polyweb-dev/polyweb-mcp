@@ -197,7 +197,16 @@ async def test_config_probes_and_reload_hooks(monkeypatch: MonkeyPatch, tmp_path
     plain = cache_service.CacheService(ed, semantic=cast(cache_runtime.SemanticEngineHook, st))
     rel, s_def, s_real = _ReloadCache(ed), _NS(cache_db=None), config.Settings(_env_file=None)
     s_on = s_real.model_copy(update={"cache_allow_private_endpoints": True})
-    assert s_real.cache_allow_private_endpoints is False
+    assert s_real.allow_private_endpoints is False and s_real.cache_allow_private_endpoints is False
+    assert config.Settings(
+        _env_file=None, allow_private_endpoints=True
+    ).cache_allow_private_endpoints
+    assert config.Settings(
+        _env_file=None, cache_allow_private_endpoints=True
+    ).allow_private_endpoints
+    assert not config.Settings(
+        _env_file=None, allow_private_endpoints=False, cache_allow_private_endpoints=True
+    ).allow_private_endpoints
     async with httpx.AsyncClient() as a_cli, httpx.AsyncClient() as p_cli, _cli(app) as cli:
         assert (await cli.get(_CFG)).json()["revision"] == 3 and seen[-1]["s"] is vault
         for ov, cfg_s, v_s, c_s, exp_p, exp_cb in (

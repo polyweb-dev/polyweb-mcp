@@ -48,6 +48,7 @@ services:
     environment: &mock-environment
       POLYWEB_DB: /data/polyweb.mock-dev.db
       POLYWEB_PROVIDER_MOCK_URL: http://provider-mock:8212
+      POLYWEB_ALLOW_PRIVATE_ENDPOINTS: "true"
       POLYWEB_EXA_API_KEY: ""
       POLYWEB_FIRECRAWL_API_KEY: ""
       POLYWEB_TAVILY_API_KEY: ""

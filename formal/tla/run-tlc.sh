@@ -32,6 +32,7 @@ MODELS=(
   "CacheSingleFlightCoalescing"
   "CacheTelemetryFlushLifecycle"
   "CacheAdminVaultCAS"
+  "VaultCAS"
   "CacheMultiStoreLifecycle"
   "ParallelOAuthLifecycle"
   "CircuitBreakerRateLimit"
@@ -45,6 +46,7 @@ EXTRA_MUTANTS=(
   "StrictDispatchReleaseWindowMutant"
   "CacheTelemetryFlushUnlockMutant"
   "CacheTelemetryFlushOrphanMutant"
+  "VaultCASUnpairedBumpMutant"
 )
 
 mkdir -p "${CACHE_DIR}" "${META_ROOT}" "${REPORT_DIR}"

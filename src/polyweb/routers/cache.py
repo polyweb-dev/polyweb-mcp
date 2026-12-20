@@ -200,12 +200,15 @@ def resolve_secret_store(request: Request) -> AsyncSecretStore | None:
 
 
 def resolve_allow_private_endpoints(request: Request) -> bool:
-    """Resolve whether cache endpoints and probes may target private/loopback addresses."""
-    override = getattr(request.app.state, "cache_allow_private_endpoints", None)
-    if isinstance(override, bool):
-        return override
-    configured = getattr(get_settings(), "cache_allow_private_endpoints", None)
-    return configured if isinstance(configured, bool) else False
+    """Resolve whether configured endpoints and probes may target private/loopback hosts."""
+    for attr in ("allow_private_endpoints", "cache_allow_private_endpoints"):
+        override = getattr(request.app.state, attr, None)
+        if isinstance(override, bool):
+            return override
+    cfg = get_settings()
+    canonical = getattr(cfg, "allow_private_endpoints", None)
+    legacy = getattr(cfg, "cache_allow_private_endpoints", None)
+    return (canonical is True) or (legacy is True)
 
 
 def resolve_metrics_store(cache: CacheService) -> CacheMetricsStore:

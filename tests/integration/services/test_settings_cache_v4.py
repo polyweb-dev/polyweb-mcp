@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -13,7 +14,9 @@ from polyweb.configuration.config import Settings
 from polyweb.models.cache import CacheBackendKind, CacheScope
 from polyweb.models.projects import (
     ExecutionSettings,
+    PermissionAction,
     ProjectCreate,
+    ProjectSettingsDocument,
     SettingsProvenance,
     SettingsScope,
 )
@@ -39,6 +42,8 @@ from polyweb.services.authorization import (
 from polyweb.services.projects import ProjectService
 from polyweb.services.settings import (
     _RESOLUTION_CACHE,
+    SettingsConflict,
+    SettingsNotFound,
     SettingsRevisionConflict,
     SettingsService,
     SettingsValidationError,
@@ -265,6 +270,7 @@ async def test_update_system_settings_atomic_before_commit_vault_cas_and_rollbac
             admin,
             SystemSettingsUpdate(expected_revision=3),
             bump_cache_vault_revision=True,
+            before_commit=_write_slot,
         )
         assert repaired.revision == 4
         assert repaired.cache.vault_revision == 1
@@ -576,10 +582,16 @@ async def test_corrupt_system_settings_repair_preserves_monotonic_vault_revision
             )
             await session.commit()
 
+        async def _repair_vault_hook(
+            _s: AsyncSession, _saved: SystemSettingsDocument, _prev: SystemSettingsDocument | None
+        ) -> None:
+            return None
+
         repaired_bump = await service.update_system_settings(
             admin,
             SystemSettingsUpdate(expected_revision=3),
             bump_cache_vault_revision=True,
+            before_commit=_repair_vault_hook,
         )
         assert repaired_bump.revision == 4
         assert repaired_bump.cache.vault_revision == 3
@@ -711,5 +723,247 @@ async def test_secret_only_vault_bump_audit_and_resolution_cache_rollback_consis
         _RESOLUTION_CACHE.clear()
         after_fresh = await service.get_project_settings(admin, project_id)
         assert after_fresh == after_cached
+    finally:
+        await boot.repository.close()
+
+
+@pytest.mark.asyncio
+async def test_foundation_vault_cas_invariants_multi_ns_tx_and_pre_encryption(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify structural Vault CAS guards, dual-namespace CAS rollback, and pre-encryption."""
+
+    import os
+
+    from pydantic import SecretStr
+
+    from polyweb.infrastructure.cryptography import MasterKey, SecretCodec
+    from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore, SecretSlotConflict
+    from polyweb.models.cache_admin import CacheSystemConfigUpdate
+    from polyweb.services import cache_admin as ca
+    from polyweb.services import secret_slots as sl
+
+    boot = await bootstrap_fresh_alpha(tmp_path / "foundation-vault-cas.db")
+    try:
+        admin = temp_principal(boot.admin_user)
+        outsider = temp_principal(
+            await create_temp_user(boot.repository, temp_email("foundation-outsider"))
+        )
+        project_id = boot.default_project.id
+        service = SettingsService(boot.repository)
+        codec = SecretCodec(MasterKey(os.urandom(32)))
+        store = EncryptedDbSecretStore(boot.repository, codec)
+
+        # 1) B1 invariant: bumping vault_revision without a before_commit hook is rejected.
+        with pytest.raises(SettingsValidationError, match="before_commit"):
+            await service.update_system_settings(
+                admin,
+                SystemSettingsUpdate(expected_revision=0),
+                bump_cache_vault_revision=True,
+            )
+
+        # Spy on codec.encrypt inside vs outside BEGIN IMMEDIATE.
+        in_tx = False
+        enc_inside_tx: list[str] = []
+        enc_outside_tx: list[str] = []
+        orig_encrypt = codec.encrypt
+        orig_run_serialized = sl.SecretSlotService.apply_plan_in_session
+
+        def _spy_encrypt(plaintext: str, *, context: str) -> str:
+            (enc_inside_tx if in_tx else enc_outside_tx).append(context)
+            return orig_encrypt(plaintext, context=context)
+
+        async def _spy_apply(
+            self_sl: sl.SecretSlotService,
+            session: AsyncSession,
+            plan: sl.SlotPlan,
+            *,
+            prev_rev: int,
+            next_rev: int,
+            slots: tuple[str, ...],
+            slot_fn: sl.SlotNameFn,
+            prepared: sl.PreparedVaultPlan | None = None,
+        ) -> None:
+            nonlocal in_tx
+            in_tx = True
+            try:
+                await orig_run_serialized(
+                    self_sl,
+                    session,
+                    plan,
+                    prev_rev=prev_rev,
+                    next_rev=next_rev,
+                    slots=slots,
+                    slot_fn=slot_fn,
+                    prepared=prepared,
+                )
+            finally:
+                in_tx = False
+
+        monkeypatch.setattr(codec, "encrypt", _spy_encrypt)
+        monkeypatch.setattr(sl.SecretSlotService, "apply_plan_in_session", _spy_apply)
+
+        # 2) Pre-encryption: update_system_cache_config encrypts BOTH new + copy-forward outside tx.
+        cfg_a = SystemCacheDefaults(
+            backend=CacheBackendKind.QDRANT,
+            qdrant_url="https://qdrant-a.example:6333",
+            embedding_base_url="https://embed-a.example/v1",
+        )
+        r0 = await ca.update_system_cache_config(
+            boot.repository,
+            store,
+            admin,
+            CacheSystemConfigUpdate(
+                expected_revision=0,
+                config=cfg_a,
+                qdrant_api_key=SecretStr("sk-qdrant-v0"),
+                embedding_api_key=SecretStr("sk-embed-v0"),
+            ),
+        )
+        assert r0.revision == 1 and r0.config.vault_revision == 1
+        assert enc_inside_tx == []
+        enc_outside_tx.clear()
+
+        resp = await ca.update_system_cache_config(
+            boot.repository,
+            store,
+            admin,
+            CacheSystemConfigUpdate(
+                expected_revision=1,
+                config=cfg_a,
+                qdrant_api_key=SecretStr("sk-qdrant-v1"),
+            ),
+        )
+        assert resp.revision == 2 and resp.config.vault_revision == 2
+        assert enc_inside_tx == []
+        assert set(enc_outside_tx) == {"cache.qdrant.r2", "cache.embedding.r2"}
+        assert await store.get("cache.qdrant.r2") == "sk-qdrant-v1"
+        assert await store.get("cache.embedding.r2") == "sk-embed-v0"
+
+        # 3) B2 invariant: unbumped write cannot repoint an endpoint that has an active vault slot.
+        with pytest.raises(SettingsValidationError, match="active vault secret"):
+            await service.update_system_settings(
+                admin,
+                SystemSettingsUpdate(
+                    expected_revision=2,
+                    cache=resp.config.model_copy(
+                        update={"qdrant_url": "https://qdrant-b.example:6333"}
+                    ),
+                ),
+            )
+
+        # 4) Multi-namespace atomic commit (storage + cache) + dual-revision CAS conflict check.
+        cached_before = await service.get_project_settings(admin, project_id)
+        assert cached_before.system_revision == 2
+
+        def storage_slot_fn(slot: str, rev: int) -> str:
+            return sl.format_vault_slot_name("storage", slot, rev)
+
+        storage_plan = {"sql_password": ("pg-secret-1", False)}
+        storage_prep = await sl.SecretSlotService(store).prepare_plan(
+            storage_plan, prev_rev=0, next_rev=1, slots=("sql_password",), slot_fn=storage_slot_fn
+        )
+
+        async def _dual_commit(session: AsyncSession) -> tuple[int, int]:
+            cur_sys = await service.read_system_settings_in_session(
+                session, admin, permission=PermissionAction.SYSTEM_SETTINGS_WRITE
+            )
+            st_row = await service.cas_namespace_in_session(
+                session,
+                namespace="storage",
+                schema_version=1,
+                document={"vault_revision": 1},
+                expected_revision=0,
+            )
+            await sl.SecretSlotService(store).apply_plan_in_session(
+                session,
+                storage_plan,
+                prev_rev=0,
+                next_rev=1,
+                slots=("sql_password",),
+                slot_fn=storage_slot_fn,
+                prepared=storage_prep,
+            )
+            saved_sys = await service.apply_system_settings_in_session(
+                session,
+                admin,
+                SystemSettingsUpdate(
+                    expected_revision=cur_sys.revision,
+                    cache=cur_sys.cache.model_copy(update={"lookup_timeout_ms": 333}),
+                ),
+                extra_audit_fields=("storage.vector",),
+            )
+            return st_row.revision, saved_sys.revision
+
+        enc_inside_tx.clear()
+        st_rev, sys_rev = await service.run_system_transaction(
+            admin, _dual_commit, expected_revisions={"storage": 0, SETTINGS_NAMESPACE: 2}
+        )
+        assert (st_rev, sys_rev) == (1, 3)
+        assert enc_inside_tx == []
+        assert await store.get("storage.sql_password.r1") == "pg-secret-1"
+        assert (await service.get_project_settings(admin, project_id)).system_revision == 3
+
+        # Concurrent cache-only edit bumps SETTINGS_NAMESPACE to 4; stale dual-rev tx gets 409.
+        await service.update_system_settings(
+            admin,
+            SystemSettingsUpdate(
+                expected_revision=3,
+                cache=(await service.get_system_settings(admin)).cache.model_copy(
+                    update={"lookup_timeout_ms": 444}
+                ),
+            ),
+        )
+        with pytest.raises(SettingsRevisionConflict):
+            await service.run_system_transaction(
+                admin,
+                _dual_commit,
+                expected_revisions={"storage": 1, SETTINGS_NAMESPACE: 3},
+            )
+
+        # Rollback on SecretSlotConflict inside multi-namespace tx leaves both namespaces intact.
+        async def _conflict_tx(session: AsyncSession) -> None:
+            await service.cas_namespace_in_session(
+                session,
+                namespace="storage",
+                schema_version=1,
+                document={"vault_revision": 2},
+                expected_revision=1,
+            )
+            raise SecretSlotConflict("storage.sql_password.r2")
+
+        with pytest.raises(SettingsConflict):
+            await service.run_system_transaction(
+                admin, _conflict_tx, expected_revisions={"storage": 1, SETTINGS_NAMESPACE: 4}
+            )
+        async with boot.repository.session() as session:
+            assert (await SystemSettingsRepository(session).revision("storage")) == 1
+            with pytest.raises(AuthorizationDenied):
+                await service.read_system_settings_in_session(session, outsider)
+            with pytest.raises(SettingsNotFound):
+                await service.read_project_settings_document_in_session(
+                    session, outsider, project_id
+                )
+            pdoc, prev_r, sdoc = await service.read_project_settings_document_in_session(
+                session, admin, project_id
+            )
+            assert (prev_r, pdoc.revision, sdoc.revision) == (0, 1, 4)
+
+        # Project multi-namespace expected_revisions conflict check.
+        async def _noop_proj_tx(
+            _s: AsyncSession, doc: ProjectSettingsDocument, _req: object
+        ) -> tuple[ProjectSettingsDocument, list[str]]:
+            await asyncio.sleep(0)
+            return doc, []
+
+        with pytest.raises(SettingsRevisionConflict):
+            await service.mutate_project_settings_document(
+                admin,
+                project_id,
+                expected_revision=0,
+                expected_revisions={"models": 1},
+                transform=_noop_proj_tx,
+            )
     finally:
         await boot.repository.close()

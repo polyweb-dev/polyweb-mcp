@@ -46,6 +46,8 @@ FORMAL_MODULES: frozenset[str] = frozenset(
         "cache_telemetry.py",
         "cache_semantic.py",
         "cache_admin.py",
+        "secret_slots.py",
+        "settings.py",
         "singleflight.py",
         "parallel_oauth.py",
         "oauth_flow_guard.py",
