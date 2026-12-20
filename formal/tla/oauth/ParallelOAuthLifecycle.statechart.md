@@ -1,7 +1,7 @@
 # Parallel OAuth Token Refresh & Device Flow Guard
 
-- **Spec:** [`formal/tla/ParallelOAuthLifecycle.tla`](ParallelOAuthLifecycle.tla) ([`.cfg`](ParallelOAuthLifecycle.cfg))
-- **Mutant:** [`formal/tla/ParallelOAuthLifecycleMutant.tla`](ParallelOAuthLifecycleMutant.tla) ([`.cfg`](ParallelOAuthLifecycleMutant.cfg))
+- **Spec:** [`formal/tla/oauth/ParallelOAuthLifecycle.tla`](ParallelOAuthLifecycle.tla) ([`.cfg`](ParallelOAuthLifecycle.cfg))
+- **Mutant:** [`formal/tla/oauth/ParallelOAuthLifecycleMutant.tla`](ParallelOAuthLifecycleMutant.tla) ([`.cfg`](ParallelOAuthLifecycleMutant.cfg))
 - **Sync commit:** `47be2ef`
 - **TLC result:** `FINDING` — 1 open real concurrency bug (`ApprovedFlowNotKilledByConcurrentPoll`, POLYWEBMCP-76); `RefreshFailedNeverResurrected` **PASSES** since the POLYWEBMCP-77 fix. 6 invariants (`TypeOK` plus 5 safety invariants) verified across **7,259 distinct states** (24,876 generated) in ~6s; mutant **KILLED** on `DisconnectedNeverResurrected` (7 distinct states).
 

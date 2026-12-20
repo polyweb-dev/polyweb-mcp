@@ -1,6 +1,6 @@
 # ReleaseUpdater Statechart
 
-Plain-English companion to `formal/tla/ReleaseUpdater.tla` covering `src/polyweb/services/release_updater.py`.
+Plain-English companion to `formal/tla/updater/ReleaseUpdater.tla` covering `src/polyweb/services/release_updater.py`.
 
 ```mermaid
 stateDiagram-v2

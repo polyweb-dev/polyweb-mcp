@@ -27,26 +27,26 @@ KNOWN_FINDINGS_DIR="${SCRIPT_DIR}/known-findings"
 JAR_PATH="${CACHE_DIR}/tla2tools-${TLA2TOOLS_VERSION}.jar"
 
 MODELS=(
-  "ExecutionBudgetFailover"
-  "StrictDispatchRelease"
-  "CacheSingleFlightCoalescing"
-  "CacheTelemetryFlushLifecycle"
-  "CacheAdminVaultCAS"
-  "VaultCAS"
-  "CacheMultiStoreLifecycle"
-  "ParallelOAuthLifecycle"
-  "CircuitBreakerRateLimit"
-  "ReleaseUpdater"
+  "execution/ExecutionBudgetFailover"
+  "execution/StrictDispatchRelease"
+  "cache/CacheSingleFlightCoalescing"
+  "cache/CacheTelemetryFlushLifecycle"
+  "cache/CacheAdminVaultCAS"
+  "vault/VaultCAS"
+  "cache/CacheMultiStoreLifecycle"
+  "oauth/ParallelOAuthLifecycle"
+  "resilience/CircuitBreakerRateLimit"
+  "updater/ReleaseUpdater"
 )
 
 EXTRA_MUTANTS=(
-  "ExecutionBudgetFailoverCancelMutant"
-  "ExecutionBudgetFailoverCacheMutant"
-  "StrictDispatchReleasePurgeMutant"
-  "StrictDispatchReleaseWindowMutant"
-  "CacheTelemetryFlushUnlockMutant"
-  "CacheTelemetryFlushOrphanMutant"
-  "VaultCASUnpairedBumpMutant"
+  "execution/ExecutionBudgetFailoverCancelMutant"
+  "execution/ExecutionBudgetFailoverCacheMutant"
+  "execution/StrictDispatchReleasePurgeMutant"
+  "execution/StrictDispatchReleaseWindowMutant"
+  "cache/CacheTelemetryFlushUnlockMutant"
+  "cache/CacheTelemetryFlushOrphanMutant"
+  "vault/VaultCASUnpairedBumpMutant"
 )
 
 mkdir -p "${CACHE_DIR}" "${META_ROOT}" "${REPORT_DIR}"
@@ -138,27 +138,30 @@ echo "=================================================================="
 echo " Polyweb TLA+ Formal Verification (tla2tools ${TLA2TOOLS_VERSION})"
 echo "=================================================================="
 
-for model in "${MODELS[@]}"; do
-  tla_file="${SCRIPT_DIR}/${model}.tla"
-  cfg_file="${SCRIPT_DIR}/${model}.cfg"
+for model_entry in "${MODELS[@]}"; do
+  model_rel_dir="$(dirname "${model_entry}")"
+  model="$(basename "${model_entry}")"
+  model_dir="${SCRIPT_DIR}/${model_rel_dir}"
+  tla_file="${model_dir}/${model}.tla"
+  cfg_file="${model_dir}/${model}.cfg"
   mutant="${model}Mutant"
-  mutant_tla="${SCRIPT_DIR}/${mutant}.tla"
-  mutant_cfg="${SCRIPT_DIR}/${mutant}.cfg"
+  mutant_tla="${model_dir}/${mutant}.tla"
+  mutant_cfg="${model_dir}/${mutant}.cfg"
 
   # 1. SANY syntax & semantic checks
   for spec in "${model}" "${mutant}"; do
     sany_log="${REPORT_DIR}/sany-${spec}.log"
-    echo "[SANY] Checking ${spec}.tla ..."
+    echo "[SANY] Checking ${model_rel_dir}/${spec}.tla ..."
     set +e
-    (cd "${SCRIPT_DIR}" && java -cp "${JAR_PATH}" tla2sany.SANY "${spec}.tla") > "${sany_log}" 2>&1
+    (cd "${model_dir}" && java -cp "${JAR_PATH}" tla2sany.SANY "${spec}.tla") > "${sany_log}" 2>&1
     sany_rc=$?
     set -e
     if [[ ${sany_rc} -ne 0 ]] || grep -q "Semantic errors:" "${sany_log}" || grep -q "Parse Error" "${sany_log}"; then
-      echo "  FAIL: SANY failed for ${spec}.tla (rc=${sany_rc})"
+      echo "  FAIL: SANY failed for ${model_rel_dir}/${spec}.tla (rc=${sany_rc})"
       cat "${sany_log}"
       SANY_FAILURES=$((SANY_FAILURES + 1))
     else
-      echo "  PASS: SANY clean (${spec}.tla)"
+      echo "  PASS: SANY clean (${model_rel_dir}/${spec}.tla)"
     fi
   done
 
@@ -322,7 +325,7 @@ for model in "${MODELS[@]}"; do
   m_start_ms="$(date +%s%3N)"
   set +e
   (
-    cd "${SCRIPT_DIR}"
+    cd "${model_dir}"
     java -XX:+UseParallelGC -cp "${JAR_PATH}" tlc2.TLC \
       -workers auto \
       -cleanup \
@@ -356,22 +359,25 @@ for model in "${MODELS[@]}"; do
   )
 done
 
-for mutant in "${EXTRA_MUTANTS[@]}"; do
-  mutant_tla="${SCRIPT_DIR}/${mutant}.tla"
-  mutant_cfg="${SCRIPT_DIR}/${mutant}.cfg"
+for mutant_entry in "${EXTRA_MUTANTS[@]}"; do
+  mutant_rel_dir="$(dirname "${mutant_entry}")"
+  mutant="$(basename "${mutant_entry}")"
+  mutant_dir="${SCRIPT_DIR}/${mutant_rel_dir}"
+  mutant_tla="${mutant_dir}/${mutant}.tla"
+  mutant_cfg="${mutant_dir}/${mutant}.cfg"
 
   sany_log="${REPORT_DIR}/sany-${mutant}.log"
-  echo "[SANY] Checking ${mutant}.tla ..."
+  echo "[SANY] Checking ${mutant_rel_dir}/${mutant}.tla ..."
   set +e
-  (cd "${SCRIPT_DIR}" && java -cp "${JAR_PATH}" tla2sany.SANY "${mutant}.tla") > "${sany_log}" 2>&1
+  (cd "${mutant_dir}" && java -cp "${JAR_PATH}" tla2sany.SANY "${mutant}.tla") > "${sany_log}" 2>&1
   sany_rc=$?
   set -e
   if [[ ${sany_rc} -ne 0 ]] || grep -q "Semantic errors:" "${sany_log}" || grep -q "Parse Error" "${sany_log}"; then
-    echo "  FAIL: SANY failed for ${mutant}.tla (rc=${sany_rc})"
+    echo "  FAIL: SANY failed for ${mutant_rel_dir}/${mutant}.tla (rc=${sany_rc})"
     cat "${sany_log}"
     SANY_FAILURES=$((SANY_FAILURES + 1))
   else
-    echo "  PASS: SANY clean (${mutant}.tla)"
+    echo "  PASS: SANY clean (${mutant_rel_dir}/${mutant}.tla)"
   fi
 
   mut_log="${REPORT_DIR}/tlc-${mutant}.log"
@@ -383,7 +389,7 @@ for mutant in "${EXTRA_MUTANTS[@]}"; do
   m_start_ms="$(date +%s%3N)"
   set +e
   (
-    cd "${SCRIPT_DIR}"
+    cd "${mutant_dir}"
     java -XX:+UseParallelGC -cp "${JAR_PATH}" tlc2.TLC \
       -workers auto \
       -cleanup \

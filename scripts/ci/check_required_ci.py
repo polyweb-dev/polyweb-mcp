@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Literal
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,31 +33,30 @@ LATENCY_EXACT: frozenset[str] = frozenset(
         "tests/bdd/features/routing_latency.feature",
     }
 )
-FORMAL_MODULES: frozenset[str] = frozenset(
-    {
-        "execution.py",
-        "execution_cache.py",
-        "execution_capacity.py",
-        "execution_authority.py",
-        "pool_budget.py",
-        "limit_repository.py",
-        "limit_strict.py",
-        "cache_service.py",
-        "cache_telemetry.py",
-        "cache_semantic.py",
-        "cache_admin.py",
-        "secret_slots.py",
-        "settings.py",
-        "singleflight.py",
-        "parallel_oauth.py",
-        "oauth_flow_guard.py",
-        "credential_oauth.py",
-        "oauth_grants.py",
-        "resilience.py",
-        "rate_limits.py",
-        "system_updates.py",
-    }
-)
+FORMAL_MANIFEST_REL = Path("formal/tla/manifest.json")
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_FORMAL_PATHS_CACHE: dict[Path, frozenset[str]] = {}
+
+
+def _load_formal_watched_paths(root: Path | None = None) -> frozenset[str]:
+    manifest = (root or ROOT) / FORMAL_MANIFEST_REL
+    if not manifest.is_file():
+        manifest = _REPO_ROOT / FORMAL_MANIFEST_REL
+    if manifest in _FORMAL_PATHS_CACHE:
+        return _FORMAL_PATHS_CACHE[manifest]
+    if not manifest.is_file():
+        raise FileNotFoundError(f"Missing formal manifest: {manifest}")
+    raw = json.loads(manifest.read_text(encoding="utf-8"))
+    paths = {str(p) for s in raw["models"].values() for p in s.get("covered_symbols", {})}
+    paths.update(
+        str(e["path"])
+        for s in raw.get("governed_sinks", {}).values()
+        for e in s.get("callers", ())
+        if e.get("status") in {"modeled", "tracked_gap"}
+    )
+    return _FORMAL_PATHS_CACHE.setdefault(manifest, frozenset(paths))
+
+
 _STATE_RANK: dict[str, int] = {"error": 1, "failure": 2, "pending": 3, "success": 4}
 _NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 
@@ -108,7 +107,9 @@ def _suites_for_path(path: str) -> set[str]:
         suites.add("api-integration")
     if _is_latency_path(path):
         suites.add("api-latency")
-    if path.startswith("src/polyweb/") and PurePosixPath(path).name in FORMAL_MODULES:
+    if path == FORMAL_MANIFEST_REL.as_posix():
+        suites.add("api-unit")
+    if path in _load_formal_watched_paths():
         suites.add("formal-tla")
     return suites
 

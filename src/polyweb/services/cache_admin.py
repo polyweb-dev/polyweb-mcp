@@ -1,6 +1,6 @@
 """System cache admin service: atomic vault+settings CAS and same-origin secret resolution.
 
-Implements every safety invariant modeled in ``formal/tla/CacheAdminVaultCAS.tla``:
+Implements every safety invariant modeled in ``formal/tla/cache/CacheAdminVaultCAS.tla``:
 immutable revision-scoped vault slots (``cache.<slot>.r<vault_revision>``), atomic
 ``BEGIN IMMEDIATE`` vault mutations via ``SettingsService.update_system_settings(...,
 before_commit=...)``, automatic tombstoning on origin change without a new key
@@ -521,7 +521,7 @@ async def resolve_probe_secret(
     return _strip_or_none(await secret_store.get(vault_slot_name(slot, vault_revision)))
 
 
-# Preserve the symbol name cited by formal/tla/CacheAdminVaultCAS.tla:13.
+# Preserve the symbol name cited by formal/tla/cache/CacheAdminVaultCAS.tla:13.
 _resolve_probe_secret = resolve_probe_secret
 config_fingerprint = _config_fingerprint
 notify_config_updated = _notify_config_updated

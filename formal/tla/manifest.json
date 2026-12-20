@@ -1,0 +1,1141 @@
+{
+  "schema": "polyweb.formal-tla-manifest/1",
+  "models": {
+    "ExecutionBudgetFailover": {
+      "spec": "formal/tla/execution/ExecutionBudgetFailover.tla",
+      "cfg": "formal/tla/execution/ExecutionBudgetFailover.cfg",
+      "statechart": "formal/tla/execution/ExecutionBudgetFailover.statechart.md",
+      "mutants": [
+        "ExecutionBudgetFailoverMutant",
+        "ExecutionBudgetFailoverCancelMutant",
+        "ExecutionBudgetFailoverCacheMutant"
+      ],
+      "clock_and_lease_mechanisms": [
+        "ExecutionAuthority lease TTL and fenced takeover (LEASE_TICKS / MAX_TIME)",
+        "Native funds reservation expires_at lease check (_native_funds_denial / finalize)"
+      ],
+      "covered_symbols": {
+        "src/polyweb/services/execution_cache.py": [
+          "_prepare_cache_dispatch",
+          "run_cached_search",
+          "run_cached_fetch"
+        ],
+        "src/polyweb/services/execution.py": [
+          "ExecutionService._single",
+          "_AttemptSeam._dispatch_current",
+          "_AttemptSeam._reserve_current",
+          "_AttemptSeam._reserve_budget",
+          "_AttemptSeam._record_dispatch",
+          "_AttemptSeam.release"
+        ],
+        "src/polyweb/services/execution_legs.py": [
+          "_failover_leg"
+        ],
+        "src/polyweb/services/execution_capacity.py": [
+          "_BudgetReservation._settle_pool_price",
+          "try_fast_dispatch"
+        ],
+        "src/polyweb/services/execution_authority.py": [
+          "DispatchGrant.finish",
+          "_PoolQueue._next_grant",
+          "_PoolQueue.complete",
+          "ExecutionAuthority.ensure_borrowed",
+          "ExecutionAuthority.record_dispatch"
+        ],
+        "src/polyweb/persistence/execution_authority.py": [
+          "ExecutionAuthorityRepository.acquire",
+          "ExecutionAuthorityRepository.record_dispatch"
+        ],
+        "src/polyweb/services/pool_budget.py": [
+          "reserve_with_window",
+          "release",
+          "settle_actual"
+        ],
+        "src/polyweb/persistence/limit_repository.py": [
+          "LimitRepository.reserve_attempt",
+          "LimitRepository.finalize",
+          "LimitRepository.release",
+          "_native_funds_denial"
+        ],
+        "src/polyweb/persistence/limit_strict.py": [
+          "_open_reserved_count"
+        ],
+        "src/polyweb/persistence/fast_capacity.py": [
+          "pre_dispatch_sync",
+          "settle_success_sync"
+        ],
+        "src/polyweb/services/monitoring.py": [
+          "_CapacityCharger.finalize",
+          "_CapacityCharger._release_unsent",
+          "_CapacityCharger._resolve"
+        ]
+      }
+    },
+    "StrictDispatchRelease": {
+      "spec": "formal/tla/execution/StrictDispatchRelease.tla",
+      "cfg": "formal/tla/execution/StrictDispatchRelease.cfg",
+      "statechart": "formal/tla/execution/StrictDispatchRelease.statechart.md",
+      "mutants": [
+        "StrictDispatchReleaseMutant",
+        "StrictDispatchReleasePurgeMutant",
+        "StrictDispatchReleaseWindowMutant"
+      ],
+      "clock_and_lease_mechanisms": [
+        "Sliding rate window length and active-window purge horizon (WINDOW / MAX_TIME)"
+      ],
+      "covered_symbols": {
+        "src/polyweb/persistence/limit_repository.py": [
+          "LimitRepository.reserve_strict",
+          "LimitRepository.charge_strict_dispatch",
+          "LimitRepository.complete_dispatch",
+          "LimitRepository.release_strict",
+          "LimitRepository.settle_strict",
+          "LimitRepository.purge_expired_attempts"
+        ],
+        "src/polyweb/persistence/limit_purge.py": [
+          "purge_expired_rate_attempts"
+        ],
+        "src/polyweb/persistence/limit_strict.py": [
+          "StrictReservation",
+          "_open_reserved_count",
+          "_durable_dispatch_templates"
+        ],
+        "src/polyweb/services/monitoring.py": [
+          "_CapacityCharger.end",
+          "_CapacityCharger._release_unsent",
+          "_CapacityCharger.finalize"
+        ]
+      }
+    },
+    "CacheSingleFlightCoalescing": {
+      "spec": "formal/tla/cache/CacheSingleFlightCoalescing.tla",
+      "cfg": "formal/tla/cache/CacheSingleFlightCoalescing.cfg",
+      "statechart": "formal/tla/cache/CacheSingleFlightCoalescing.statechart.md",
+      "mutants": [
+        "CacheSingleFlightCoalescingMutant"
+      ],
+      "clock_and_lease_mechanisms": [],
+      "covered_symbols": {
+        "src/polyweb/infrastructure/singleflight.py": [
+          "SingleFlightCoalescer.do",
+          "SingleFlightCoalescer.aclose"
+        ],
+        "src/polyweb/services/cache_service.py": [
+          "CacheService.execute_search",
+          "CacheService.execute_fetch"
+        ]
+      }
+    },
+    "CacheTelemetryFlushLifecycle": {
+      "spec": "formal/tla/cache/CacheTelemetryFlushLifecycle.tla",
+      "cfg": "formal/tla/cache/CacheTelemetryFlushLifecycle.cfg",
+      "statechart": "formal/tla/cache/CacheTelemetryFlushLifecycle.statechart.md",
+      "mutants": [
+        "CacheTelemetryFlushLifecycleMutant",
+        "CacheTelemetryFlushUnlockMutant",
+        "CacheTelemetryFlushOrphanMutant"
+      ],
+      "clock_and_lease_mechanisms": [],
+      "covered_symbols": {
+        "src/polyweb/services/cache_telemetry.py": [
+          "CacheTelemetryBatcher.record_event",
+          "CacheTelemetryBatcher.record_usage",
+          "CacheTelemetryBatcher.record_exact_touch",
+          "CacheTelemetryBatcher.record_document_touch",
+          "CacheTelemetryBatcher._enqueue_flush",
+          "CacheTelemetryBatcher._flush_loop",
+          "CacheTelemetryBatcher._ensure_drain_task",
+          "CacheTelemetryBatcher._drain_batch",
+          "CacheTelemetryBatcher.flush",
+          "CacheTelemetryBatcher.aclose"
+        ],
+        "src/polyweb/persistence/storage.py": [
+          "SQLiteRepository.record_usage_batch"
+        ],
+        "src/polyweb/persistence/cache/sqlite_store.py": [
+          "SQLiteCacheStore.record_events_batch",
+          "SQLiteCacheStore.touch_exact_batch",
+          "SQLiteCacheStore.touch_document_batch"
+        ]
+      }
+    },
+    "CacheAdminVaultCAS": {
+      "spec": "formal/tla/cache/CacheAdminVaultCAS.tla",
+      "cfg": "formal/tla/cache/CacheAdminVaultCAS.cfg",
+      "statechart": "formal/tla/cache/CacheAdminVaultCAS.statechart.md",
+      "mutants": [
+        "CacheAdminVaultCASMutant"
+      ],
+      "clock_and_lease_mechanisms": [],
+      "covered_symbols": {
+        "src/polyweb/services/cache_admin.py": [
+          "update_system_cache_config",
+          "vault_slot_name",
+          "resolve_probe_secret"
+        ],
+        "src/polyweb/services/cache_admin_probes.py": [
+          "test_connection",
+          "classify_query"
+        ],
+        "src/polyweb/services/settings.py": [
+          "SettingsService.update_system_settings"
+        ],
+        "src/polyweb/services/cache_semantic.py": [
+          "SemanticCacheEngine._secret"
+        ]
+      }
+    },
+    "VaultCAS": {
+      "spec": "formal/tla/vault/VaultCAS.tla",
+      "cfg": "formal/tla/vault/VaultCAS.cfg",
+      "statechart": "formal/tla/vault/VaultCAS.statechart.md",
+      "mutants": [
+        "VaultCASMutant",
+        "VaultCASUnpairedBumpMutant"
+      ],
+      "clock_and_lease_mechanisms": [],
+      "covered_symbols": {
+        "src/polyweb/infrastructure/encrypted_store.py": [
+          "EncryptedDbSecretStore.encrypt_slot",
+          "EncryptedDbSecretStore.write_preencrypted_slot_in_session",
+          "has_active_secret_slot_row"
+        ],
+        "src/polyweb/services/secret_slots.py": [
+          "SecretSlotService.prepare_plan",
+          "SecretSlotService.resolve_plan_in_session",
+          "SecretSlotService.apply_plan_in_session",
+          "SecretSlotService.resolve_same_origin_secret"
+        ],
+        "src/polyweb/services/settings.py": [
+          "SettingsService.run_system_transaction",
+          "SettingsService.apply_system_settings_in_session",
+          "SettingsService.verify_namespace_revisions_in_session",
+          "SettingsService.cas_namespace_in_session"
+        ],
+        "src/polyweb/services/cache_admin.py": [
+          "update_system_cache_config",
+          "resolve_probe_secret"
+        ]
+      }
+    },
+    "CacheMultiStoreLifecycle": {
+      "spec": "formal/tla/cache/CacheMultiStoreLifecycle.tla",
+      "cfg": "formal/tla/cache/CacheMultiStoreLifecycle.cfg",
+      "statechart": "formal/tla/cache/CacheMultiStoreLifecycle.statechart.md",
+      "mutants": [
+        "CacheMultiStoreLifecycleMutant"
+      ],
+      "clock_and_lease_mechanisms": [],
+      "covered_symbols": {
+        "src/polyweb/services/cache_semantic.py": [
+          "SemanticCacheEngine._reclassify_entry",
+          "SemanticCacheEngine._index_entry",
+          "SemanticCacheEngine._upsert_guarded",
+          "SemanticCacheEngine._key_guard",
+          "SemanticCacheEngine.schedule_index",
+          "SemanticCacheEngine.schedule_invalidate",
+          "SemanticCacheEngine.aclose"
+        ],
+        "src/polyweb/persistence/cache/sqlite_store.py": [
+          "SQLiteCacheStore.put_exact",
+          "SQLiteCacheStore.delete_exact_by_key",
+          "SQLiteCacheStore.update_exact_classification",
+          "SQLiteCacheStore.set_entry_pinned"
+        ],
+        "src/polyweb/persistence/cache/sqlite_maintenance.py": [
+          "SQLiteCacheMaintenance.set_entry_pinned"
+        ],
+        "src/polyweb/persistence/cache/sqlite_vec_store.py": [
+          "SQLiteVectorCacheStore.upsert_pointer",
+          "SQLiteVectorCacheStore.delete_if_version"
+        ],
+        "src/polyweb/persistence/cache/qdrant_store.py": [
+          "QdrantVectorCacheStore.upsert_pointer",
+          "QdrantVectorCacheStore.delete_if_version",
+          "QdrantVectorCacheStore.delete_by_keys"
+        ]
+      }
+    },
+    "ParallelOAuthLifecycle": {
+      "spec": "formal/tla/oauth/ParallelOAuthLifecycle.tla",
+      "cfg": "formal/tla/oauth/ParallelOAuthLifecycle.cfg",
+      "statechart": "formal/tla/oauth/ParallelOAuthLifecycle.statechart.md",
+      "mutants": [
+        "ParallelOAuthLifecycleMutant"
+      ],
+      "clock_and_lease_mechanisms": [
+        "RFC 8628 device poll interval timing (POLL_INTERVAL / lastPollAt)",
+        "Access token expiration check (accessExpiresAt > now)",
+        "Poll concurrency lease expiry/reclaim must be modeled explicitly whenever a wall-clock lease TTL is added"
+      ],
+      "covered_symbols": {
+        "src/polyweb/services/parallel_oauth.py": [
+          "ParallelOAuthClient.poll_token",
+          "ParallelOAuthClient.refresh_access_token",
+          "_poll_error"
+        ],
+        "src/polyweb/services/oauth_flow_guard.py": [
+          "initiator_allowed",
+          "end_unauthorized_oauth_flows",
+          "_end"
+        ],
+        "src/polyweb/services/credential_oauth.py": [
+          "CredentialOAuthService.start",
+          "CredentialOAuthService.poll",
+          "CredentialOAuthService.disconnect",
+          "CredentialOAuthService.refresh",
+          "CredentialOAuthService._refresh_state",
+          "CredentialOAuthService._claim_poll",
+          "CredentialOAuthService._complete",
+          "CredentialOAuthService._store_tokens",
+          "CredentialOAuthService._end_flow",
+          "CredentialOAuthService._mark_refresh_failed"
+        ],
+        "src/polyweb/persistence/oauth_grants.py": [
+          "CredentialOAuthGrantRepository.begin_connect",
+          "CredentialOAuthGrantRepository.record_tokens",
+          "CredentialOAuthGrantRepository.mark_refresh_failed",
+          "CredentialOAuthGrantRepository.disconnect"
+        ],
+        "src/polyweb/services/credentials.py": [
+          "CredentialService._load_material"
+        ]
+      }
+    },
+    "CircuitBreakerRateLimit": {
+      "spec": "formal/tla/resilience/CircuitBreakerRateLimit.tla",
+      "cfg": "formal/tla/resilience/CircuitBreakerRateLimit.cfg",
+      "statechart": "formal/tla/resilience/CircuitBreakerRateLimit.statechart.md",
+      "mutants": [
+        "CircuitBreakerRateLimitMutant"
+      ],
+      "clock_and_lease_mechanisms": [
+        "Circuit breaker open cooldown (CB_COOLDOWN / opened_at)",
+        "Scoped vendor 429 rate-limit cooldown recovery (RL_COOLDOWN / reset_at <= now)"
+      ],
+      "covered_symbols": {
+        "src/polyweb/infrastructure/resilience.py": [
+          "_CircuitBreaker.begin",
+          "_CircuitBreaker.finish",
+          "_CircuitBreaker.release",
+          "_CircuitBreaker._close",
+          "_CircuitBreaker._open",
+          "ResilientRunner.run",
+          "ResilientRunner._attempt",
+          "ResilientRunner._dispatch_once"
+        ],
+        "src/polyweb/services/rate_limits.py": [
+          "RateLimitService.admit",
+          "RateLimitService.record_vendor_cooldown",
+          "RateLimitService._check_window",
+          "RateLimitService._window_capacity"
+        ],
+        "src/polyweb/persistence/limit_repository.py": [
+          "_native_rate_denial"
+        ]
+      }
+    },
+    "ReleaseUpdater": {
+      "spec": "formal/tla/updater/ReleaseUpdater.tla",
+      "cfg": "formal/tla/updater/ReleaseUpdater.cfg",
+      "statechart": "formal/tla/updater/ReleaseUpdater.statechart.md",
+      "mutants": [
+        "ReleaseUpdaterMutant"
+      ],
+      "clock_and_lease_mechanisms": [],
+      "covered_symbols": {
+        "src/polyweb/services/release_updater.py": [
+          "ReleaseUpdater.create_job",
+          "ReleaseUpdater.execute_job",
+          "ReleaseUpdater._execute_step",
+          "ReleaseUpdater._rollback_step",
+          "ReleaseUpdater._finalize_verified_target",
+          "ReleaseUpdater._reconcile_step_verified",
+          "ReleaseUpdater.reconcile_on_startup",
+          "ReleaseUpdater.clear_operator_halt"
+        ]
+      }
+    }
+  },
+  "governed_sinks": {
+    "update_system_settings": {
+      "models": [
+        "CacheAdminVaultCAS"
+      ],
+      "description": "Replaces system settings document (including cache endpoints and vault_revision).",
+      "callers": [
+        {
+          "path": "src/polyweb/services/cache_admin.py",
+          "caller": "update_system_cache_config",
+          "status": "modeled",
+          "model": "CacheAdminVaultCAS"
+        },
+        {
+          "path": "src/polyweb/routers/settings.py",
+          "caller": "register_settings_routes.put_system_settings",
+          "status": "tracked_gap",
+          "model": "CacheAdminVaultCAS",
+          "reason": "Legacy PUT /api/v1/system/settings bypasses cache_admin before_commit vault tombstoning; tracked for vault-CAS alignment."
+        }
+      ]
+    },
+    "mutate_project_settings_document": {
+      "models": [
+        "CacheAdminVaultCAS",
+        "VaultCAS"
+      ],
+      "description": "Transactional project settings transform hook used for project cache/model vault CAS.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/cache_admin.py",
+          "caller": "update_project_cache_models",
+          "status": "tracked_gap",
+          "model": "CacheAdminVaultCAS",
+          "reason": "Project cache model vault CAS transform is not yet modeled in CacheAdminVaultCAS.tla."
+        },
+        {
+          "path": "src/polyweb/services/model_registry.py",
+          "caller": "ModelRegistryService.update_project_models",
+          "status": "tracked_gap",
+          "model": "VaultCAS",
+          "reason": "Project-scoped model registry settings/vault transform is not yet modeled in VaultCAS.tla."
+        }
+      ]
+    },
+    "apply_system_settings_in_session": {
+      "models": [
+        "CacheAdminVaultCAS",
+        "VaultCAS"
+      ],
+      "description": "Applies system settings document CAS and optional before_commit vault hook inside BEGIN IMMEDIATE.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/settings.py",
+          "caller": "SettingsService.update_system_settings",
+          "status": "modeled",
+          "model": "VaultCAS"
+        },
+        {
+          "path": "src/polyweb/services/model_registry.py",
+          "caller": "ModelRegistryService.update_system_models._tx",
+          "status": "modeled",
+          "model": "VaultCAS"
+        }
+      ]
+    },
+    "cas_namespace_in_session": {
+      "models": [
+        "VaultCAS"
+      ],
+      "description": "Multi-namespace transactional settings CAS inside a shared BEGIN IMMEDIATE session.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/model_registry_bridge.py",
+          "caller": "_commit_ns",
+          "status": "modeled",
+          "model": "VaultCAS"
+        }
+      ]
+    },
+    "write_preencrypted_slot_in_session": {
+      "models": [
+        "VaultCAS"
+      ],
+      "description": "Writes a pre-encrypted vault secret slot inside BEGIN IMMEDIATE.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/secret_slots.py",
+          "caller": "SecretSlotService.apply_plan_in_session",
+          "status": "modeled",
+          "model": "VaultCAS"
+        },
+        {
+          "path": "src/polyweb/services/secret_slots.py",
+          "caller": "_copy_forward",
+          "status": "modeled",
+          "model": "VaultCAS"
+        },
+        {
+          "path": "src/polyweb/infrastructure/encrypted_store.py",
+          "caller": "EncryptedDbSecretStore.create_slot_in_session",
+          "status": "exempt",
+          "reason": "Internal delegation from create_slot_in_session inside EncryptedDbSecretStore."
+        }
+      ]
+    },
+    "compare_and_set": {
+      "models": [
+        "CacheAdminVaultCAS",
+        "VaultCAS"
+      ],
+      "description": "Optimistic-concurrency writes to system_settings and project_settings tables.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/settings.py",
+          "caller": "SettingsService.apply_system_settings_in_session",
+          "status": "modeled",
+          "model": "VaultCAS"
+        },
+        {
+          "path": "src/polyweb/services/settings.py",
+          "caller": "SettingsService.cas_namespace_in_session",
+          "status": "modeled",
+          "model": "VaultCAS"
+        },
+        {
+          "path": "src/polyweb/services/settings.py",
+          "caller": "SettingsService.mutate_project_settings_document._op",
+          "status": "tracked_gap",
+          "model": "CacheAdminVaultCAS",
+          "reason": "Project settings transform CAS path (used by update_project_cache_models / update_project_models); not yet modeled."
+        },
+        {
+          "path": "src/polyweb/services/settings.py",
+          "caller": "SettingsService.update_project_settings.operation",
+          "status": "exempt",
+          "reason": "Non-vault project settings overrides (cannot alter cache_models_vault_revision or secret slots)."
+        },
+        {
+          "path": "src/polyweb/services/settings.py",
+          "caller": "SettingsService.apply_copy.operation",
+          "status": "exempt",
+          "reason": "Project settings copy excludes vault secrets and vault revisions."
+        },
+        {
+          "path": "src/polyweb/persistence/scoped.py",
+          "caller": "ScopedProjectSettings.compare_and_set",
+          "status": "exempt",
+          "reason": "Thin repository facade delegating to ProjectSettingsRepository.compare_and_set."
+        },
+        {
+          "path": "src/polyweb/services/project_routing.py",
+          "caller": "ProjectRoutingService.set.write",
+          "status": "exempt",
+          "reason": "Writes disjoint routing namespace; does not touch settings or cache vault state."
+        },
+        {
+          "path": "src/polyweb/services/project_routing.py",
+          "caller": "seed_legacy_orders.seed",
+          "status": "exempt",
+          "reason": "One-time legacy routing order seed in disjoint routing namespace."
+        }
+      ]
+    },
+    "create_slot_in_session": {
+      "models": [
+        "CacheAdminVaultCAS",
+        "VaultCAS",
+        "ParallelOAuthLifecycle"
+      ],
+      "description": "Creates an immutable encrypted secret slot inside a DB session.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/secret_slots.py",
+          "caller": "SecretSlotService.apply_plan_in_session",
+          "status": "modeled",
+          "model": "VaultCAS"
+        },
+        {
+          "path": "src/polyweb/services/secret_slots.py",
+          "caller": "_copy_forward",
+          "status": "modeled",
+          "model": "VaultCAS"
+        },
+        {
+          "path": "src/polyweb/services/credential_oauth.py",
+          "caller": "CredentialOAuthService.start.operation",
+          "status": "modeled",
+          "model": "ParallelOAuthLifecycle"
+        },
+        {
+          "path": "src/polyweb/services/credential_oauth.py",
+          "caller": "CredentialOAuthService._store_tokens",
+          "status": "modeled",
+          "model": "ParallelOAuthLifecycle"
+        },
+        {
+          "path": "src/polyweb/services/credentials.py",
+          "caller": "CredentialService._create_in_session",
+          "status": "exempt",
+          "reason": "Provider API-key credential slot namespace, disjoint from cache.* and oauth.* slots."
+        },
+        {
+          "path": "src/polyweb/services/credentials.py",
+          "caller": "CredentialService._rotate_in_session",
+          "status": "exempt",
+          "reason": "Provider API-key credential rotation in disjoint credential slot namespace."
+        },
+        {
+          "path": "src/polyweb/services/vault_keys.py",
+          "caller": "create_vault_key_in_session",
+          "status": "exempt",
+          "reason": "Legacy vault API-key slot creation in disjoint provider-key namespace."
+        }
+      ]
+    },
+    "tombstone_in_session": {
+      "models": [
+        "CacheAdminVaultCAS",
+        "VaultCAS",
+        "ParallelOAuthLifecycle"
+      ],
+      "description": "Tombstones an encrypted secret slot inside a DB session.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/secret_slots.py",
+          "caller": "SecretSlotService.apply_plan_in_session",
+          "status": "modeled",
+          "model": "VaultCAS"
+        },
+        {
+          "path": "src/polyweb/services/credential_oauth.py",
+          "caller": "CredentialOAuthService._tombstone_generation",
+          "status": "modeled",
+          "model": "ParallelOAuthLifecycle"
+        },
+        {
+          "path": "src/polyweb/services/credentials.py",
+          "caller": "CredentialService._retire_oauth_in_session",
+          "status": "tracked_gap",
+          "model": "ParallelOAuthLifecycle",
+          "reason": "Credential deletion/mode-switch tombstones OAuth slots directly alongside grant disconnect; keep aligned with ParallelOAuthLifecycle."
+        },
+        {
+          "path": "src/polyweb/services/credentials.py",
+          "caller": "CredentialService._delete_in_session",
+          "status": "exempt",
+          "reason": "Provider API-key credential deletion in disjoint credential slot namespace."
+        },
+        {
+          "path": "src/polyweb/services/credentials.py",
+          "caller": "CredentialService._rotate_in_session",
+          "status": "exempt",
+          "reason": "Provider API-key credential rotation in disjoint credential slot namespace."
+        }
+      ]
+    },
+    "begin_connect": {
+      "models": [
+        "ParallelOAuthLifecycle"
+      ],
+      "description": "Starts a Parallel OAuth device authorization grant.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/credential_oauth.py",
+          "caller": "CredentialOAuthService.start.operation",
+          "status": "modeled",
+          "model": "ParallelOAuthLifecycle"
+        }
+      ]
+    },
+    "record_tokens": {
+      "models": [
+        "ParallelOAuthLifecycle"
+      ],
+      "description": "CAS-commits OAuth tokens and advances token_generation.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/credential_oauth.py",
+          "caller": "CredentialOAuthService._store_tokens",
+          "status": "modeled",
+          "model": "ParallelOAuthLifecycle"
+        }
+      ]
+    },
+    "mark_refresh_failed": {
+      "models": [
+        "ParallelOAuthLifecycle"
+      ],
+      "description": "Marks an OAuth grant refresh_failed and bumps token_generation.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/credential_oauth.py",
+          "caller": "CredentialOAuthService._mark_refresh_failed.operation",
+          "status": "modeled",
+          "model": "ParallelOAuthLifecycle"
+        }
+      ]
+    },
+    "disconnect": {
+      "models": [
+        "ParallelOAuthLifecycle"
+      ],
+      "description": "Disconnects an OAuth grant and advances token_generation.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/credential_oauth.py",
+          "caller": "CredentialOAuthService.disconnect.operation",
+          "status": "modeled",
+          "model": "ParallelOAuthLifecycle"
+        },
+        {
+          "path": "src/polyweb/services/credential_oauth.py",
+          "caller": "CredentialOAuthService._end_flow.operation",
+          "status": "modeled",
+          "model": "ParallelOAuthLifecycle"
+        },
+        {
+          "path": "src/polyweb/services/oauth_flow_guard.py",
+          "caller": "_end",
+          "status": "modeled",
+          "model": "ParallelOAuthLifecycle"
+        },
+        {
+          "path": "src/polyweb/services/credentials.py",
+          "caller": "CredentialService._retire_oauth_in_session",
+          "status": "tracked_gap",
+          "model": "ParallelOAuthLifecycle",
+          "reason": "Credential retirement disconnects OAuth grant directly inside credential mutation transaction."
+        },
+        {
+          "path": "src/polyweb/services/vault_keys.py",
+          "caller": "VaultOAuthService.disconnect.operation",
+          "status": "exempt",
+          "reason": "Explicitly excluded in ParallelOAuthLifecycle assumptions (legacy vault OAuth pre-commit revocation path)."
+        },
+        {
+          "path": "src/polyweb/services/vault_keys.py",
+          "caller": "VaultKeyService.delete",
+          "status": "exempt",
+          "reason": "Delegates to VaultOAuthService.disconnect on legacy vault key deletion."
+        },
+        {
+          "path": "src/polyweb/routers/vault_keys.py",
+          "caller": "disconnect_oauth",
+          "status": "exempt",
+          "reason": "Thin HTTP transport delegating to VaultOAuthService.disconnect."
+        }
+      ]
+    },
+    "reserve_attempt": {
+      "models": [
+        "ExecutionBudgetFailover"
+      ],
+      "description": "Reserves native rate/concurrency/funds capacity in LimitRepository.",
+      "callers": [
+        {
+          "path": "src/polyweb/persistence/limit_repository.py",
+          "caller": "LimitRepository.reserve_strict",
+          "status": "modeled",
+          "model": "ExecutionBudgetFailover"
+        },
+        {
+          "path": "src/polyweb/services/provider_limits.py",
+          "caller": "ProviderLimitsService.admit_attempt",
+          "status": "modeled",
+          "model": "ExecutionBudgetFailover"
+        },
+        {
+          "path": "src/polyweb/services/users.py",
+          "caller": "AuthService.login",
+          "status": "exempt",
+          "reason": "Auth login brute-force limiter; unrelated to provider execution capacity or funds."
+        }
+      ]
+    },
+    "reserve_with_window": {
+      "models": [
+        "ExecutionBudgetFailover"
+      ],
+      "description": "Reserves shared pool budget inside a time window.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/execution.py",
+          "caller": "_AttemptSeam._commit_budget",
+          "status": "modeled",
+          "model": "ExecutionBudgetFailover"
+        },
+        {
+          "path": "src/polyweb/services/pool_budget.py",
+          "caller": "reserve",
+          "status": "modeled",
+          "model": "ExecutionBudgetFailover"
+        }
+      ]
+    },
+    "pre_dispatch_sync": {
+      "models": [
+        "ExecutionBudgetFailover"
+      ],
+      "description": "Unified fast-path BEGIN IMMEDIATE native + budget + fenced dispatch admission.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/execution_capacity.py",
+          "caller": "try_fast_dispatch",
+          "status": "modeled",
+          "model": "ExecutionBudgetFailover"
+        }
+      ]
+    },
+    "settle_success_sync": {
+      "models": [
+        "ExecutionBudgetFailover"
+      ],
+      "description": "Unified fast-path BEGIN IMMEDIATE finalize + budget + dispatch settlement.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/monitoring.py",
+          "caller": "_try_fast_settle_success",
+          "status": "modeled",
+          "model": "ExecutionBudgetFailover"
+        }
+      ]
+    },
+    "record_dispatch": {
+      "models": [
+        "ExecutionBudgetFailover"
+      ],
+      "description": "Records fenced execution-authority dispatch grant.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/execution.py",
+          "caller": "_AttemptSeam._record_dispatch",
+          "status": "modeled",
+          "model": "ExecutionBudgetFailover"
+        },
+        {
+          "path": "src/polyweb/services/execution_authority.py",
+          "caller": "ExecutionAuthority.record_dispatch",
+          "status": "modeled",
+          "model": "ExecutionBudgetFailover"
+        }
+      ]
+    },
+    "reserve_strict": {
+      "models": [
+        "StrictDispatchRelease"
+      ],
+      "description": "Creates a strict parent dispatch reservation (d0).",
+      "callers": [
+        {
+          "path": "src/polyweb/services/execution.py",
+          "caller": "_AttemptSeam._admit",
+          "status": "modeled",
+          "model": "StrictDispatchRelease"
+        }
+      ]
+    },
+    "charge_strict_dispatch": {
+      "models": [
+        "StrictDispatchRelease"
+      ],
+      "description": "Charges a strict retry child dispatch (#d<n>).",
+      "callers": [
+        {
+          "path": "src/polyweb/persistence/limit_repository.py",
+          "caller": "LimitRepository._dispatch_charger.charge",
+          "status": "modeled",
+          "model": "StrictDispatchRelease"
+        }
+      ]
+    },
+    "complete_dispatch": {
+      "models": [
+        "StrictDispatchRelease"
+      ],
+      "description": "Marks a strict dispatch as sent/completed so unsent release cannot delete it.",
+      "callers": [
+        {
+          "path": "src/polyweb/persistence/limit_repository.py",
+          "caller": "LimitRepository._dispatch_completion.complete",
+          "status": "modeled",
+          "model": "StrictDispatchRelease"
+        },
+        {
+          "path": "src/polyweb/services/execution_capacity.py",
+          "caller": "_AttemptCapacity.complete_dispatch",
+          "status": "modeled",
+          "model": "StrictDispatchRelease"
+        }
+      ]
+    },
+    "release_strict": {
+      "models": [
+        "StrictDispatchRelease"
+      ],
+      "description": "Releases an unsent strict dispatch (child #d<n> or parent d0).",
+      "callers": [
+        {
+          "path": "src/polyweb/persistence/limit_repository.py",
+          "caller": "LimitRepository._dispatch_release.release",
+          "status": "modeled",
+          "model": "StrictDispatchRelease"
+        },
+        {
+          "path": "src/polyweb/services/execution_capacity.py",
+          "caller": "_release_strict_reservation",
+          "status": "modeled",
+          "model": "StrictDispatchRelease"
+        }
+      ]
+    },
+    "settle_strict": {
+      "models": [
+        "StrictDispatchRelease"
+      ],
+      "description": "Finalizes a strict reservation and its child dispatches.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/execution_capacity.py",
+          "caller": "_AttemptCapacity.settle",
+          "status": "modeled",
+          "model": "StrictDispatchRelease"
+        }
+      ]
+    },
+    "purge_expired_attempts": {
+      "models": [
+        "StrictDispatchRelease"
+      ],
+      "description": "Purges expired rate attempts while preserving active windows and open reservations.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/rate_attempt_purge.py",
+          "caller": "RateAttemptPurgeService.run",
+          "status": "modeled",
+          "model": "StrictDispatchRelease"
+        }
+      ]
+    },
+    "purge_expired_rate_attempts": {
+      "models": [
+        "StrictDispatchRelease"
+      ],
+      "description": "SQLite implementation of expired rate-attempt purge.",
+      "callers": [
+        {
+          "path": "src/polyweb/persistence/limit_repository.py",
+          "caller": "LimitRepository.purge_expired_attempts",
+          "status": "modeled",
+          "model": "StrictDispatchRelease"
+        }
+      ]
+    },
+    "observe_rate": {
+      "models": [
+        "CircuitBreakerRateLimit"
+      ],
+      "description": "Persists scoped provider rate-window / vendor 429 cooldown observations.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/rate_limits.py",
+          "caller": "RateLimitService.observe",
+          "status": "modeled",
+          "model": "CircuitBreakerRateLimit"
+        },
+        {
+          "path": "src/polyweb/services/rate_limits.py",
+          "caller": "RateLimitService.record_vendor_cooldown",
+          "status": "modeled",
+          "model": "CircuitBreakerRateLimit"
+        }
+      ]
+    },
+    "SingleFlightCoalescer": {
+      "models": [
+        "CacheSingleFlightCoalescing"
+      ],
+      "description": "Instantiates leader/follower singleflight request coalescing.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/cache_service.py",
+          "caller": "CacheService.__init__",
+          "status": "modeled",
+          "model": "CacheSingleFlightCoalescing"
+        },
+        {
+          "path": "src/polyweb/services/oauth_refresh.py",
+          "caller": "<module>",
+          "status": "exempt",
+          "reason": "In-process OAuth refresh coalescing; separate protocol from CacheService L1/L3 write-through."
+        }
+      ]
+    },
+    "record_usage_batch": {
+      "models": [
+        "CacheTelemetryFlushLifecycle"
+      ],
+      "description": "Persists batched telemetry usage rows to polyweb.db.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/cache_telemetry.py",
+          "caller": "CacheTelemetryBatcher._persist_records",
+          "status": "modeled",
+          "model": "CacheTelemetryFlushLifecycle"
+        }
+      ]
+    },
+    "record_events_batch": {
+      "models": [
+        "CacheTelemetryFlushLifecycle"
+      ],
+      "description": "Persists batched cache events to polyweb-cache.db.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/cache_telemetry.py",
+          "caller": "CacheTelemetryBatcher._persist_records",
+          "status": "modeled",
+          "model": "CacheTelemetryFlushLifecycle"
+        },
+        {
+          "path": "src/polyweb/persistence/cache/sqlite_store.py",
+          "caller": "SQLiteCacheStore.record_events_batch",
+          "status": "exempt",
+          "reason": "Internal thread-executor bridge inside SQLiteCacheStore."
+        }
+      ]
+    },
+    "touch_exact_batch": {
+      "models": [
+        "CacheTelemetryFlushLifecycle"
+      ],
+      "description": "Persists coalesced L1 exact-hit touch updates.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/cache_telemetry.py",
+          "caller": "CacheTelemetryBatcher._persist_touches",
+          "status": "modeled",
+          "model": "CacheTelemetryFlushLifecycle"
+        }
+      ]
+    },
+    "touch_document_batch": {
+      "models": [
+        "CacheTelemetryFlushLifecycle"
+      ],
+      "description": "Persists coalesced L3 document-hit touch updates.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/cache_telemetry.py",
+          "caller": "CacheTelemetryBatcher._persist_touches",
+          "status": "modeled",
+          "model": "CacheTelemetryFlushLifecycle"
+        }
+      ]
+    },
+    "put_exact": {
+      "models": [
+        "CacheMultiStoreLifecycle"
+      ],
+      "description": "Writes monotonic entry_version L1 cache row (respecting pinned=0).",
+      "callers": [
+        {
+          "path": "src/polyweb/services/cache_service.py",
+          "caller": "CacheService._write_search",
+          "status": "modeled",
+          "model": "CacheMultiStoreLifecycle"
+        }
+      ]
+    },
+    "delete_exact_by_key": {
+      "models": [
+        "CacheMultiStoreLifecycle"
+      ],
+      "description": "Version-checked deletion of L1 exact cache entry.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/cache_semantic.py",
+          "caller": "SemanticCacheEngine._reclassify_entry",
+          "status": "modeled",
+          "model": "CacheMultiStoreLifecycle"
+        }
+      ]
+    },
+    "update_exact_classification": {
+      "models": [
+        "CacheMultiStoreLifecycle"
+      ],
+      "description": "Version-checked L1 classification update (and REALTIME sidecar cleanup).",
+      "callers": [
+        {
+          "path": "src/polyweb/services/cache_semantic.py",
+          "caller": "SemanticCacheEngine._reclassify_entry",
+          "status": "modeled",
+          "model": "CacheMultiStoreLifecycle"
+        }
+      ]
+    },
+    "set_entry_pinned": {
+      "models": [
+        "CacheMultiStoreLifecycle"
+      ],
+      "description": "Toggles L1 cache entry pinned flag without bumping entry_version.",
+      "callers": [
+        {
+          "path": "src/polyweb/persistence/cache/sqlite_store.py",
+          "caller": "SQLiteCacheStore.set_entry_pinned",
+          "status": "modeled",
+          "model": "CacheMultiStoreLifecycle"
+        },
+        {
+          "path": "src/polyweb/routers/cache_projects.py",
+          "caller": "pin_project_cache_entry_route",
+          "status": "modeled",
+          "model": "CacheMultiStoreLifecycle"
+        }
+      ]
+    },
+    "upsert_pointer": {
+      "models": [
+        "CacheMultiStoreLifecycle"
+      ],
+      "description": "Upserts L2 semantic vector pointer with version guard.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/cache_semantic.py",
+          "caller": "SemanticCacheEngine._upsert_guarded",
+          "status": "modeled",
+          "model": "CacheMultiStoreLifecycle"
+        }
+      ]
+    },
+    "delete_if_version": {
+      "models": [
+        "CacheMultiStoreLifecycle"
+      ],
+      "description": "Version-fenced L2 semantic vector delete (prevents stale delete of newer version).",
+      "callers": [
+        {
+          "path": "src/polyweb/services/cache_semantic.py",
+          "caller": "SemanticCacheEngine._reclassify_entry",
+          "status": "modeled",
+          "model": "CacheMultiStoreLifecycle"
+        },
+        {
+          "path": "src/polyweb/services/cache_semantic.py",
+          "caller": "SemanticCacheEngine._upsert_guarded",
+          "status": "modeled",
+          "model": "CacheMultiStoreLifecycle"
+        }
+      ]
+    },
+    "create_backup": {
+      "models": [
+        "ReleaseUpdater"
+      ],
+      "description": "Creates pre-cutover release backup checkpoint under host lock.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/release_updater.py",
+          "caller": "ReleaseUpdater._execute_step",
+          "status": "modeled",
+          "model": "ReleaseUpdater"
+        }
+      ]
+    },
+    "restore_backup": {
+      "models": [
+        "ReleaseUpdater"
+      ],
+      "description": "Restores pre-exposure backup checkpoint (forbidden once mayHaveAdmittedWrites is durable).",
+      "callers": [
+        {
+          "path": "src/polyweb/services/release_updater.py",
+          "caller": "ReleaseUpdater._rollback_step",
+          "status": "modeled",
+          "model": "ReleaseUpdater"
+        }
+      ]
+    }
+  }
+}

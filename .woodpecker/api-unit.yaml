@@ -58,6 +58,7 @@ steps:
             uv run --no-sync ty check \
             scripts/ci/upload_gitea.py scripts/ci/fetch_crap_coverage.py scripts/ci/backend_coverage.py \
             scripts/ci/check_file_length.py scripts/ci/check_layer_boundaries.py \
+            scripts/ci/check_formal_drift.py \
             scripts/ci/check_pr_size.py scripts/ci/check_agent_context_budget.py \
             scripts/ci/check_required_ci.py
           check_bg file-length test_reports/lint/python-file-lengths.txt \
@@ -66,6 +67,9 @@ steps:
           check_bg layer-boundaries test_reports/lint/python-layer-boundaries.txt \
             uv run --no-sync python scripts/ci/check_layer_boundaries.py \
             --json-out test_reports/lint/python-layer-boundaries.json
+          check_bg formal-drift test_reports/lint/formal-drift.txt \
+            uv run --no-sync python scripts/ci/check_formal_drift.py \
+            --json-out test_reports/lint/formal-drift.json
           if [ "$${CI_COMMIT_BRANCH:-}" != "main" ]; then
             pr_size_flags="--fetch-base"
             if [ "$${PR_SIZE_ALLOW_LARGE:-0}" = "1" ]; then

@@ -1,7 +1,7 @@
 # Strict Multi-Dispatch Reservation & Unsent Release
 
-- **Spec:** [`formal/tla/StrictDispatchRelease.tla`](StrictDispatchRelease.tla) ([`.cfg`](StrictDispatchRelease.cfg))
-- **Mutants:** [`formal/tla/StrictDispatchReleaseMutant.tla`](StrictDispatchReleaseMutant.tla) ([`.cfg`](StrictDispatchReleaseMutant.cfg)), [`formal/tla/StrictDispatchReleasePurgeMutant.tla`](StrictDispatchReleasePurgeMutant.tla) ([`.cfg`](StrictDispatchReleasePurgeMutant.cfg)), [`formal/tla/StrictDispatchReleaseWindowMutant.tla`](StrictDispatchReleaseWindowMutant.tla) ([`.cfg`](StrictDispatchReleaseWindowMutant.cfg))
+- **Spec:** [`formal/tla/execution/StrictDispatchRelease.tla`](StrictDispatchRelease.tla) ([`.cfg`](StrictDispatchRelease.cfg))
+- **Mutants:** [`formal/tla/execution/StrictDispatchReleaseMutant.tla`](StrictDispatchReleaseMutant.tla) ([`.cfg`](StrictDispatchReleaseMutant.cfg)), [`formal/tla/execution/StrictDispatchReleasePurgeMutant.tla`](StrictDispatchReleasePurgeMutant.tla) ([`.cfg`](StrictDispatchReleasePurgeMutant.cfg)), [`formal/tla/execution/StrictDispatchReleaseWindowMutant.tla`](StrictDispatchReleaseWindowMutant.tla) ([`.cfg`](StrictDispatchReleaseWindowMutant.cfg))
 - **TLC result:** `PASS` — all 8 invariants (`TypeOK`, `SentDebitsSurvive`, `UnsentReleasedRowsVanish`, `ReleasedAdmissionImpliesNoSentDispatch`, `ConcurrencyHoldExact`, `WindowCountsOnlySentDebits`, `ReservedParentRowSurvivesPurge`, `PurgeRespectsActiveWindow`) verified across **7,163 distinct states** (30,140 generated) with zero violations; all 3 mutants **KILLED**.
 
 ## Covered Code

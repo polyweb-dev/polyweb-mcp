@@ -2,7 +2,7 @@
 
 Coalesces L1/L3 hit-count touches and micro-batches cache events and zero-unit
 usage rows behind one serialized ``_flush_lock``. Shutdown and serialization
-invariants are verified by ``formal/tla/CacheTelemetryFlushLifecycle.tla``.
+invariants are verified by ``formal/tla/cache/CacheTelemetryFlushLifecycle.tla``.
 """
 
 from __future__ import annotations
