@@ -165,7 +165,7 @@ class _BindingBase(ca.AdminBaseModel):
     deployment_mode: DeploymentMode = "custom"
     provider_preset: ProviderPresetId = "custom"
     backend: ModelProtocol = "none"
-    base_url: ca.EndpointUrl = None
+    base_url: ca.ModelEndpointUrl = None
     model: ca.OptionalModelId = None
     dimensions: py.StrictInt | None = py.Field(default=None, ge=64, le=4096)
     timeout_ms: py.StrictInt = py.Field(default=5000, ge=100, le=60000)
