@@ -95,6 +95,9 @@ class Settings(BaseSettings):
     http_max_connections: int = Field(default=200, gt=0)
     http_max_keepalive_connections: int = Field(default=100, gt=0)
     user_agent: str = "Polyweb/0.1"
+    # Ceiling on search result text per response (snippets plus metadata text);
+    # a request's max_chars_total can only lower it (POLYWEBMCP-84).
+    search_max_chars_total: int = Field(default=200_000, ge=1)
     encryption_key: SecretStr | None = Field(default=None, repr=False)
     encryption_key_file: Path = DEFAULT_KEY_FILE
     encryption_retired_key_files: list[Path] = Field(default_factory=list)
