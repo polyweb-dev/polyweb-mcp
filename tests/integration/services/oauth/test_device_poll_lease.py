@@ -14,13 +14,18 @@ import pytest
 
 from polyweb.models.schema_enums import OAuthGrantStatus
 from polyweb.services import credential_oauth
-from polyweb.services.parallel_oauth import DeviceCodeExpired, ParallelOAuthClient
+from polyweb.services.parallel_oauth import (
+    DeviceAuthorizationPending,
+    DeviceCodeExpired,
+    DeviceSlowDown,
+    ParallelOAuthClient,
+)
 
 
 class _GatedVendor:
     """Hold the first poll at the vendor; any later poll finds the code consumed."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, second_error=DeviceCodeExpired) -> None:
         self.calls = 0
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
@@ -28,7 +33,9 @@ class _GatedVendor:
 
         async def poll_token(client, client_id, device_code, client_secret=None):
             self.calls += 1
-            if self.calls > 1:
+            if self.calls == 2:
+                raise second_error("device grant rejected")
+            if self.calls > 2:
                 raise DeviceCodeExpired("device grant rejected")
             self.entered.set()
             await self.release.wait()
@@ -58,7 +65,10 @@ async def test_concurrent_poll_cannot_kill_an_approved_flow(oauth_case, monkeypa
     await case.assert_no_leaks()
 
 
-async def test_reclaimed_lease_cannot_kill_an_approved_flow(oauth_case, monkeypatch):
+@pytest.mark.parametrize(
+    "second_error", [DeviceCodeExpired, DeviceAuthorizationPending, DeviceSlowDown]
+)
+async def test_reclaimed_lease_cannot_kill_an_approved_flow(oauth_case, monkeypatch, second_error):
     """The lease lapses while its holder is still redeeming the device code.
 
     A wall-clock jump, a scheduling pause, or a slow vendor-client teardown can
@@ -70,7 +80,7 @@ async def test_reclaimed_lease_cannot_kill_an_approved_flow(oauth_case, monkeypa
 
     case = oauth_case
     case.stub.poll_script = ["success"]
-    vendor = _GatedVendor(monkeypatch)
+    vendor = _GatedVendor(monkeypatch, second_error)
     await case.start()
 
     first = asyncio.create_task(case.poll())
@@ -80,6 +90,11 @@ async def test_reclaimed_lease_cannot_kill_an_approved_flow(oauth_case, monkeypa
     second = await case.poll()
     assert second.status is OAuthGrantStatus.PENDING
     assert vendor.calls == 2
+
+    case.clock[0] += timedelta(seconds=second.interval)
+    third = await case.poll()
+    assert third.status is OAuthGrantStatus.PENDING
+    assert vendor.calls == 3
 
     vendor.release.set()
     assert (await first).status is OAuthGrantStatus.CONNECTED
