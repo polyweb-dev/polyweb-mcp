@@ -149,6 +149,7 @@ describe("ProjectUsagePage", () => {
     expect(stat("Live upstream calls")).toHaveTextContent("Estimated ~$0.08 spent")
     expect(stat("Estimated cache savings")).toHaveTextContent("$0.05")
     expect(stat("Cache speed")).toHaveTextContent("17.5x faster")
+    expect(stat("Cache speed")).toHaveTextContent("12 ms hit vs 210 ms live")
 
     await user.click(within(screen.getByRole("group", { name: "Usage time window" })).getByRole("button", { name: "7d" }))
     await waitFor(() => expect(urls(stub, USAGE_PATH)).toContain(`${USAGE_PATH}?window=7d`))
@@ -201,6 +202,20 @@ describe("ProjectUsagePage", () => {
     expect(urls(adminStub, CACHE_PATH)).toEqual([`${CACHE_PATH}?window=30d`])
     expect(stat("Processed calls")).toHaveTextContent("19")
     expect(stat("Cache hits")).toHaveTextContent("No cache figures for this view")
+  })
+
+  it("shows <1 ms in Cache speed captions when average hit latency is sub-millisecond", async () => {
+    installFetchStub((req) => {
+      if (req.url.startsWith(CACHE_PATH)) {
+        return ok(metricsPayload({ avg_hit_latency_ms: 0.58, avg_miss_latency_ms: 37.2, speedup_factor: 64.1 }))
+      }
+      if (req.url.startsWith(USAGE_PATH)) return ok(dashboardPayload())
+      return err(404, null)
+    })
+    render(page(PROJECT_ALPHA_ID))
+
+    await waitFor(() => expect(stat("Cache speed")).toHaveTextContent("64.1x faster"))
+    expect(stat("Cache speed")).toHaveTextContent("<1 ms hit vs 37 ms live")
   })
 
   it("shows free for zero-priced calls and not reported for unknown prices", async () => {

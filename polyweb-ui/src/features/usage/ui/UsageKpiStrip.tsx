@@ -8,6 +8,7 @@ import { Stat, type StatProps } from "@/shared/ui/Stat"
 import { formatMetric, type UsageCacheState } from "../model/usageDashboard"
 
 const num = (n: number): string => n.toLocaleString("en-US")
+const hitLatency = (ms: number): string => (ms > 0 && ms < 1 ? "<1 ms" : formatLatency(ms))
 const NO_CACHE = "No cache figures for this view"
 const LOADING_CACHE = "Loading cache figures…"
 
@@ -26,8 +27,9 @@ function speedStat(state: UsageCacheState): StatProps {
   if (state.status !== "ready") return pendingCacheStat("Cache speed", state)
   const d = state.data
   if (d.totalHits === 0) return { label: "Cache speed", value: "—", detail: "Waiting for cache hits" }
-  const value = d.speedupFactor !== null && d.speedupFactor >= 1 ? `${d.speedupFactor.toFixed(1)}x faster` : formatLatency(d.avgHitLatencyMs)
-  const detail = d.avgMissLatencyMs > 0 ? `${formatLatency(d.avgHitLatencyMs)} hit vs ${formatLatency(d.avgMissLatencyMs)} live` : `${formatLatency(d.avgHitLatencyMs)} average hit`
+  const hit = hitLatency(d.avgHitLatencyMs)
+  const value = d.speedupFactor !== null && d.speedupFactor >= 1 ? `${d.speedupFactor.toFixed(1)}x faster` : hit
+  const detail = d.avgMissLatencyMs > 0 ? `${hit} hit vs ${formatLatency(d.avgMissLatencyMs)} live` : `${hit} average hit`
   return { label: "Cache speed", value, detail }
 }
 
