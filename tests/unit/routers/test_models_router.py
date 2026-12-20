@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -174,8 +175,36 @@ async def test_models_router_happy_paths_conflicts_and_secret_scrubbing(
         assert r_sys.status_code == 200
         data_sys = r_sys.json()
         assert data_sys["revision"] == 2
+        assert isinstance(data_sys["allow_private_endpoints"], bool)
         assert len(data_sys["presets"]) == len(mr.MODEL_PROVIDER_PRESETS)
 
+    # Verify unified POLYWEB_ALLOW_PRIVATE_ENDPOINTS + legacy cache alias propagation to service.
+    seen_priv: list[bool] = []
+    orig_init = model_registry.ModelRegistryService.__init__
+
+    def _capture_init(self: model_registry.ModelRegistryService, *a: Any, **kw: Any) -> None:
+        seen_priv.append(bool(kw.get("allow_private_endpoints")))
+        orig_init(self, *a, **kw)
+
+    monkeypatch.setattr(model_registry.ModelRegistryService, "__init__", _capture_init)
+    async with _cli(app) as cli:
+        for state_attr, val, exp in (
+            ("allow_private_endpoints", False, False),
+            ("allow_private_endpoints", True, True),
+            ("cache_allow_private_endpoints", True, True),
+        ):
+            for k in ("allow_private_endpoints", "cache_allow_private_endpoints"):
+                if hasattr(app.state, k):
+                    delattr(app.state, k)
+            setattr(app.state, state_attr, val)
+            assert (await cli.get(_SYS_CFG)).status_code == 200
+            assert seen_priv[-1] is exp
+        for k in ("allow_private_endpoints", "cache_allow_private_endpoints"):
+            if hasattr(app.state, k):
+                delattr(app.state, k)
+    monkeypatch.setattr(model_registry.ModelRegistryService, "__init__", orig_init)
+
+    async with _cli(app) as cli:
         r_put = await cli.put(
             _SYS_CFG, json={"expected_revision": 2, "allow_private_endpoints": False}
         )
