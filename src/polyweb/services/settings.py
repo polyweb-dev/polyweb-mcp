@@ -42,7 +42,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from polyweb.adapters.cache_classifier import DEFAULT_OPENROUTER_BASE_URL
 from polyweb.configuration.config import Settings, get_settings
 from polyweb.infrastructure.encrypted_store import SecretSlotConflict, has_active_secret_slot_row
-from polyweb.models.cache import EffectiveCachePolicy, cache_endpoint_origin
+from polyweb.models.cache import (
+    EffectiveCachePolicy,
+    cache_endpoint_origin,
+    validate_cache_endpoint_url,
+)
 from polyweb.models.projects import (
     DEFAULT_INSTALLATION_ACCOUNT_ID,
     CredentialOwnerScope,
@@ -327,17 +331,17 @@ def _stored_raw_cache_origin(stored: StoredSettings, slot: str) -> tuple[bool, s
     if not isinstance(raw_cache, dict):
         return False, None
     raw_url = raw_cache.get(_CACHE_SLOTS[slot])
-    if raw_url is None:
-        return True, cache_endpoint_origin(
-            DEFAULT_OPENROUTER_BASE_URL if slot == "classifier" else None
-        )
-    if not isinstance(raw_url, str):
+    if raw_url is not None and not isinstance(raw_url, str):
         return False, None
-    if not raw_url.strip():
+    try:
+        validated = validate_cache_endpoint_url(raw_url, allow_private=True)
+    except ValueError:
+        return False, None
+    if validated is None:
         return True, cache_endpoint_origin(
             DEFAULT_OPENROUTER_BASE_URL if slot == "classifier" else None
         )
-    origin = cache_endpoint_origin(raw_url)
+    origin = cache_endpoint_origin(validated)
     return origin is not None, origin
 
 
@@ -362,9 +366,12 @@ async def _guard_unbumped_cache_origins(
 ) -> None:
     if current is None and stored is None:
         return
+    revision_known, _ = _stored_vault_revision_info(stored)
     for slot in _CACHE_SLOTS:
         known, prev_origin = _previous_cache_origin(current, stored, slot)
-        changed = not known or prev_origin != _cache_slot_origin(incoming, slot)
+        changed = (
+            not revision_known or not known or prev_origin != _cache_slot_origin(incoming, slot)
+        )
         if changed and await has_active_secret_slot_row(session, f"cache.{slot}.r{vault_rev}"):
             raise SettingsValidationError(
                 f"changing cache {slot} endpoint origin with an active vault secret "
@@ -372,12 +379,28 @@ async def _guard_unbumped_cache_origins(
             )
 
 
+def _stored_vault_revision_info(stored: StoredSettings | None) -> tuple[bool, int]:
+    """Return ``(trusted, vault_revision)`` from a raw stored document."""
+
+    if stored is None:
+        return True, 0
+    cache = stored.document.get("cache")
+    if cache is None:
+        return stored.schema_version < SETTINGS_SCHEMA_VERSION, 0
+    if not isinstance(cache, dict):
+        return False, 0
+    if "vault_revision" not in cache:
+        return stored.schema_version < SETTINGS_SCHEMA_VERSION, 0
+    raw = cache["vault_revision"]
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+        return True, raw
+    return False, 0
+
+
 def _stored_vault_revision(stored: StoredSettings | None) -> int:
     """Recover a valid non-negative ``cache.vault_revision`` from a raw stored document."""
 
-    cache = stored.document.get("cache") if stored is not None else None
-    raw = cache.get("vault_revision") if isinstance(cache, dict) else None
-    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0 else 0
+    return _stored_vault_revision_info(stored)[1]
 
 
 def _next_system_cache(

@@ -1045,5 +1045,63 @@ async def test_foundation_vault_cas_invariants_multi_ns_tx_and_pre_encryption(
                 admin,
                 SystemSettingsUpdate(expected_revision=8, cache=idn_cfg),
             )
+        # B1-R2: corrupt or Pydantic-coerced vault_revision (including missing in v4) with
+        # matching URL fails closed when target r0 slot is active.
+        rev_cursor = 8
+        for bad_cache_doc in (
+            {"qdrant_url": "https://strasse.example:6333", "vault_revision": "bad"},
+            {"qdrant_url": "https://strasse.example:6333", "vault_revision": False},
+            {"qdrant_url": "https://strasse.example:6333", "vault_revision": "0"},
+            {"qdrant_url": "https://strasse.example:6333", "vault_revision": None},
+            {"qdrant_url": "https://strasse.example:6333"},
+        ):
+            async with boot.repository.session() as session:
+                assert await SystemSettingsRepository(session).compare_and_set(
+                    namespace=SETTINGS_NAMESPACE,
+                    schema_version=SETTINGS_SCHEMA_VERSION,
+                    document={"cache": bad_cache_doc},
+                    expected_revision=rev_cursor,
+                )
+                await session.commit()
+            rev_cursor += 1
+            with pytest.raises(SettingsValidationError, match="active vault secret"):
+                await service.update_system_settings(
+                    admin,
+                    SystemSettingsUpdate(expected_revision=rev_cursor, cache=idn_cfg),
+                )
+        # Control-only raw classifier_base_url fails closed when cache.classifier.r3 is active,
+        # whereas legacy v3 row without cache.vault_revision stays trusted at r0.
+        await store.set("cache.classifier.r3", "sk-clf-r3")
+        async with boot.repository.session() as session:
+            assert await SystemSettingsRepository(session).compare_and_set(
+                namespace=SETTINGS_NAMESPACE,
+                schema_version=SETTINGS_SCHEMA_VERSION,
+                document={
+                    "routing": {"max_attempts": 999},
+                    "cache": {"classifier_base_url": "\n\t", "vault_revision": 3},
+                },
+                expected_revision=rev_cursor,
+            )
+            await session.commit()
+        rev_cursor += 1
+        with pytest.raises(SettingsValidationError, match="active vault secret"):
+            await service.update_system_settings(
+                admin,
+                SystemSettingsUpdate(expected_revision=rev_cursor, cache=SystemCacheDefaults()),
+            )
+        async with boot.repository.session() as session:
+            assert await SystemSettingsRepository(session).compare_and_set(
+                namespace=SETTINGS_NAMESPACE,
+                schema_version=3,
+                document={"routing": {"max_attempts": 4}},
+                expected_revision=rev_cursor,
+            )
+            await session.commit()
+        rev_cursor += 1
+        legacy_ok = await service.update_system_settings(
+            admin,
+            SystemSettingsUpdate(expected_revision=rev_cursor, cache=SystemCacheDefaults()),
+        )
+        assert legacy_ok.revision == rev_cursor + 1 and legacy_ok.cache.vault_revision == 0
     finally:
         await boot.repository.close()

@@ -122,7 +122,7 @@ def _normalize_host(host: str) -> str | None:
     if not cleaned:
         return None
     if not cleaned.isascii():
-        cleaned = idna.encode(cleaned, uts46=True).decode("ascii")
+        cleaned = idna.encode(cleaned.lower()).decode("ascii")
     return cleaned.rstrip(".").lower() or None
 
 

@@ -425,7 +425,7 @@ async def _plan_proj(
             raise SettingsValidationError(f"{sl}_api_key requires an active project {sl} endpoint")
         ps = getattr(cur, f"cache_models_{sl}_vault_origin")
         pc = cm.cache_endpoint_origin(project_slot_url(cur.cache_models, sl))
-        chg = (ps != no) if ps is not None else (pc != no)
+        chg = (pc != no) or (ps is not None and ps != pc)
         old_n = project_vault_slot_name(pid, sl, vr)
         has = ps is not None
         if not has and chg and isinstance(store, _SessionSecretStore):

@@ -409,7 +409,7 @@ def _check_endpoint_host(host: str, *, allow_private: bool) -> None:
 def _normalize_host(raw_host: str) -> str:
     if not raw_host.isascii():
         try:
-            raw_host = idna.encode(raw_host, uts46=True).decode("ascii")
+            raw_host = idna.encode(raw_host.lower()).decode("ascii")
         except idna.IDNAError as exc:
             raise ValueError("cache endpoint URL hostname is invalid") from exc
     host = raw_host.rstrip(".").lower()
@@ -447,7 +447,7 @@ DEFAULT_CLASSIFIER_BASE_URL: Final[str] = "https://openrouter.ai"
 
 
 def cache_endpoint_origin_parts(url: str | None) -> tuple[str, str, int] | None:
-    """Return canonical ``(scheme, host, port)`` using IDNA 2008 (UTS #46), else ``None``."""
+    """Return canonical ``(scheme, host, port)`` using IDNA 2008 (``httpx``), else ``None``."""
     try:
         cleaned = validate_cache_endpoint_url(url, allow_private=True)
     except ValueError:

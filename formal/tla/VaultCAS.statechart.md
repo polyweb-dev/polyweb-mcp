@@ -22,9 +22,9 @@ stateDiagram-v2
 1. **`NoVaultDesyncOnCASConflict`**: Across every namespace (`cache`, `storage`, `models`), `nsVaultRev[ns] <= nsRev[ns]`, the active slot resolves to `KeyOf(ns, nsUrl[ns])` when a secret is expected (or `"none"` after clear/origin change), and no uncommitted future slots (`r > nsVaultRev[ns]`) exist after a 409 conflict or rollback.
 2. **`NoUnauthorizedVaultMutation`**: Read-only principals never commit or mutate any vault slot (`ReadOnlyAttempt` -> `denied`), and every vault mutation corresponds 1-to-1 with an authorized committed CAS transition.
 3. **`NoCrossEndpointSecretMismatch`**: Neither the split two-step runtime reader (`r_loaded`) nor same-origin probes (universally quantified over all `(ns, u)` in every reachable state) ever pair endpoint A's secret (or another namespace's secret) with endpoint B.
-4. **`NoSilentCrossNamespaceOverwrite`**: Cross-namespace commits (`storage+cache`, `models+cache`) observe `staleSibling` identically in both the faithful model and `VaultCASMutant`, verifying expected revisions on ALL target namespaces so a concurrent single-namespace edit is never silently overwritten without 409 Conflict (`staleCrossNsCommits = 0`).
+4. **`NoSilentCrossNamespaceOverwrite`**: Both `VaultCAS` and `VaultCASMutant` compute `staleSibling` in `AdminCommitAtomic`, while only the faithful model verifies expected revisions on ALL target namespaces so a concurrent single-namespace edit is never silently overwritten without 409 Conflict (`staleCrossNsCommits = 0`).
 
 ## Paired Mutants
 
-1. **`VaultCASMutant`** (`NoSilentCrossNamespaceOverwrite`): Differs from `VaultCAS` only in weakening the CAS guard to check `PrimaryNs(targets)` instead of all target namespaces, silently overwriting a concurrently modified `cache` sibling.
+1. **`VaultCASMutant`** (`NoSilentCrossNamespaceOverwrite`): Weakens the CAS guard to check only `PrimaryNs(targets)` (keeping all-target revision bounds and omitting reader/abort/read-only actions to stay minimal), silently overwriting a concurrently modified `cache` sibling.
 2. **`VaultCASUnpairedBumpMutant`** (`NoVaultDesyncOnCASConflict`): Allows a `noop_meta` write to increment `nsVaultRev` without running a vault slot hook, stranding active secrets on an unpopulated slot.
