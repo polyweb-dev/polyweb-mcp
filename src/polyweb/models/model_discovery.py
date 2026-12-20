@@ -39,7 +39,7 @@ class ModelDiscoveryRequest(ca.AdminBaseModel):
     capability: mr.CapabilitySlot
     provider_preset: mr.ProviderPresetId = "custom"
     deployment_mode: mr.DeploymentMode | None = None
-    base_url: ca.EndpointUrl = None
+    base_url: ca.ModelEndpointUrl = None
     api_key: ca.ApiKeySecret = None
     refresh: py.StrictBool = False
     project_id: UUID | None = None
@@ -72,7 +72,7 @@ class ModelConnectionTestRequest(ca.AdminBaseModel):
     provider_preset: mr.ProviderPresetId | None = None
     deployment_mode: mr.DeploymentMode | None = None
     backend: mr.ModelProtocol | None = None
-    base_url: ca.EndpointUrl = None
+    base_url: ca.ModelEndpointUrl = None
     model: ca.OptionalModelId = None
     dimensions: py.StrictInt | None = py.Field(default=None, ge=64, le=4096)
     timeout_ms: py.StrictInt | None = py.Field(default=None, ge=100, le=60000)
