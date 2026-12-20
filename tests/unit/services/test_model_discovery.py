@@ -389,6 +389,7 @@ async def test_ttl_cache_refresh_ssrf_blocking_and_vault_secret_isolation(
             h.repo, h.vault, _ADMIN, req, allow_private_endpoints=False, http_client=http
         )
         assert res.ok is False and res.error and "private" in res.error.lower()
+        assert "cache endpoint" not in res.error.lower()
         assert http_calls == 0 and vault_reads == 0
         assert "sk-inline-secret" not in res.error
         assert quote("sk-inline-secret+slash/99", safe="") not in res.error
@@ -640,6 +641,7 @@ async def test_discover_models_rbac_project_isolation_redirects_and_cache_keys(
         )
         assert blocked_priv.ok is False and blocked_priv.error is not None
         assert "private" in blocked_priv.error.lower()
+        assert "cache endpoint" not in blocked_priv.error.lower()
 
         # Redirect blocking, Content-Length cap, and invalid JSON handling.
         redir = await disc.discover_provider_models(

@@ -310,7 +310,7 @@ def _validate_target_inputs(
     preset_meta = mr.get_provider_preset(preset)
     raw_base = base_url if base_url is not None else preset_meta.base_url_for(capability)
     try:
-        valid_base = cm.validate_cache_endpoint_url(raw_base, allow_private=allow_priv)
+        valid_base = cm.validate_model_endpoint_url(raw_base, allow_private=allow_priv)
     except ValueError as exc:
         return _error_response(preset, capability, None, str(exc), secrets=secrets)
     if valid_base is None:
