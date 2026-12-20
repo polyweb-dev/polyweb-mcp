@@ -171,10 +171,9 @@ class _PollState:
     client_secret: SecretStr | None
     #: The lease this poll holds on the flow while it waits on the vendor.
     lease_id: str | None = None
-    #: TRUE when this poll took over a lapsed lease whose holder never released
-    #: it. That holder may still be completing, so this poll's ``invalid_grant``
-    #: cannot be read as "the device code expired" (POLYWEBMCP-76).
-    reclaimed: bool = False
+    #: A previous lease lapsed in this flow. Its holder may still be completing,
+    #: so this poll's invalid_grant cannot establish that the device code expired.
+    lease_lapsed: bool = False
 
 
 def _poll_timing_key(credential_id: UUID, generation: int) -> str:
@@ -190,6 +189,9 @@ class _PollTiming:
     lease_id: str | None = None
     lease_until: datetime | None = None
 
+    # Retain this for the generation even after the current lease is released.
+    lease_lapsed: bool = False
+
     def leased_at(self, now: datetime) -> bool:
         """Whether another poll still holds the flow at ``now``."""
 
@@ -202,6 +204,8 @@ class _PollTiming:
         if self.lease_id is not None and self.lease_until is not None:
             data["lease_id"] = self.lease_id
             data["lease_until"] = self.lease_until.isoformat()
+        if self.lease_lapsed:
+            data["lease_lapsed"] = True
         return json.dumps(data)
 
 
@@ -216,6 +220,7 @@ def _poll_timing(row: RuntimeSettingRow | None, interval: int) -> _PollTiming:
         interval=int(data["interval"]),
         lease_id=data.get("lease_id"),
         lease_until=None if lease_until is None else datetime.fromisoformat(lease_until),
+        lease_lapsed=data.get("lease_lapsed") is True,
     )
 
 
@@ -393,8 +398,8 @@ class CredentialOAuthService:
                     credential_id, target, state.grant, FLOW_ACCESS_DENIED, actor
                 )
             except DeviceCodeExpired:
-                if state.reclaimed:
-                    # We took over a lapsed lease, so its holder may still be
+                if state.lease_lapsed:
+                    # An earlier lease lapsed, so its holder may still be
                     # redeeming this single-use device code; our invalid_grant
                     # says nothing about the flow. Leave it pending -- it still
                     # ends on its own deadline.
@@ -540,11 +545,13 @@ class CredentialOAuthService:
             if remaining > 0:
                 return _status_read(credential_id, state.grant, interval=ceil(remaining))
         lease_id = uuid4().hex
+        lease_lapsed = timing.lease_lapsed or timing.lease_id is not None
         payload = _PollTiming(
             last_poll_at=now,
             interval=timing.interval,
             lease_id=lease_id,
             lease_until=now + timedelta(seconds=_POLL_LEASE_SECONDS),
+            lease_lapsed=lease_lapsed,
         ).dump()
         if row is None:
             session.add(RuntimeSettingRow(key=key, value_json=payload))
@@ -554,9 +561,7 @@ class CredentialOAuthService:
             state,
             flow=replace(state.flow, interval=timing.interval),
             lease_id=lease_id,
-            # Every orderly exit clears the lease, so a lease still recorded here
-            # lapsed under its holder rather than being handed over.
-            reclaimed=timing.lease_id is not None,
+            lease_lapsed=lease_lapsed,
         )
 
     async def _release_poll(
