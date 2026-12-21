@@ -107,11 +107,15 @@ async def test_account_credit_balance_text_plain_team_isolation_and_counters(
         "/v1/google/search", params={"query": "alpha"}, headers=_hdr(sc_keys["a"])
     )
     r2 = await client.get("/v1/google/search", params={"query": "beta"}, headers=_hdr(sc_keys["b"]))
+    r_aud = await client.get(
+        "/v1/tiktok/user/audience", params={"handle": "acme"}, headers=_hdr(sc_keys["a"])
+    )
     assert r1.json()["credits_remaining"] == 24999 and r1.json()["credits_charged"] == 1
     assert r2.json()["credits_remaining"] == 24998 and r2.json()["credits_charged"] == 1
+    assert r_aud.json()["credits_remaining"] == 24972 and r_aud.json()["credits_charged"] == 26
 
     bal_b = await client.get("/v1/account/credit-balance", headers=_hdr(sc_keys["b"]))
-    assert json.loads(bal_b.text)["creditCount"] == 24998
+    assert json.loads(bal_b.text)["creditCount"] == 24972
 
     bal_c = await client.get("/v1/account/credit-balance", headers=_hdr(sc_keys["c"]))
     assert json.loads(bal_c.text)["creditCount"] == 100
@@ -119,7 +123,7 @@ async def test_account_credit_balance_text_plain_team_isolation_and_counters(
         "/v1/google/search", params={"query": "gamma"}, headers=_hdr(sc_keys["c"])
     )
     assert rc.json()["credits_remaining"] == 99
-    assert store.account("scrapecreators", "sc-team-alpha").remaining == 24998
+    assert store.account("scrapecreators", "sc-team-alpha").remaining == 24972
     assert store.account("scrapecreators", "sc-team-beta").remaining == 99
 
     usage_a = await client.get(
@@ -135,12 +139,22 @@ async def test_account_credit_balance_text_plain_team_isolation_and_counters(
     daily_a = await client.get("/v1/account/get-daily-usage-count", headers=_hdr(sc_keys["a"]))
     top_a = await client.get("/v1/account/get-most-used-routes", headers=_hdr(sc_keys["a"]))
     assert len(usage_a.json()) == 2 and len(usage_c.json()) == 1
-    assert daily_a.status_code == 200 and daily_a.json()[0]["total_credits"] == "2"
-    assert top_a.status_code == 200 and any(
-        r["base_endpoint"] == "/v1/google/search" for r in top_a.json()
-    )
+    assert daily_a.status_code == 200 and daily_a.json()[0]["total_credits"] == "28"
+    assert top_a.status_code == 200
+    top_rows = {r["base_endpoint"]: r for r in top_a.json()}
+    assert all(not ep.startswith("/v1/account/") for ep in top_rows)
+    assert top_rows["/v1/google/search"] == {
+        "base_endpoint": "/v1/google/search",
+        "call_count": "2",
+        "total_credits": "2",
+    }
+    assert top_rows["/v1/tiktok/user/audience"] == {
+        "base_endpoint": "/v1/tiktok/user/audience",
+        "call_count": "1",
+        "total_credits": "26",
+    }
     # Free account routes never debit credits.
-    assert store.account("scrapecreators", "sc-team-alpha").remaining == 24998
+    assert store.account("scrapecreators", "sc-team-alpha").remaining == 24972
 
     counters = (await client.get("/_mock/scrapecreators/counters")).json()
     assert counters["total"] >= 9
@@ -215,15 +229,15 @@ async def test_account_credit_balance_text_plain_team_isolation_and_counters(
             "/v1/reddit/post/comments",
             {"url": "https://www.reddit.com/r/python/comments/abc/x"},
             None,
-            {"post", "comments", "cursor"},
-            "cursor",
+            {"post", "comments", "more"},
+            "more.cursor",
         ),
         (
             "POST",
             "/v1/reddit/post/comments",
             None,
             {"url": "https://www.reddit.com/r/python/comments/abc/x", "cursor": "cur:long:p2"},
-            {"post", "comments", "cursor"},
+            {"post", "comments", "more"},
             None,
         ),
         ("GET", "/v1/instagram/profile", {"handle": "acme_studio"}, None, {"data", "status"}, None),
@@ -370,7 +384,7 @@ async def test_account_credit_balance_text_plain_team_isolation_and_counters(
             "/v1/pinterest/pin",
             {"url": "https://www.pinterest.com/pin/12345/"},
             None,
-            {"id", "title"},
+            {"entityId", "description", "pinner", "imageSpec_orig"},
             None,
         ),
         (
@@ -426,7 +440,7 @@ async def test_account_credit_balance_text_plain_team_isolation_and_counters(
             "/v1/truthsocial/post",
             {"url": "https://truthsocial.com/@acme/posts/1"},
             None,
-            {"id", "content"},
+            {"id", "text", "content"},
             None,
         ),
         (
@@ -442,7 +456,7 @@ async def test_account_credit_balance_text_plain_team_isolation_and_counters(
             "/v1/twitter/tweet",
             {"url": "https://x.com/acme/status/1"},
             None,
-            {"id", "text"},
+            {"rest_id", "views", "source", "legacy"},
             None,
         ),
         (
@@ -474,7 +488,15 @@ async def test_account_credit_balance_text_plain_team_isolation_and_counters(
             "/v1/tiktok/ad-library/search",
             {"query": "acme", "region": "DE,FR"},
             None,
-            {"ads", "cursor"},
+            {"source", "ads", "total", "has_more", "cursor"},
+            "cursor",
+        ),
+        (
+            "GET",
+            "/v1/tiktok/ad-library/search",
+            {"advertiser_name": "Acme Corp", "region": "all"},
+            None,
+            {"source", "ads", "total", "has_more", "cursor"},
             "cursor",
         ),
     ],
@@ -499,15 +521,34 @@ async def test_platform_wire_shapes_and_cursor_roundtrips(
     assert isinstance(body["credits_remaining"], int)
     assert "cached" not in body and "cached_at" not in body
     assert required_keys <= set(body)
-    if cursor_key is not None:
+    if path == "/v1/reddit/post/comments":
+        assert "cursor" not in body
+        if method == "POST":
+            assert body["more"] == {"has_more": False, "cursor": None}
+    if path == "/v1/twitter/tweet":
+        assert "text" not in body
+        assert {"id_str", "full_text", "created_at", "favorite_count"} <= set(body["legacy"])
+        assert body["legacy"]["id_str"] == body["rest_id"]
+    if cursor_key == "more.cursor":
+        assert body["more"]["has_more"] is True and body["more"]["cursor"] is not None
+        p2_params = {**(params or {}), "cursor": body["more"]["cursor"]}
+        page2 = await client.get(path, params=p2_params, headers=_hdr(sc_keys["a"]))
+        assert page2.status_code == 200
+        p2_body = page2.json()
+        assert "cursor" not in p2_body
+        assert p2_body["more"] == {"has_more": False, "cursor": None}
+    elif cursor_key is not None:
         assert body[cursor_key] is not None
         if method == "GET" and cursor_key != "next_page":
             p2_params = {**(params or {}), cursor_key: body[cursor_key]}
             page2 = await client.get(path, params=p2_params, headers=_hdr(sc_keys["a"]))
             assert page2.status_code == 200
-            assert page2.json()[cursor_key] is None
-            if "has_next_page" in page2.json():
-                assert page2.json()["has_next_page"] is False
+            p2_body = page2.json()
+            assert p2_body[cursor_key] is None
+            if "has_next_page" in p2_body:
+                assert p2_body["has_next_page"] is False
+            if "has_more" in p2_body:
+                assert p2_body["has_more"] is False
 
 
 async def test_credit_tiers_0_1_10_15_25_26_empty_and_live_quirks(
@@ -516,14 +557,21 @@ async def test_credit_tiers_0_1_10_15_25_26_empty_and_live_quirks(
     hdr = _hdr(sc_keys["a"])
     start = int(store.account("scrapecreators", "sc-team-alpha").remaining or 0)
 
-    # 0 cr: empty Instagram comments
+    # 0 cr: empty Instagram comments (including uppercase URL and include_replies=true)
     ig_empty = await client.get(
         "/v2/instagram/post/comments",
         params={"url": "https://www.instagram.com/p/empty-post/"},
         headers=hdr,
     )
+    ig_empty_rep = await client.get(
+        "/v2/instagram/post/comments",
+        params={"url": "https://www.instagram.com/p/EMPTY-POST/", "include_replies": "true"},
+        headers=hdr,
+    )
     assert ig_empty.status_code == 200
     assert ig_empty.json()["credits_charged"] == 0 and ig_empty.json()["comments"] == []
+    assert ig_empty_rep.status_code == 200
+    assert ig_empty_rep.json()["credits_charged"] == 0 and ig_empty_rep.json()["comments"] == []
 
     # 1 cr: empty Google search & page 11 terminal
     g_empty = await client.get("/v1/google/search", params={"query": "empty"}, headers=hdr)
@@ -572,8 +620,15 @@ async def test_credit_tiers_0_1_10_15_25_26_empty_and_live_quirks(
         headers=hdr,
     )
     assert ig_dl.json()["credits_charged"] == 10 and "downloaded_media_url" in ig_dl.json()
-    assert tt_dl.json()["credits_charged"] == 10 and "downloaded_media_url" in tt_dl.json()
+    tt_dl_body = tt_dl.json()
+    assert tt_dl_body["credits_charged"] == 10 and "downloaded_media_url" not in tt_dl_body
+    assert tt_dl_body["download_media_urls"][0]["type"] == "video"
+    assert tt_dl_body["download_media_urls"][0]["cdn_url"].endswith(".mp4")
     assert ts_dl.json()["credits_charged"] == 10 and "downloaded_media_url" in ts_dl.json()
+    assert (
+        ts_dl.json()["content"].startswith("<p>")
+        and ts_dl.json()["text"] in ts_dl.json()["content"]
+    )
     assert ai_60.json()["credits_charged"] == 10
     assert ai_177.json()["credits_charged"] == 30
     assert ai_slug.json()["credits_charged"] == 30
@@ -616,9 +671,11 @@ async def test_credit_tiers_0_1_10_15_25_26_empty_and_live_quirks(
     assert tw_missing.json()["credits_charged"] == 1 and tw_missing.json()["userId"] is None
     assert tw_missing.json()["message"] == "Account doesn't exist"
 
-    # Charged error inside 2xx (charges 1 cr, success: False)
+    # Charged error inside 2xx (charges 1 cr, success: False; case-insensitive URL sentinel)
     charged_err = await client.get(
-        "/v1/google/search", params={"query": "charged-error target"}, headers=hdr
+        "/v1/instagram/post",
+        params={"url": "https://www.instagram.com/p/CHARGED-ERROR-1/"},
+        headers=hdr,
     )
     assert charged_err.status_code == 200
     assert charged_err.json()["success"] is False and charged_err.json()["credits_charged"] == 1
@@ -726,14 +783,44 @@ async def test_clocked_shared_cache_hit_miss_expiry_and_cross_team_sharing(
         assert b4["credits_charged"] == 1 and b4["credits_remaining"] == 99
         assert "cached" not in b4 and "cached_at" not in b4
 
-        # Explicit cache-miss target never hits shared cache even right after a live call.
-        for _ in range(2):
-            rm = await http.get(
-                "/v1/reddit/subreddit",
-                params={"subreddit": "cache-miss-sub", "cache_max_age": "7d"},
-                headers=_hdr(key_a),
-            )
-            assert rm.json()["credits_charged"] == 1 and "cached" not in rm.json()
+        # Explicit cache-miss / nocache / uncached sentinels never hit cache (even uppercase URLs).
+        for slug in ("cache-miss-sub", "NOCACHE-POST", "UNCACHED-POST"):
+            for _ in range(2):
+                rm = await http.get(
+                    "/v1/instagram/post",
+                    params={"url": f"https://www.instagram.com/p/{slug}/", "cache_max_age": "7d"},
+                    headers=_hdr(key_a),
+                )
+                assert rm.json()["credits_charged"] == 1 and "cached" not in rm.json()
+
+        # TikTok video get_transcript=false and get_transcript=true keep distinct cache keys.
+        tt_url = "https://www.tiktok.com/@acme/video/cache-tx-1"
+        tt_no_tx = await http.get(
+            "/v2/tiktok/video",
+            params={"url": tt_url, "get_transcript": "false", "cache_max_age": "7d"},
+            headers=_hdr(key_a),
+        )
+        tt_with_tx = await http.get(
+            "/v2/tiktok/video",
+            params={"url": tt_url, "get_transcript": "true", "cache_max_age": "7d"},
+            headers=_hdr(key_a),
+        )
+        tt_with_tx_hit = await http.get(
+            "/v2/tiktok/video",
+            params={"url": tt_url, "get_transcript": "true", "cache_max_age": "7d"},
+            headers=_hdr(key_a),
+        )
+        assert tt_no_tx.json()["credits_charged"] == 1 and tt_no_tx.json()["transcript"] is None
+        assert (
+            tt_with_tx.json()["credits_charged"] == 1
+            and tt_with_tx.json()["transcript"] == "Transcript."
+            and "cached" not in tt_with_tx.json()
+        )
+        assert (
+            tt_with_tx_hit.json()["credits_charged"] == 0
+            and tt_with_tx_hit.json()["cached"] is True
+            and tt_with_tx_hit.json()["transcript"] == "Transcript."
+        )
 
         # Paginated subreddit cache keys stay distinct from page 1.
         rp1 = await http.get(
@@ -759,6 +846,8 @@ async def test_clocked_shared_cache_hit_miss_expiry_and_cross_team_sharing(
         ("GET", "/v1/google/search", {"query": "x", "page": "abc"}, None),
         ("GET", "/v1/youtube/channel", {}, None),
         ("GET", "/v1/instagram/profile", {"handle": "a", "cache_max_age": "2d"}, None),
+        ("GET", "/v1/tiktok/ad-library/search", {}, None),
+        ("GET", "/v1/tiktok/ad-library/search", {"query": "a", "advertiser_name": "Acme"}, None),
         ("GET", "/v1/tiktok/ad-library/search", {"query": "a", "region": "US"}, None),
         ("GET", "/v1/facebook/marketplace/search", {"lat": "37.7"}, None),
         ("POST", "/v1/facebook/adLibrary/search/ads", None, b"{bad json"),
@@ -788,6 +877,7 @@ async def test_saved_fixtures_cached_error_and_charged_overrides(
     client: httpx.AsyncClient, store: MockStore, sc_keys: dict[str, str]
 ) -> None:
     hdr = _hdr(sc_keys["a"])
+    # Minimal cached fixture (no envelope fields)
     store.save_fixture(
         "scrapecreators",
         "instagram.profile",
@@ -806,6 +896,52 @@ async def test_saved_fixtures_cached_error_and_charged_overrides(
     assert cached_fix.json()["cached_at"] == "2020-01-01T00:00:00.000Z"
     assert store.account("scrapecreators", "sc-team-alpha").credits_used == 0
 
+    # Full-envelope cached stale-origin fixture (includes success + billing keys) never crashes 500
+    store.save_fixture(
+        "scrapecreators",
+        "instagram.profile",
+        "full_stale_handle",
+        {
+            "success": True,
+            "credits_charged": 0,
+            "credits_remaining": 100,
+            "data": {"user": {"username": "full_stale_handle"}},
+            "cached": True,
+            "cached_at": "2020-01-01T00:00:00.000Z",
+        },
+    )
+    full_cached = await client.get(
+        "/v1/instagram/profile", params={"handle": "full_stale_handle"}, headers=hdr
+    )
+    assert full_cached.status_code == 200
+    assert full_cached.json()["success"] is True
+    assert full_cached.json()["credits_charged"] == 0
+    assert full_cached.json()["credits_remaining"] == 25000
+    assert full_cached.json()["cached_at"] == "2020-01-01T00:00:00.000Z"
+    assert store.account("scrapecreators", "sc-team-alpha").credits_used == 0
+
+    # Save a real cached response via save_fixture_from_log (CLI --from-log path) and replay
+    warm = await client.get(
+        "/v1/instagram/profile",
+        params={"handle": "fromlog_handle", "cache_max_age": "7d"},
+        headers=hdr,
+    )
+    hit = await client.get(
+        "/v1/instagram/profile",
+        params={"handle": "fromlog_handle", "cache_max_age": "7d"},
+        headers=hdr,
+    )
+    assert warm.status_code == 200 and hit.json()["cached"] is True
+    cached_log_id = store.log_tail("scrapecreators")[-1].id
+    store.save_fixture_from_log(cached_log_id)
+    replayed = await client.get(
+        "/v1/instagram/profile", params={"handle": "fromlog_handle"}, headers=hdr
+    )
+    assert replayed.status_code == 200
+    assert replayed.json()["cached"] is True and replayed.json()["credits_charged"] == 0
+    assert replayed.json()["credits_remaining"] == 24999
+    assert store.account("scrapecreators", "sc-team-alpha").credits_used == 1
+
     store.save_fixture(
         "scrapecreators",
         "google.search",
@@ -816,9 +952,10 @@ async def test_saved_fixtures_cached_error_and_charged_overrides(
     err_fix = await client.get("/v1/google/search", params={"query": "fixture error"}, headers=hdr)
     assert (
         err_fix.status_code == 502
-        and store.account("scrapecreators", "sc-team-alpha").credits_used == 0
+        and store.account("scrapecreators", "sc-team-alpha").credits_used == 1
     )
 
+    # Minimal payload fixture injects success + credits_charged
     store.save_fixture(
         "scrapecreators",
         "google.search",
@@ -828,6 +965,24 @@ async def test_saved_fixtures_cached_error_and_charged_overrides(
     ok_fix = await client.get("/v1/google/search", params={"query": "custom body"}, headers=hdr)
     assert ok_fix.status_code == 200 and ok_fix.json()["credits_charged"] == 1
     assert ok_fix.json()["results"][0]["title"] == "Saved"
+
+    # Full-envelope F10 fixture explicitly omitting credits_charged preserves absence while debiting
+    store.save_fixture(
+        "scrapecreators",
+        "google.search",
+        "f10 absent charge",
+        {
+            "success": True,
+            "results": [{"title": "NoCharge", "url": "https://example.com", "description": "d"}],
+        },
+    )
+    f10_fix = await client.get(
+        "/v1/google/search", params={"query": "f10 absent charge"}, headers=hdr
+    )
+    assert f10_fix.status_code == 200
+    assert "credits_charged" not in f10_fix.json()
+    assert f10_fix.json()["credits_remaining"] == 24997
+    assert store.account("scrapecreators", "sc-team-alpha").credits_used == 3
 
 
 async def test_faults_retry_after_malformed_delay_and_post_send_disconnect(
@@ -883,7 +1038,7 @@ async def test_faults_retry_after_malformed_delay_and_post_send_disconnect(
             assert r.headers["retry-after"] == exp_ra
     assert store.account("scrapecreators", "sc-team-alpha").credits_used == 0
 
-    # Malformed missing_field drops primary field on both data and credit-balance routes
+    # Malformed missing_field drops primary field on data, tweet, pin, and credit-balance routes
     store.clear_faults()
     store.add_fault(
         FaultSpec(
@@ -893,8 +1048,16 @@ async def test_faults_retry_after_malformed_delay_and_post_send_disconnect(
         )
     )
     dmg_search = await client.get("/v1/google/search", params={"query": "dmg"}, headers=hdr)
+    dmg_tweet = await client.get(
+        "/v1/twitter/tweet", params={"url": "https://x.com/acme/status/99"}, headers=hdr
+    )
+    dmg_pin = await client.get(
+        "/v1/pinterest/pin", params={"url": "https://www.pinterest.com/pin/99/"}, headers=hdr
+    )
     dmg_bal = await client.get("/v1/account/credit-balance", headers=hdr)
     assert "results" not in dmg_search.json() and "credits_charged" in dmg_search.json()
+    assert "legacy" not in dmg_tweet.json() and "rest_id" in dmg_tweet.json()
+    assert "entityId" not in dmg_pin.json() and "description" in dmg_pin.json()
     assert "creditCount" not in json.loads(dmg_bal.text)
 
     # Delayed reply (latency fault)
@@ -942,6 +1105,10 @@ async def test_faults_retry_after_malformed_delay_and_post_send_disconnect(
 
     counters = (await client.get("/_mock/scrapecreators/counters")).json()
     assert counters["by_status"]["dropped"] == 3
+    # Most-used-routes handles dropped requests (response_body=None) cleanly.
+    store.clear_faults()
+    top_after_drop = await client.get("/v1/account/get-most-used-routes", headers=hdr)
+    assert top_after_drop.status_code == 200
 
 
 def test_error_fallback_nonstandard_status_and_drop_required_field_default() -> None:

@@ -49,6 +49,7 @@ _EU_AD_REGIONS: Final = frozenset(
 )
 _EMPTY_TARGETS: Final = frozenset({"empty", "no-results", "empty-results"})
 _MISSING_PREFIXES: Final = ("missing", "notfound", "nonexistent")
+_NO_CACHE_TOKENS: Final = ("cache-miss", "nocache", "uncached")
 _DOWNLOAD_OPS: Final = frozenset({"instagram.post", "tiktok.video", "truthsocial.post"})
 _AI_TRANSCRIPT_OPS: Final = frozenset({"instagram.media.transcript"})
 _DUR_RE: Final = re.compile(r"(?:^|[?&/._-])dur=(\d+)|dur(\d+)s")
@@ -85,9 +86,30 @@ def _str(params: Mapping[str, Any], name: str, default: str = "") -> str:
     return default
 
 
+def _no_cache(target: str) -> bool:
+    low = target.lower()
+    return any(tok in low for tok in _NO_CACHE_TOKENS)
+
+
+def _is_empty_ig(target: str) -> bool:
+    low = target.lower()
+    return "empty" in low or "no-comments" in low
+
+
+def _logged_credits(raw_body: str | None) -> int:
+    try:
+        data = json.loads(raw_body or "")
+    except json.JSONDecodeError:
+        return 0
+    val = data.get("credits_charged") if isinstance(data, dict) else None
+    return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
+
 def _cache_key(op: str, target: str, params: Mapping[str, Any]) -> str:
-    extra = ":".join(f"{k}={v}" for k in ("after", "cursor", "language") if (v := _str(params, k)))
-    return f"cache:{op}:{target}:{extra}" if extra else f"cache:{op}:{target}"
+    parts = [f"{k}={v}" for k in ("after", "cursor", "language") if (v := _str(params, k))]
+    if _is_true(params, "get_transcript"):
+        parts.append("get_transcript=1")
+    return f"cache:{op}:{target}:{':'.join(parts)}" if parts else f"cache:{op}:{target}"
 
 
 def _iso_ms(dt: datetime) -> str:
@@ -153,9 +175,14 @@ def _validate_google_page(ctx: OperationContext, params: Mapping[str, Any]) -> M
     return None if 1 <= page <= 11 else ctx.error(ErrorKind.BAD_REQUEST, message=msg)
 
 
-def _validate_tiktok_region(
+def _validate_tiktok_adlibrary(
     ctx: OperationContext, params: Mapping[str, Any]
 ) -> MockResponse | None:
+    has_query = bool(_str(params, "query"))
+    has_adv = bool(_str(params, "advertiser_name"))
+    if has_query == has_adv:
+        msg = "You must provide either 'query' or 'advertiser_name', but not both."
+        return ctx.error(ErrorKind.BAD_REQUEST, message=msg)
     region = _str(params, "region")
     if not region or region.lower() == "all":
         return None
@@ -184,12 +211,20 @@ def _validate_route(
     if name == "google.search":
         return _validate_google_page(ctx, params)
     if name == "tiktok.ad_library.search":
-        return _validate_tiktok_region(ctx, params)
+        return _validate_tiktok_adlibrary(ctx, params)
     return None
 
 
 def _target_key(spec: _RouteSpec, params: Mapping[str, Any]) -> str:
-    fields = (*spec[3].split(","), *spec[4].split(","), "query", "url", "handle", "subreddit")
+    fields = (
+        *spec[3].split(","),
+        *spec[4].split(","),
+        "query",
+        "advertiser_name",
+        "url",
+        "handle",
+        "subreddit",
+    )
     for field in fields:
         if field and (val := _str(params, field)):
             is_url = val.startswith(("http://", "https://"))
@@ -215,10 +250,10 @@ def _price_spec(op: str, params: Mapping[str, Any], target: str) -> tuple[str | 
     if op == "google.company.ads" and _is_true(params, "get_ad_details"):
         return "google.company_ads.details", 1
     if op == "instagram.post.comments":
+        if _is_empty_ig(target):
+            return None, 0
         if _is_true(params, "include_replies"):
             return "instagram.comments.replies", 1
-        if "empty" in target or "no-comments" in target:
-            return None, 0
     if op in _DOWNLOAD_OPS and _is_true(params, "download_media"):
         return "media_download", 1
     if op in _AI_TRANSCRIPT_OPS and _is_true(params, "allow_long_transcription"):
@@ -232,7 +267,7 @@ def _price_spec(op: str, params: Mapping[str, Any], target: str) -> tuple[str | 
 def _b_google(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
     if kind == "search":
         page = int(_str(p, "page", "1"))
-        if t in _EMPTY_TARGETS:
+        if t.lower() in _EMPTY_TARGETS:
             return _obj(results=[], next_page=None)
         hits = content.search_hits(f"{t} p{page}", 3)
         items = [_obj(title=h.title, url=h.url, description=h.snippet) for h in hits]
@@ -328,7 +363,8 @@ def _b_reddit(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
     for item in cm:
         item.update(created_utc=1797300100, replies=[])
     post = _reddit_post("programming", t, 1, search=False)
-    return _obj(post=post, comments=cm, cursor=_cur("reddit.comments", t, p2))
+    more = _obj(has_more=not p2, cursor=_cur("reddit.comments", t, p2))
+    return _obj(post=post, comments=cm, more=more)
 
 
 def _b_instagram(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
@@ -347,7 +383,7 @@ def _b_instagram(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
             out["downloaded_media_url"] = _cdn("ig", hid, "mp4")
         return out
     if kind == "comments":
-        if ("empty" in t or "no-comments" in t) and not _is_true(p, "include_replies"):
+        if _is_empty_ig(t):
             return _obj(comment_count=0, comments=[], cursor=None)
         rep = [_obj(id=f"r_{hid[:4]}", text="Reply")] if _is_true(p, "include_replies") else []
         cm = [_obj(id=f"cm_{hid[:5]}_{i}", text=f"Comment {i}", replies=rep) for i in (1, 2)]
@@ -499,7 +535,12 @@ def _b_creators(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
             pins.append(pn)
         return _obj(pins=pins, cursor=_cur("pin.search", t, p2))
     if kind == "pin_item":
-        return _obj(id=hid, url=_str(p, "url"), title=f"Pin {hid}", description="Synthetic.")
+        pin = _obj(entityId=hid, description=f"Synthetic pin {hid}.", url=_str(p, "url"))
+        pin.update(
+            pinner=_obj(entityId=f"u_{hid}", username="synth_pinner", fullName="Synth Pinner"),
+            imageSpec_orig=_obj(url=_cdn("pin", hid)),
+        )
+        return pin
     if kind == "twitch":
         h = _str(p, "handle")
         d = _obj(id=hid, handle=h, displayName=h.title(), isLive=False, currentViewersCount=None)
@@ -546,7 +587,8 @@ def _b_misc(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         d.update(description=f"Synthetic Linktree {slug}.", verticals=["tech"], links=[lnk])
         return d
     if kind == "truthsocial":
-        d = _obj(id=hid, url=_str(p, "url"), content=f"Synthetic Truth Social {hid}.")
+        plain = f"Synthetic Truth Social {hid}."
+        d = _obj(id=hid, url=_str(p, "url"), text=plain, content=f"<p>{plain}</p>")
         if _is_true(p, "download_media"):
             d["downloaded_media_url"] = _cdn("ts", hid, "mp4")
         return d
@@ -560,7 +602,23 @@ def _b_misc(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         d.update(privacy=_obj(protected=False), affiliates_highlighted_label=_obj())
         return d
     if kind == "x_tweet":
-        return _obj(id=hid, url=_str(p, "url"), text=f"Synthetic X post {hid}.", favorite_count=90)
+        rest_id = str(int(hid[:8], 16))
+        leg = _obj(
+            id_str=rest_id,
+            full_text=f"Synthetic X post {hid}.",
+            created_at="Tue Dec 15 12:00:00 +0000 2026",
+            favorite_count=90,
+            retweet_count=12,
+            reply_count=4,
+            quote_count=2,
+            bookmark_count=15,
+        )
+        return _obj(
+            rest_id=rest_id,
+            views=_obj(count="4200", state="EnabledWithCount"),
+            source='<a href="https://mobile.twitter.com" rel="nofollow">Twitter Web App</a>',
+            legacy=leg,
+        )
     return _b_tiktok(kind, p, t, hid, p2)
 
 
@@ -575,7 +633,7 @@ def _b_tiktok(kind: str, p: Mapping[str, Any], t: str, hid: str, p2: bool) -> di
         tr = "Transcript." if _is_true(p, "get_transcript") else None
         d = _obj(aweme_detail=aw, transcript=tr)
         if _is_true(p, "download_media"):
-            d["downloaded_media_url"] = _cdn("tt", hid, "mp4")
+            d["download_media_urls"] = [_obj(type="video", cdn_url=_cdn("tt", hid, "mp4"))]
         return d
     if kind == "tt_audience":
         us = _obj(country="United States", countryCode="US", count=32000, percentage=50.0)
@@ -598,7 +656,13 @@ def _b_tiktok(kind: str, p: Mapping[str, Any], t: str, hid: str, p2: bool) -> di
         return _obj(query=_str(p, "query"), total_products=len(prods), products=prods)
     adv, reg = _str(p, "advertiser_name", "Acme"), _str(p, "region", "all")
     ads = [_obj(ad_id=f"ttad_{hid}_{i}", advertiser_name=adv, region=reg) for i in (1, 2)]
-    return _obj(ads=ads, cursor=_cur("tt.ads", t, p2))
+    return _obj(
+        source="tiktok_public_ads_library",
+        ads=ads,
+        total=42,
+        has_more=not p2,
+        cursor=_cur("tt.ads", t, p2),
+    )
 
 
 _GROUPS: Final[dict[str, _GroupFn]] = {
@@ -645,7 +709,7 @@ _RAW_ROUTES: Final[tuple[str, ...]] = (
     "GET /v1/facebook/adLibrary/company/ads||pageId,companyName|0|results|fb:company_ads",
     "POST /v1/facebook/adLibrary/company/ads||pageId,companyName|0|results|fb:company_ads",
     "GET /v1/pinterest/search|query||0|pins|creators:pin_search",
-    "GET /v1/pinterest/pin|url||1|title|creators:pin_item",
+    "GET /v1/pinterest/pin|url||1|entityId|creators:pin_item",
     "GET /v1/twitch/profile|handle||1|displayName|creators:twitch",
     "GET /v1/spotify/search|query||0|tracksV2|creators:spotify",
     "GET /v1/snapchat/profile|handle||0|userProfile|creators:snapchat",
@@ -654,7 +718,7 @@ _RAW_ROUTES: Final[tuple[str, ...]] = (
     "GET /v1/linktree|url||1|links|misc:linktree",
     "GET /v1/truthsocial/post|url||0|content|misc:truthsocial",
     "GET /v1/twitter/profile|handle||1|legacy|misc:x_profile",
-    "GET /v1/twitter/tweet|url||1|text|misc:x_tweet",
+    "GET /v1/twitter/tweet|url||1|legacy|misc:x_tweet",
     "GET /v1/tiktok/profile||handle,user_id|1|user|misc:tt_profile",
     "GET /v2/tiktok/video|url||1|aweme_detail|misc:tt_video",
     "GET /v1/tiktok/user/audience|handle||0|audienceLocations|misc:tt_audience",
@@ -815,11 +879,12 @@ class ScrapeCreatorsPlugin(ProviderPlugin):
         body = _obj(success=True, creditCount=rem, message=f"You have {rem} credits remaining.")
         return MockResponse(status=200, body=body, media_type="text/plain; charset=utf-8")
 
-    def _team_logs(self, ctx: OperationContext) -> list[Any]:
+    def _team_logs(self, ctx: OperationContext, *, with_bodies: bool = False) -> list[Any]:
         assert ctx.principal.account is not None
         acct_id = ctx.principal.account.id
         labels = {k.label for k in ctx.store.keys(self.name) if k.account_id == acct_id}
-        return [e for e in ctx.store.log_tail(self.name, limit=1000) if e.key_label in labels]
+        entries = ctx.store.log_tail(self.name, limit=1000, with_bodies=with_bodies)
+        return [e for e in entries if e.key_label in labels]
 
     async def _api_usage(self, ctx: OperationContext) -> MockResponse:
         ep = _str(ctx.request.query_params, "endpoint")
@@ -852,11 +917,17 @@ class ScrapeCreatorsPlugin(ProviderPlugin):
         return MockResponse(status=200, body=out)
 
     async def _top(self, ctx: OperationContext) -> MockResponse:
-        counts: dict[str, int] = {}
-        for e in self._team_logs(ctx):
-            counts[e.path] = counts.get(e.path, 0) + 1
-        ranked = sorted(counts.items(), key=lambda x: (-x[1], x[0]))[:20]
-        out = [_obj(base_endpoint=p, call_count=str(n), total_credits=str(n)) for p, n in ranked]
+        stats: dict[str, list[int]] = {}
+        for e in self._team_logs(ctx, with_bodies=True):
+            if e.path.startswith("/v1/account/"):
+                continue
+            bucket = stats.setdefault(e.path, [0, 0])
+            bucket[0] += 1
+            bucket[1] += _logged_credits(e.response_body)
+        ranked = sorted(stats.items(), key=lambda x: (-x[1][0], -x[1][1], x[0]))[:20]
+        out = [
+            _obj(base_endpoint=p, call_count=str(n), total_credits=str(c)) for p, (n, c) in ranked
+        ]
         return MockResponse(status=200, body=out)
 
     async def _dispatch(self, spec: _RouteSpec, ctx: OperationContext) -> MockResponse:
@@ -887,7 +958,7 @@ class ScrapeCreatorsPlugin(ProviderPlugin):
         price_op, units = _price_spec(spec[0], params, target)
         charged = int(ctx.charge(price_op, units=units).credits) if price_op and units > 0 else 0
         rem = _rem(ctx.store, acct_id)
-        if "charged-error" in target:
+        if "charged-error" in target.lower():
             body = _obj(success=False, credits_remaining=rem, credits_charged=charged)
             body.update(error="scrape_failed", message="Upstream scrape failed after billing")
             return MockResponse(status=200, body=body)
@@ -899,12 +970,7 @@ class ScrapeCreatorsPlugin(ProviderPlugin):
             return MockResponse(status=200, body=body)
         group, sub = spec[7].split(":", 1)
         payload = _GROUPS[group](sub, params, target)
-        if (
-            spec[5]
-            and not _is_true(params, "download_media")
-            and "cache-miss" not in target
-            and "nocache" not in target
-        ):
+        if spec[5] and not _is_true(params, "download_media") and not _no_cache(target):
             with ctx.store.state(self.name) as state:
                 state.put(
                     _cache_key(spec[0], target, params),
@@ -926,16 +992,17 @@ class ScrapeCreatorsPlugin(ProviderPlugin):
     ) -> MockResponse:
         if status != 200 or not isinstance(body, Mapping):
             return MockResponse(status=status, body=body)
-        if body.get("cached") is True:
-            rem = _rem(ctx.store, acct_id)
-            return MockResponse(
-                200, _obj(success=True, credits_remaining=rem, credits_charged=0, **body)
-            )
+        out = dict(body)
+        if out.get("cached") is True:
+            out.setdefault("success", True)
+            out["credits_charged"] = 0
+            out["credits_remaining"] = _rem(ctx.store, acct_id)
+            return MockResponse(status=200, body=out)
         price_op, units = _price_spec(op, params, target)
         charged = int(ctx.charge(price_op, units=units).credits) if price_op and units > 0 else 0
-        out = dict(body)
-        out.setdefault("success", True)
-        out.setdefault("credits_charged", charged)
+        if "success" not in out:
+            out["success"] = True
+            out.setdefault("credits_charged", charged)
         out.setdefault("credits_remaining", _rem(ctx.store, acct_id))
         return MockResponse(status=200, body=out)
 
@@ -943,12 +1010,7 @@ class ScrapeCreatorsPlugin(ProviderPlugin):
         self, op: str, ctx: OperationContext, params: Mapping[str, Any], target: str, acct_id: str
     ) -> MockResponse | None:
         raw_age = _str(params, "cache_max_age")
-        if (
-            not raw_age
-            or _is_true(params, "download_media")
-            or "cache-miss" in target
-            or "uncached" in target
-        ):
+        if not raw_age or _is_true(params, "download_media") or _no_cache(target):
             return None
         with ctx.store.state(self.name, write=False) as state:
             entry = state.get(_cache_key(op, target, params))
