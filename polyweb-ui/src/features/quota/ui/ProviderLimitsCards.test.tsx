@@ -277,6 +277,68 @@ function exaEntryWithoutPoolBalance() {
   }
 }
 
+function cellOf(row: HTMLElement, label: string): HTMLElement {
+  const cell = row.querySelector(`td[data-label="${label}"]`)
+  if (!(cell instanceof HTMLElement)) throw new Error(`Missing ${label} cell`)
+  return cell
+}
+
+describe("Key balances Credit / Balance limit column", () => {
+  it("states the balance allowance and grant caps apart from the rate ceiling", () => {
+    const entry = braveEntry()
+    const auth = entry.auths[0]
+    if (auth === undefined) throw new Error("Missing auth fixture")
+    auth.detail = { rate_windows: [{ bucket_id: "brave:1s", limit: "50", window: "1s", scope: "key", unit: "requests", remaining: null, reset_at: null, source: "docs", confidence: "documented" }] } as never
+    auth.grants = { provider: "brave", auth_mode: "keyed", period: "month", version: 1, search_granted_usd: "3", search_consumed_usd: "0", search_reserved_usd: "0",
+      fetch_granted_usd: "0", fetch_consumed_usd: "0", fetch_reserved_usd: "0" } as never
+    render(<ProviderLimitsCards providers={[{ id: "brave", name: "Brave" }] as never} providerLimits={[entry] as never}
+      usdUsageTotals={[]} refreshDashboard={() => Promise.resolve()} manualEligible={new Set<string>()} />)
+    const row = screen.getByRole("table", { name: "Key balances" }).querySelector("tbody tr") as HTMLElement
+    const credit = cellOf(row, "Credit / Balance limit")
+    expect(within(credit).getByText("$5.00")).toBeInTheDocument()
+    expect(within(credit).getByText("Search grant $3.00/month")).toBeInTheDocument()
+    expect(credit).not.toHaveTextContent(/req\//)
+    expect(cellOf(row, "Rate limits")).toHaveTextContent("50 req/s")
+    expect(cellOf(row, "Rate limits")).not.toHaveTextContent("$")
+  })
+
+  it("gives each same-rail key its own allowance while the rate ceiling spans the keys", async () => {
+    const key = (id: string, allowance: string) => ({ key_id: id, label: id, auth_mode: "api_key", oauth_connected: null,
+      balance: { remaining: "100", allowance, native_unit: "CREDIT", observed_at: "2026-09-06T10:05:00Z" } })
+    installFetchStub((request) => request.url.includes("/limits/keys") ? ok([key("Prod key", "1000"), key("Dev key", "200")]) : ok([]))
+    const entry = braveEntry()
+    entry.auths[0]!.detail = { rate_windows: [{ bucket_id: "brave:1s", limit: "50", window: "1s", scope: "key", unit: "requests", remaining: null, reset_at: null, source: "docs", confidence: "documented" }] } as never
+    render(<ProviderLimitsCards providers={[{ id: "brave", name: "Brave" }] as never} providerLimits={[entry] as never}
+      usdUsageTotals={[]} refreshDashboard={() => Promise.resolve()} manualEligible={new Set<string>()}
+      renderKeyBalances={(providerId, providerName) => <KeyBalances providerId={providerId} providerName={providerName}
+        accountId="account" isAdmin refreshDashboard={() => Promise.resolve()} />} />)
+    const prod = (await screen.findByText("Prod key")).closest("tr") as HTMLElement
+    const dev = screen.getByText("Dev key").closest("tr") as HTMLElement
+    expect(cellOf(prod, "Credit / Balance limit")).toHaveTextContent("1,000 credits")
+    expect(cellOf(dev, "Credit / Balance limit")).toHaveTextContent("200 credits")
+    expect(cellOf(prod, "Credit / Balance limit")).toHaveAttribute("rowspan", "1")
+    expect(cellOf(prod, "Rate limits")).toHaveAttribute("rowspan", "2")
+    expect(cellOf(prod, "Rate limits")).toHaveTextContent("50 req/s")
+    expect(dev.querySelector('td[data-label="Rate limits"]')).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it("lists operator grants below the hour and day quota rows", () => {
+    const bar = (bucket_id: string, window: "1h" | "1d") => ({ bucket_id, operation: "search", window, unit: "requests", remaining: "500", limit: "500",
+      reset_at: null, source: "local_attempts", confidence: "observed", kind: "rate", stale: false, enforceable: true })
+    const tinyfish = { ...braveEntry(), provider: "tinyfish", auths: [{ ...braveEntry().auths[0]!, aggregate_pool: null, usd_views: [],
+      rate_progress: [bar("tf-s-h", "1h"), bar("tf-s-d", "1d")],
+      grants: { provider: "tinyfish", auth_mode: "keyed", period: "month", version: 1, search_granted_usd: "4", search_consumed_usd: "1", search_reserved_usd: "0",
+        fetch_granted_usd: "0", fetch_consumed_usd: "0", fetch_reserved_usd: "0" } }] }
+    render(<ProviderLimitsCards providers={[{ id: "tinyfish", name: "Tinyfish" }] as never} providerLimits={[tinyfish] as never}
+      usdUsageTotals={[]} refreshDashboard={() => Promise.resolve()} manualEligible={new Set<string>()} />)
+    const credit = cellOf(screen.getByRole("table", { name: "Key balances" }).querySelector("tbody tr") as HTMLElement, "Credit / Balance limit")
+    expect(within(credit).getAllByRole("group")).toHaveLength(2)
+    expect(within(credit).getByText("Search grant $4.00/month")).toBeInTheDocument()
+    expect(credit).not.toHaveTextContent("Budget limit")
+  })
+})
+
 describe("ProviderLimitsCards", () => {
   it("offers refresh for a connected OAuth provider with no balance yet", () => {
     const entry = braveEntry()
@@ -613,6 +675,80 @@ describe("ProviderLimitsCards rate-tier slot (FIX)", () => {
     vi.unstubAllGlobals()
   })
 
+  const creditCell = async () => cellOf((await screen.findByText("dev-tavily")).closest("tr") as HTMLElement, "Credit / Balance limit")
+
+  it("states operator grants once and never as a remaining Budget limit", async () => {
+    tavilyKeys(null)
+    const limits = tavilyEntry()
+    limits.auths[0]!.grants = { provider: "tavily", auth_mode: "keyed", period: "month", version: 1, search_granted_usd: "5", search_consumed_usd: "2",
+      search_reserved_usd: "0", fetch_granted_usd: "3", fetch_consumed_usd: "1", fetch_reserved_usd: "0" } as never
+    renderTavily(limits)
+    const credit = await creditCell()
+    expect(within(credit).getByText("Search grant $5.00/month")).toBeInTheDocument()
+    expect(within(credit).getByText("Fetch grant $3.00/month")).toBeInTheDocument()
+    expect(credit).not.toHaveTextContent("Budget limit")
+    vi.unstubAllGlobals()
+  })
+
+  it("keeps the plan allowance when the balance is above it", async () => {
+    tavilyKeys(null)
+    const limits = tavilyEntry()
+    limits.auths[0]!.aggregate_pool.remaining = "1200"
+    renderTavily(limits)
+    expect(await creditCell()).toHaveTextContent("1,000 credits")
+    vi.unstubAllGlobals()
+  })
+
+  it("states an allowance the rail reports without a remaining amount", async () => {
+    tavilyKeys(null)
+    const limits = tavilyEntry()
+    const tier = { pool_id: "tavily:keyed:free", tier: "free", native_unit: "CREDIT", native_remaining: null, native_allowance: "1000", remaining_usd: null,
+      allowance_usd: null, reset_rule: "monthly_first", reset_at: null, funding_mode: "recurring", source: "documented", confidence: "documented", transport_available: true, label: null }
+    renderTavily({ ...limits, auths: [{ ...limits.auths[0]!, aggregate_pool: null, free_tiers: [tier] }] })
+    expect(await creditCell()).toHaveTextContent("1,000 credits")
+    vi.unstubAllGlobals()
+  })
+
+  it("reads a keyed row's allowance from its own rail when the keyless rail is active", async () => {
+    tavilyKeys(null)
+    const limits = tavilyEntry()
+    const keyless = { ...limits.auths[0]!, auth_mode: "keyless", aggregate_pool: null, usd_views: [] }
+    renderTavily({ ...limits, active_auth_mode: "keyless", auths: [limits.auths[0]!, keyless] })
+    expect(await creditCell()).toHaveTextContent("1,000 credits")
+    vi.unstubAllGlobals()
+  })
+
+  it("keeps keyed rail caps on spanned multi-key rows when keyless is active and hides caps on keyless fallback rows", async () => {
+    installFetchStub((request) => request.url.includes("/limits/keys")
+      ? ok([
+        { key_id: "k1", label: "dev-key-1", auth_mode: "api_key", oauth_connected: null, balance: null },
+        { key_id: "k2", label: "dev-key-2", auth_mode: "api_key", oauth_connected: null, balance: null },
+      ])
+      : ok([]))
+    const limits = tavilyEntry()
+    const keyless = { ...limits.auths[0]!, auth_mode: "keyless", aggregate_pool: null, usd_views: [] }
+    renderTavily({ ...limits, active_auth_mode: "keyless", auths: [limits.auths[0]!, keyless] })
+    const k1Row = (await screen.findByText("dev-key-1")).closest("tr") as HTMLElement
+    expect(cellOf(k1Row, "Credit / Balance limit")).toHaveAttribute("rowspan", "2")
+    expect(cellOf(k1Row, "Credit / Balance limit")).toHaveTextContent("1,000 credits")
+    vi.unstubAllGlobals()
+  })
+
+  it("never leaks a keyed rail cap onto a keyless key row or renders non-positive allowances", async () => {
+    installFetchStub((request) => request.url.includes("/limits/keys")
+      ? ok([
+        { key_id: "k-free", label: "dev-keyless", auth_mode: "keyless", oauth_connected: null, balance: null },
+        { key_id: "k-zero", label: "dev-zero", auth_mode: "api_key", oauth_connected: null, balance: { remaining: "0", allowance: "0", native_unit: "CREDIT", source: "vendor_api", observed_at: "2026-09-06T10:05:00Z" } },
+      ])
+      : ok([]))
+    renderTavily(tavilyEntry())
+    const freeRow = (await screen.findByText("dev-keyless")).closest("tr") as HTMLElement
+    const zeroRow = (await screen.findByText("dev-zero")).closest("tr") as HTMLElement
+    expect(cellOf(freeRow, "Credit / Balance limit")).toHaveTextContent("Not published")
+    expect(cellOf(zeroRow, "Credit / Balance limit")).toHaveTextContent("Not published")
+    vi.unstubAllGlobals()
+  })
+
   it("renders the tier slot inside the Tavily row only with OAuth intact", () => {
     const calls: string[] = []
     let confirmedKind = "missing"
@@ -824,7 +960,7 @@ describe("Quotas review r4b", () => {
         accountId="account" isAdmin refreshDashboard={() => Promise.resolve()} />} />)
     const row = (await screen.findByText("Tinyfish key")).closest("tr") as HTMLElement
     expect(within(row).queryByText("—")).toBeNull()
-    expect(within(row).getByText("Not published")).toBeInTheDocument()
+    expect(within(cellOf(row, "Rate limits")).getByText("Not published")).toBeInTheDocument()
     vi.unstubAllGlobals()
   })
   it("uses catalog prices in the popover and hides budgets for free providers", async () => {
@@ -847,7 +983,7 @@ describe("Quotas review r4b", () => {
     render(<ProviderLimitsCards providers={[{ id: "brave", name: "Brave Search", free: true, callCostUsd: { search: 0 } }] as never} providerLimits={[empty] as never}
       usdUsageTotals={[]} refreshDashboard={() => Promise.resolve()} manualEligible={new Set()} />)
     const table = screen.getByRole("table", { name: "Key balances" })
-    expect(Array.from(table.querySelectorAll("th")).map((cell) => cell.textContent)).toEqual(["Provider", "Key", "Balance", "Limits", "Provider controls"])
+    expect(Array.from(table.querySelectorAll("th")).map((cell) => cell.textContent)).toEqual(["Provider", "Key", "Balance", "Credit / Balance limit", "Rate limits", "Provider controls"])
     expect(table.querySelector('td[data-label="Balance"]')).toHaveTextContent("Free tier")
     expect(table.textContent).not.toContain("—")
     const free = within(table).getByText("Free")
@@ -948,16 +1084,22 @@ it("keeps Key balances rows readable without a fixed wide actions cell or clippi
   expect(wrapper).not.toHaveClass("overflow-hidden")
   expect(table.className).toContain("max-xl:[&>thead>tr>th:not(:first-child):not(.fs-cell-actions)]:px-1")
   expect(table.className).toContain("max-xl:[&>tbody>tr>td:not(.fs-cell-strong):not(.fs-cell-actions)]:px-1")
+  expect(table.className).toContain("md:max-xl:text-[11px]")
+  const creditHeader = within(table).getByRole("columnheader", { name: "Credit / Balance limit" })
+  expect(creditHeader).toHaveClass("md:max-xl:whitespace-normal", "md:max-xl:leading-tight")
   const row = (await screen.findByText("dev-tinyfish")).closest("tr") as HTMLElement
   const cells = Array.from(row.querySelectorAll("td"))
   expect(cells[0]).toHaveClass("whitespace-nowrap", "md:w-px")
   expect(cells[0]).not.toHaveClass("w-px")
-  expect(cells.map((cell) => cell.dataset.label)).toEqual(["Provider", "Key", "Balance", "Limits", undefined])
-  expect(cells[4]).toHaveClass("fs-cell-actions")
-  expect(cells[4]).not.toHaveClass("min-w-80")
+  expect(cells[1]).toHaveClass("xl:whitespace-nowrap")
+  expect(cells[1]).not.toHaveClass("whitespace-nowrap")
+  expect(cells.map((cell) => cell.dataset.label)).toEqual(["Provider", "Key", "Balance", "Credit / Balance limit", "Rate limits", undefined])
+  expect(cells[5]).toHaveClass("fs-cell-actions")
+  expect(cells[5]).not.toHaveClass("min-w-80")
   const refresh = within(row).getByRole("button", { name: "Refresh Tinyfish balances" })
+  expect(refresh).toHaveClass("max-xl:px-1.5", "max-xl:text-[11px]")
   const statusSlot = refresh.previousElementSibling as HTMLElement
-  expect(statusSlot).toHaveClass("w-16", "shrink-0", "text-right")
+  expect(statusSlot).toHaveClass("w-16", "shrink-0", "text-right", "max-xl:row-start-2")
   expect(statusSlot).toBeEmptyDOMElement()
   const actionChildrenBefore = Array.from(refresh.parentElement?.children ?? [])
   expect(actionChildrenBefore).toHaveLength(3)
@@ -1028,9 +1170,15 @@ describe("Key balances Limits column, keyless rows, and rate-tier slot", () => {
     expect(within(tfRow).getAllByRole("group").map((group) => group.textContent)).toEqual(["Search · hour100%", "Search · day100%", "Fetch · day100%"])
     expect(within(tfRow).getByRole("group", { name: /Tinyfish search daily requests remaining: 12,000\/12,000 req\/day left/ })).toBeInTheDocument()
     expect(within(tfRow).getByRole("group", { name: /Tinyfish fetch daily URLs remaining: 1,000\/1,000 URLs\/day left/ })).toBeInTheDocument()
+    // Hour and day quota rows sit in the Credit / Balance limit column; the Rate limits column keeps ceilings only.
+    expect(within(cellOf(tfRow, "Credit / Balance limit")).getAllByRole("group")).toHaveLength(3)
+    expect(within(cellOf(tfRow, "Rate limits")).queryByRole("group")).toBeNull()
+    expect(within(cellOf(kRow, "Credit / Balance limit")).getAllByRole("group")).toHaveLength(2)
+    expect(within(cellOf(kRow, "Rate limits")).queryByRole("group")).toBeNull()
     const exaRow = within(table).getByText("Exa").closest("tr") as HTMLElement
-    expect(within(exaRow).getByText("Search 10 req/s")).toBeInTheDocument()
-    expect(within(exaRow).getByText("Fetch 100 req/s")).toBeInTheDocument()
+    expect(within(cellOf(exaRow, "Rate limits")).getByText("Search 10 req/s")).toBeInTheDocument()
+    expect(within(cellOf(exaRow, "Rate limits")).getByText("Fetch 100 req/s")).toBeInTheDocument()
+    expect(cellOf(exaRow, "Credit / Balance limit")).not.toHaveTextContent(/req\//)
     expect(within(exaRow).queryByRole("group")).toBeNull()
     vi.unstubAllGlobals()
   })
@@ -1084,7 +1232,9 @@ describe("Key balances Limits column, keyless rows, and rate-tier slot", () => {
     expect(within(keylessRow).queryByText(/req\/min/)).toBeNull()
     expect(within(keylessRow).queryByText("—")).toBeNull()
     expect(within(keylessRow).getByText("Rate-limited")).toBeInTheDocument()
-    expect(within(keylessRow).getByText("Not published")).toBeInTheDocument()
+    expect(within(cellOf(keylessRow, "Rate limits")).getByText("Not published")).toBeInTheDocument()
+    expect(within(cellOf(keylessRow, "Credit / Balance limit")).getByText("Not published")).toBeInTheDocument()
+    expect(cellOf(devRow, "Rate limits")).toContainElement(screen.getByRole("button", { name: "Switch to Prod" }))
     vi.unstubAllGlobals()
   })
 

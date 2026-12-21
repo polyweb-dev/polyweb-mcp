@@ -32,7 +32,7 @@ const VALUE = FACT + " tnum min-w-0 break-words text-[var(--text-strong)]"
 const NOTE = FACT + " min-w-0 break-words text-[var(--muted)]"
 const TITLE = FACT + " font-semibold"
 /** The icon matches the shown size of the credit fraction. */
-const ICON = "size-[18px]"
+const ICON = "size-[18px] md:max-xl:size-3.5"
 const DETAIL_EDGE = "border-t border-[var(--border-subtle)] pt-2"
 
 /** One row: the quiet label at the leading edge and the value at the trailing edge. */
@@ -129,7 +129,7 @@ export function ProviderInfoPopover({
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="text-[var(--muted)] md:max-xl:size-6"
+            className="text-[var(--muted)] md:max-xl:size-5"
             data-testid={"credit-info-" + providerId}
             aria-label={"Credit details for " + providerName}
           />

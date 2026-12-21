@@ -81,6 +81,22 @@ interface ViewEntry {
  * rail the backend does not support never gains an invented row. Balances,
  * limits, and every provider control live in the row; nothing draws a bar.
  */
+const KEY_BALANCES_TABLE_CLASS = [
+  "fs-table fs-table-stack w-full",
+  "md:max-xl:text-[11px] md:max-xl:[&>thead>tr>th]:text-[11px]",
+  "md:max-xl:[&>thead>tr>th:first-child]:pl-2 md:max-xl:[&>thead>tr>th:first-child]:pr-1",
+  "md:max-xl:[&>tbody>tr>td.fs-cell-strong]:pl-2 md:max-xl:[&>tbody>tr>td.fs-cell-strong]:pr-1",
+  "md:max-xl:[&>thead>tr>th:not(:first-child):not(.fs-cell-actions)]:px-1",
+  "md:max-xl:[&>tbody>tr>td:not(.fs-cell-strong):not(.fs-cell-actions)]:px-1",
+  "md:max-xl:[&>thead>tr>th.fs-cell-actions]:pl-1 md:max-xl:[&>thead>tr>th.fs-cell-actions]:pr-1.5",
+  "md:max-xl:[&>tbody>tr>td.fs-cell-actions]:pl-1 md:max-xl:[&>tbody>tr>td.fs-cell-actions]:pr-1.5",
+  "xl:max-2xl:[&>thead>tr>th:first-child]:pl-3.5 xl:max-2xl:[&>thead>tr>th:first-child]:pr-2",
+  "xl:max-2xl:[&>tbody>tr>td.fs-cell-strong]:pl-3.5 xl:max-2xl:[&>tbody>tr>td.fs-cell-strong]:pr-2",
+  "xl:max-2xl:[&>thead>tr>th:not(:first-child):not(.fs-cell-actions)]:px-2.5",
+  "xl:max-2xl:[&>tbody>tr>td:not(.fs-cell-strong):not(.fs-cell-actions)]:px-2.5",
+  "xl:max-2xl:[&>thead>tr>th.fs-cell-actions]:pl-2 xl:max-2xl:[&>tbody>tr>td.fs-cell-actions]:pl-2",
+].join(" ")
+
 export function ProviderLimitsCards({
   providers,
   providerLimits,
@@ -123,7 +139,7 @@ export function ProviderLimitsCards({
   return (
     <section aria-labelledby="key-balances-heading" className="space-y-3">
       <h3 id="key-balances-heading" className="fs-section-title">Key balances</h3>
-      <div className="fs-panel relative min-w-0 overflow-x-auto"><table className="fs-table fs-table-stack w-full md:max-xl:text-[11.5px] md:max-xl:[&>thead>tr>th]:text-[11px] md:max-xl:[&>thead>tr>th:first-child]:pl-2.5 md:max-xl:[&>thead>tr>th:first-child]:pr-1 md:max-xl:[&>tbody>tr>td.fs-cell-strong]:pl-2.5 md:max-xl:[&>tbody>tr>td.fs-cell-strong]:pr-1 md:max-xl:[&>thead>tr>th:not(:first-child):not(.fs-cell-actions)]:px-1 md:max-xl:[&>tbody>tr>td:not(.fs-cell-strong):not(.fs-cell-actions)]:px-1 md:max-xl:[&>tbody>tr>td.fs-cell-actions]:pl-1 md:max-xl:[&>tbody>tr>td.fs-cell-actions]:pr-1.5" aria-label="Key balances"><thead><tr><th scope="col" className="whitespace-nowrap md:w-px">Provider</th><th scope="col">Key</th><th scope="col">Balance</th><th scope="col">Limits</th><th scope="col" className="fs-cell-actions"><span className="sr-only">Provider controls</span></th></tr></thead><tbody>
+      <div className="fs-panel relative min-w-0 overflow-x-auto"><table className={KEY_BALANCES_TABLE_CLASS} aria-label="Key balances"><thead><tr><th scope="col" className="whitespace-nowrap md:w-px">Provider</th><th scope="col">Key</th><th scope="col">Balance</th><th scope="col" className="md:max-xl:whitespace-normal md:max-xl:leading-tight">Credit / Balance limit</th><th scope="col" className="whitespace-nowrap">Rate limits</th><th scope="col" className="fs-cell-actions"><span className="sr-only">Provider controls</span></th></tr></thead><tbody>
           {rows.map((entry) => (
             <ProviderUsageRow
               key={entry.provider.id}
