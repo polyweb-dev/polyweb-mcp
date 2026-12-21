@@ -35,7 +35,7 @@ export function SystemStoragePage() {
         <div className="space-y-6 pb-4">
           <PillTabs options={PILLAR_TABS} ariaLabel="Storage pillars" idPrefix="system-storage" value={tab} onValueChange={setTab} className="gap-6">
             <PillTabsList />
-            <PillTabsPanel value="sql"><SqlStoragePanel ctrl={ctrl} draft={current.sql} /></PillTabsPanel>
+            <PillTabsPanel value="sql"><SqlStoragePanel ctrl={ctrl} draft={current.sql} view={loaded.sql} /></PillTabsPanel>
           </PillTabs>
         </div>
       )}
