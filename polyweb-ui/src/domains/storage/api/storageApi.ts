@@ -4,13 +4,13 @@ import {
   asRecord, decodeOne, decodeShape, optStr, readBool, readEnum, readFlag, readInt, readNonNegNum, readOpt, readString, req, type JsonRecord,
 } from "@/shared/api/decode"
 import {
-  DEPLOYMENT_MODES, SQL_ENGINES, SQL_SSL_MODES, STORAGE_PILLARS, VECTOR_ENGINE_STATUSES, VECTOR_ENGINES,
-  type SqlStorageView, type StorageConfigResponse, type StorageConfigUpdate, type StorageProbeDetails, type StorageTestRequest,
-  type StorageTestResponse, type VectorEngineOption, type VectorStorageView,
+  DEPLOYMENT_MODES, OTEL_MODES, OTEL_PROTOCOLS, SQL_ENGINES, SQL_SSL_MODES, STORAGE_PILLARS, TRACE_CAPTURE_MODES, VECTOR_ENGINES, VECTOR_ENGINE_STATUSES,
+  type OtelStorageView, type SqlStorageView, type StorageConfigResponse, type StorageConfigUpdate, type StorageProbeDetails,
+  type StorageTestRequest, type StorageTestResponse, type VectorEngineOption, type VectorStorageView,
 } from "../model/storageTypes"
 
 const CONFIG_PATH = "/api/v1/system/storage/config"
-const looseStr = (r: JsonRecord, k: string): string | null => { const v = readString(r, k)?.trim(); return v ? v : null }
+const looseStr = (r: JsonRecord, k: string): string | null => (typeof r[k] === "string" && r[k].trim() ? r[k] : null)
 const looseBool = (r: JsonRecord, k: string): boolean | null => (typeof r[k] === "boolean" ? r[k] : null)
 
 const decodeSql = (raw: unknown) => decodeShape<SqlStorageView>(raw, (r) => ({
@@ -35,12 +35,20 @@ const decodeVector = (raw: unknown) => decodeShape<VectorStorageView>(raw, (r) =
   api_key_configured: readBool(r, "api_key_configured"), available_engines: decodeEngineList(r.available_engines),
 }))
 
+const decodeOtel = (raw: unknown) => decodeShape<OtelStorageView>(raw, (r) => ({
+  mode: req(readEnum(r, "mode", OTEL_MODES)), deployment_mode: req(readEnum(r, "deployment_mode", DEPLOYMENT_MODES)), endpoint_url: optStr(r, "endpoint_url"),
+  protocol: req(readEnum(r, "protocol", OTEL_PROTOCOLS)), sampling_ratio: readNonNegNum(r, "sampling_ratio", 1), default_trace_capture: req(readEnum(r, "default_trace_capture", TRACE_CAPTURE_MODES)),
+  retention_days: req(readInt(r, "retention_days")), batch_export_interval_ms: req(readInt(r, "batch_export_interval_ms")),
+  api_key_configured: readBool(r, "api_key_configured"), auth_headers_configured: readBool(r, "auth_headers_configured"),
+}))
+
 const decodeConfig = (raw: unknown) => decodeShape<StorageConfigResponse>(raw, (r) => ({
   revision: req(readInt(r, "revision")),
   cache_revision: readInt(r, "cache_revision") ?? 0,
   allow_private_endpoints: readFlag(r, "allow_private_endpoints"),
   sql: req(decodeSql(r.sql)),
   vector: req(decodeVector(r.vector)),
+  otel: req(decodeOtel(r.otel)),
 }))
 
 function decodeDetails(raw: unknown): StorageProbeDetails {
@@ -49,6 +57,8 @@ function decodeDetails(raw: unknown): StorageProbeDetails {
     reachable: looseBool(r, "reachable"), permissions_ok: looseBool(r, "permissions_ok"), alembic_revision: looseStr(r, "alembic_revision"),
     alembic_head: looseStr(r, "alembic_head"), schema_compatible: looseBool(r, "schema_compatible"), server_version: looseStr(r, "server_version"),
     restart_required: looseBool(r, "restart_required"), effective_collection_name: looseStr(r, "effective_collection_name"), detail: looseStr(r, "detail"),
+    mode: looseStr(r, "mode"), protocol: looseStr(r, "protocol"), local_store_ok: looseBool(r, "local_store_ok"),
+    otlp_reachable: looseBool(r, "otlp_reachable"), http_status: readInt(r, "http_status"),
   }
 }
 

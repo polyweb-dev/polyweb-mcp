@@ -9,11 +9,12 @@ import { PillTabsPanel } from "@/shared/ui/PillTabsPanel"
 import { SettingsSaveBar } from "@/shared/ui/SettingsSaveBar"
 import { PILLAR_TABS } from "../model/storageCatalog"
 import { STORAGE_CONFLICT_MESSAGE, useSystemStorageController } from "../model/useSystemStorageController"
+import { OtelStoragePanel } from "./OtelStoragePanel"
 import { SqlStoragePanel } from "./SqlStoragePanel"
 import { StorageMaintenanceCard } from "./StorageMaintenanceCard"
 import { VectorStoragePanel } from "./VectorStoragePanel"
 
-/** Dedicated system-wide storage page (`/system/storage`, admin-only): SQL database and vector store. */
+/** Dedicated system-wide storage page (`/system/storage`, admin-only): SQL database, vector store, and OTel export. */
 export function SystemStoragePage({ cachePath }: { cachePath: string }) {
   const ctrl = useSystemStorageController()
   const [tab, setTab] = useState<string>("sql")
@@ -39,6 +40,7 @@ export function SystemStoragePage({ cachePath }: { cachePath: string }) {
             <PillTabsList />
             <PillTabsPanel value="sql"><SqlStoragePanel ctrl={ctrl} draft={current.sql} view={loaded.sql} /></PillTabsPanel>
             <PillTabsPanel value="vector"><VectorStoragePanel ctrl={ctrl} draft={current.vector} view={loaded.vector} /></PillTabsPanel>
+            <PillTabsPanel value="otel"><OtelStoragePanel ctrl={ctrl} draft={current.otel} view={loaded.otel} /></PillTabsPanel>
           </PillTabs>
           <StorageMaintenanceCard cachePath={cachePath} />
         </div>
