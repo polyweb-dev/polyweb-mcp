@@ -124,13 +124,14 @@ def _merge_draft_binding(
     dims: int | None = None
     if slot == "embedding":
         dims = req.dimensions if req.dimensions is not None else base.dimensions
+    keep_model = not preset_changed and backend == base.backend
     return mr.CapabilityBinding(
         enabled=backend != "none",
         deployment_mode=mode,
         provider_preset=preset,
         backend=backend,
         base_url=_resolve_draft_url(slot, base, req, preset_meta, preset_changed),
-        model=req.model if req.model is not None else base.model,
+        model=req.model if req.model is not None else (base.model if keep_model else None),
         dimensions=dims,
         timeout_ms=req.timeout_ms if req.timeout_ms is not None else base.timeout_ms,
     )

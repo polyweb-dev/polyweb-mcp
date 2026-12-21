@@ -498,15 +498,12 @@ def validate_model_endpoint_url(value: str | None, *, allow_private: bool = True
 
 DEFAULT_CLASSIFIER_BASE_URL: Final[str] = "https://openrouter.ai"
 DEFAULT_GEMINI_BASE_URL: Final[str] = "https://generativelanguage.googleapis.com/v1beta"
-_CLASSIFIER_BASE_URLS: Final[dict[ClassifierBackendKind, str]] = {
+_CLF_URLS: Final[dict[ClassifierBackendKind, str]] = {
     ClassifierBackendKind.SYSTEMONE_HTTP: DEFAULT_CLASSIFIER_BASE_URL,
     ClassifierBackendKind.GEMINI: DEFAULT_GEMINI_BASE_URL,
 }
-REMOTE_CLASSIFIER_BACKENDS: Final = frozenset(_CLASSIFIER_BASE_URLS)
-
-
-def default_classifier_base_url(backend: ClassifierBackendKind) -> str | None:
-    return _CLASSIFIER_BASE_URLS.get(backend)
+REMOTE_CLASSIFIER_BACKENDS: Final = frozenset(_CLF_URLS)
+default_classifier_base_url = _CLF_URLS.get
 
 
 def cache_endpoint_origin_parts(url: str | None) -> tuple[str, str, int] | None:

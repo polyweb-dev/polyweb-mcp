@@ -15,6 +15,7 @@ import secrets
 import string
 import time
 from collections.abc import Iterable, Mapping
+from functools import partial
 from typing import Any, Final, Literal, NamedTuple, TypeGuard
 
 from fastapi import FastAPI
@@ -571,11 +572,13 @@ def _build_rerank_body(
 
 
 def _make_v1_route(
-    parser: Any, builder: Any, corpus: ReplayCorpusLoader | None, api_key: str | None
+    parser: Any, builder: Any, corpus: Any, api_key: str | None, auth: Any = None
 ) -> Any:
     async def _handler(request: Request) -> JSONResponse:
-        if (auth_err := _check_auth(request, api_key)) is not None:
-            return auth_err
+        if isinstance(
+            err := auth(request) if auth else _check_auth(request, api_key), JSONResponse
+        ):
+            return err
         try:
             payload = json.loads(await request.body() or b"null")
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -700,14 +703,14 @@ def build_openrouter_jev_app(
     return app
 
 
-_G_MODELS: Final = [
-    {"name": n, "displayName": d, "inputTokenLimit": lim, "supportedGenerationMethods": [m]}
-    for n, d, lim, m in (
-        ("models/gemini-2.5-flash", "Gemini 2.5 Flash", 1_048_576, "generateContent"),
-        ("models/gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", 1_048_576, "generateContent"),
-        ("models/text-embedding-004", "Text Embedding 004", 2048, "embedContent"),
-    )
-]
+_GS: Final = (
+    ("gemini-2.5-flash", "Gemini 2.5 Flash", 1_048_576, "generateContent"),
+    ("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", 1_048_576, "generateContent"),
+    ("text-embedding-004", "Text Embedding 004", 2048, "embedContent"),
+)
+_GK: Final = ("name", "displayName", "inputTokenLimit", "supportedGenerationMethods")
+_G_MODELS: Final = [dict(zip(_GK, (f"models/{i}", d, n, [m]), strict=True)) for i, d, n, m in _GS]
+_G_OAI: Final = [{"id": i, "object": "model"} for i, *_ in _GS]
 
 
 def _gemini_body(model: str, payload: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -718,8 +721,7 @@ def _gemini_body(model: str, payload: Mapping[str, Any]) -> dict[str, Any] | Non
     if not (text := " ".join(t.strip() for t in raw_t if isinstance(t, str) and t.strip())):
         return None
     try:
-        obj = json.loads(text)
-        if isinstance(obj, Mapping) and (ext := _extract_state(obj)) is not None:
+        if isinstance(obj := json.loads(text), Mapping) and (ext := _extract_state(obj)):
             text = ext[1]
     except ValueError:
         pass
@@ -740,24 +742,24 @@ def _gemini_body(model: str, payload: Mapping[str, Any]) -> dict[str, Any] | Non
 
 
 def build_gemini_app(*, api_key: str | None = None) -> FastAPI:
-    """Return the ASGI app serving Google Gemini models and native ``generateContent``."""
+    """Return the ASGI app serving native Gemini and OpenAI-compat ``/v1beta/openai/*`` routes."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
-    def _auth(req: Request) -> JSONResponse | None:
-        tok = (req.headers.get("x-goog-api-key") or "").strip()
+    def _auth(req: Request, bearer: bool = False) -> JSONResponse | None:
+        tok = bearer_token(req) if bearer else (req.headers.get("x-goog-api-key") or "").strip()
         cfg = (api_key or os.environ.get(_GEMINI_KEY_ENV, "")).strip() or None
         if not tok or (cfg and not hmac.compare_digest(tok.encode(), cfg.encode())):
-            return _error_response(401, "Invalid x-goog-api-key", client_origin=False)
+            return _error_response(401, "Invalid Gemini API key", client_origin=False)
         return None
 
     async def list_models(req: Request) -> JSONResponse:
-        return _auth(req) or JSONResponse({"models": _G_MODELS}, 200)
+        oai = req.url.path.endswith("/openai/models")
+        out = {"object": "list", "data": _G_OAI} if oai else {"models": _G_MODELS}
+        return _auth(req, oai) or JSONResponse(out, 200)
 
     async def gen(model_action: str, req: Request) -> JSONResponse:
-        if (err := _auth(req)) is not None:
-            return err
-        if not model_action.endswith(":generateContent"):
-            return _error_response(404, "Unsupported action")
+        if (err := _auth(req)) or not model_action.endswith(":generateContent"):
+            return err or _error_response(404, "Unsupported action")
         try:
             payload = json.loads(await req.body() or b"null")
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -766,8 +768,13 @@ def build_gemini_app(*, api_key: str | None = None) -> FastAPI:
         body = _gemini_body(model, payload) if model and isinstance(payload, Mapping) else None
         return JSONResponse(body, 200) if body else _error_response(400, "invalid request body")
 
-    add = app.add_api_route
+    add, ba = app.add_api_route, partial(_auth, bearer=True)
+    emb = _make_v1_route(_parse_embed_request, _build_embeddings_body, None, api_key, ba)
+    chat = _make_v1_route(_parse_chat_request, _build_chat_body, None, api_key, ba)
     for p in ("/gemini", ""):
         add(f"{p}/v1beta/models", list_models, methods=["GET"], include_in_schema=False)
         add(f"{p}/v1beta/models/{{model_action}}", gen, methods=["POST"], include_in_schema=False)
+        add(f"{p}/v1beta/openai/models", list_models, methods=["GET"], include_in_schema=False)
+        add(f"{p}/v1beta/openai/embeddings", emb, methods=["POST"], include_in_schema=False)
+        add(f"{p}/v1beta/openai/chat/completions", chat, methods=["POST"], include_in_schema=False)
     return app

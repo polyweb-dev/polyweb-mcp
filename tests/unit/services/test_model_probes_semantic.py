@@ -120,7 +120,7 @@ async def test_semantic_probes_embedding_rerank_decisions_and_fastembed(
             raw = req.content.decode("utf-8", errors="ignore")
             if "fail-probe" in raw:
                 return httpx.Response(500, text="boom")
-            if '"choices"' in raw:
+            if '"choice"' in raw:
                 out = '{"choice": "news", "confidence": 0.91}'
             else:
                 out = (
@@ -293,6 +293,20 @@ async def test_semantic_probes_embedding_rerank_decisions_and_fastembed(
             http_client=http,
         )
         assert g_ssrf.ok is False and g_ssrf.error and secret not in g_ssrf.error
+
+        # Switching OpenRouter -> Gemini with model=None drops stale saved model.
+        switched = sem._merge_draft_binding(
+            "decisions",
+            dec_b,
+            md.ModelConnectionTestRequest(
+                capability="decisions", provider_preset="google_gemini", model=None
+            ),
+        )
+        assert switched.backend == "gemini" and switched.model is None
+        kept = sem._merge_draft_binding(
+            "decisions", dec_b, md.ModelConnectionTestRequest(capability="decisions")
+        )
+        assert kept.model == dec_b.model
 
     # FastEmbed probe clears dimensions=None for adapter construction so mismatch is detected.
     seen_dims: list[int | None] = []

@@ -399,8 +399,19 @@ async def test_gemini_decisions_adapter_classify_choice_and_security():
         assert seen[-1].headers["x-goog-api-key"] == g_secret
         assert "authorization" not in seen[-1].headers and g_secret not in str(seen[-1].url)
         gcfg = json.loads(seen[-1].content)["generationConfig"]
-        assert gcfg["maxOutputTokens"] == 512 and gcfg["thinkingConfig"] == {"thinkingBudget": 0}
+        assert gcfg["maxOutputTokens"] == 1024 and gcfg["thinkingConfig"] == {"thinkingBudget": 0}
         assert "[0.0, 1.0]" in json.dumps(json.loads(seen[-1].content)["systemInstruction"])
+
+        for mdl, expected_tc in (
+            ("gemini-3-flash-preview", {"thinkingLevel": "minimal"}),
+            ("gemini-2.0-flash", None),
+        ):
+            sub_clf = GeminiDecisionsAdapter(api_key=g_secret, model=mdl, client=http)
+            await sub_clf.classify("what is quicksort", policy=_POLICIES["ever"])
+            sub_cfg = json.loads(seen[-1].content)["generationConfig"]
+            assert (
+                sub_cfg["maxOutputTokens"] == 1024 and sub_cfg.get("thinkingConfig") == expected_tc
+            )
 
         rt = await clf.classify("btc price now", policy=_POLICIES["hi"], operation="fetch")
         assert rt.category is _T.REALTIME and rt.recommended_ttl_seconds == 0 and not rt.cacheable
