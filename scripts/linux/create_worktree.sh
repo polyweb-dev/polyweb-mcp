@@ -25,7 +25,7 @@ Modes:
 Options:
   --base <ref>   Base ref for a NEW branch (default: main; ignored if the branch exists)
   --slot <N>     Worktree slot 1-9; sets .env ports MCP 82N0 / API 82N1 / VITE 5174+N
-                 / provider mock 82N2
+                 / provider mock 82N2 and allows slot Vite browser origins
   --copy-db      Copy the main checkout's polyweb.db (contains credentials/history).
                  A copy works only if the main database is already at the alpha
                  baseline; otherwise the new worktree refuses it with reset steps.
@@ -177,6 +177,106 @@ set_env_var() {
     fi
 }
 
+# Resolve a Python interpreter for safe JSON/CSV .env updates.
+resolve_python() {
+    if command -v python3 >/dev/null 2>&1; then
+        echo python3
+    elif command -v python >/dev/null 2>&1; then
+        echo python
+    else
+        return 1
+    fi
+}
+
+# Ensure POLYWEB_AUTH_BROWSER_ORIGINS in an env file includes both worktree
+# Vite loopback origins without duplicating existing origins or corrupting
+# JSON-array or comma-separated formats (matching polyweb.configuration.config).
+ensure_auth_browser_origins() {
+    local file="$1" vite_port="$2" py_bin
+    if ! py_bin="$(resolve_python)"; then
+        echo "[ERROR] python3 or python is required to update POLYWEB_AUTH_BROWSER_ORIGINS." >&2
+        return 1
+    fi
+    "$py_bin" -I - "$file" "$vite_port" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+env_path = Path(sys.argv[1])
+vite_port = sys.argv[2]
+targets = [f"http://localhost:{vite_port}", f"http://127.0.0.1:{vite_port}"]
+
+raw_bytes = env_path.read_bytes()
+has_bom = raw_bytes.startswith(b"\xef\xbb\xbf")
+text = raw_bytes[3:].decode("utf-8") if has_bom else raw_bytes.decode("utf-8")
+newline = "\r\n" if "\r\n" in text else "\n"
+
+key = "POLYWEB_AUTH_BROWSER_ORIGINS"
+pattern = re.compile(rf"^{key}=([^\r\n]*)", re.MULTILINE)
+matches = list(pattern.finditer(text))
+raw_val = matches[-1].group(1).strip() if matches else ""
+
+quote = ""
+sq_match = re.match(r"^'([^']*)'(?:\s+#.*)?$", raw_val)
+dq_match = re.match(r'^"((?:\\.|[^"\\])*)"(?:\s+#.*)?$', raw_val)
+if sq_match:
+    quote = "'"
+    inner = sq_match.group(1).strip()
+elif dq_match:
+    quote = '"'
+    inner = re.sub(r'\\(["\\])', r"\1", dq_match.group(1)).strip()
+else:
+    inner = re.sub(r"\s+#.*$", "", raw_val).strip()
+
+if not inner:
+    fmt = "json"
+    if quote == '"':
+        quote = ""
+    origins = []
+elif inner.startswith("["):
+    fmt = "json"
+    parsed = json.loads(inner)
+    if not isinstance(parsed, list) or not all(isinstance(item, str) for item in parsed):
+        raise ValueError(f"{key} JSON value must be a list of strings")
+    origins = [item.strip() for item in parsed if item.strip()]
+else:
+    fmt = "csv"
+    origins = [item.strip() for item in inner.split(",") if item.strip()]
+
+seen = {origin.rstrip("/").lower() for origin in origins}
+for target in targets:
+    if target.lower() not in seen:
+        origins.append(target)
+        seen.add(target.lower())
+
+if fmt == "json":
+    serialized = json.dumps(origins)
+    if quote == "'":
+        rendered = f"'{serialized}'"
+    elif quote == '"':
+        escaped = serialized.replace("\\", "\\\\").replace('"', '\\"')
+        rendered = f'"{escaped}"'
+    else:
+        rendered = serialized
+else:
+    serialized = ",".join(origins)
+    rendered = f"{quote}{serialized}{quote}" if quote else serialized
+
+replacement_line = f"{key}={rendered}"
+if matches:
+    last = matches[-1]
+    text = text[: last.start()] + replacement_line + text[last.end() :]
+else:
+    if text and not text.endswith("\n"):
+        text += newline
+    text += replacement_line + newline
+
+out_bytes = (b"\xef\xbb\xbf" if has_bom else b"") + text.encode("utf-8")
+env_path.write_bytes(out_bytes)
+PY
+}
+
 TARGET_PATH="../$FOLDER"
 BASE_USED="$BASE"
 PORTS_USED="unchanged"
@@ -228,6 +328,11 @@ if [[ -f ".env" ]]; then
         if grep -qE "^(\xEF\xBB\xBF)?POLYWEB_PROVIDER_MOCK_URL=." "$TARGET_PATH/.env" &&
            ! set_env_var "$TARGET_PATH/.env" POLYWEB_PROVIDER_MOCK_URL "http://127.0.0.1:$MOCK_PORT"; then
             echo "[ERROR] Failed to write the provider mock origin into '$TARGET_PATH/.env'."
+            exit 1
+        fi
+        # Allow the worktree's Vite origins for browser auth refresh cookies.
+        if ! ensure_auth_browser_origins "$TARGET_PATH/.env" "$VITE_PORT"; then
+            echo "[ERROR] Failed to update POLYWEB_AUTH_BROWSER_ORIGINS in '$TARGET_PATH/.env'."
             exit 1
         fi
         PORTS_USED="MCP=$MCP_PORT, API=$API_PORT, VITE=$VITE_PORT, MOCK=$MOCK_PORT"
