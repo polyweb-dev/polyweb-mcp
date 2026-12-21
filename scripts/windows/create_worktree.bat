@@ -208,12 +208,16 @@ if exist ".env" (
         set /a "MOCK_PORT=8200+SLOT*10+2"
         echo [2/6] Assigning slot !SLOT! ports: POLYWEB_MCP_PORT=!MCP_PORT!, POLYWEB_API_PORT=!API_PORT!, VITE_PORT=!VITE_PORT!, POLYWEB_PROVIDER_MOCK_PORT=!MOCK_PORT!
         powershell -NoProfile -Command ^
+            "$ErrorActionPreference = 'Stop'; " ^
             "$p = '!TARGET_PATH!\.env'; " ^
             "$b = [IO.File]::ReadAllBytes($p); " ^
             "$hasBom = ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF); " ^
             "$t = [IO.File]::ReadAllText($p); " ^
-            "$nl = [Environment]::NewLine; " ^
-            "$caret = [char]94; " ^
+            "$nl = if ($t.Contains([string][char]13 + [string][char]10)) { [string][char]13 + [string][char]10 } else { [Environment]::NewLine }; " ^
+            "$caret = [string][char]94; " ^
+            "$dq = [string][char]34; " ^
+            "$sq = [string][char]39; " ^
+            "$bs = [string][char]92; " ^
             "$map = [ordered]@{ POLYWEB_MCP_PORT = '!MCP_PORT!'; POLYWEB_API_PORT = '!API_PORT!'; VITE_PORT = '!VITE_PORT!'; POLYWEB_PROVIDER_MOCK_PORT = '!MOCK_PORT!' }; " ^
             "$urlPat = '(?m)' + $caret + 'POLYWEB_PROVIDER_MOCK_URL=[' + $caret + '\r\n]'; " ^
             "if ([regex]::IsMatch($t, $urlPat)) { $map['POLYWEB_PROVIDER_MOCK_URL'] = 'http://127.0.0.1:!MOCK_PORT!' }; " ^
@@ -225,6 +229,63 @@ if exist ".env" (
             "    if ($t.Length -gt 0 -and -not $t.EndsWith([string][char]10)) { $t += $nl } " ^
             "    $t += $k + '=' + $map[$k] + $nl " ^
             "  } " ^
+            "}; " ^
+            "$origPat = '(?m)' + $caret + 'POLYWEB_AUTH_BROWSER_ORIGINS=([' + $caret + '\r\n]*)'; " ^
+            "$origMatches = [regex]::Matches($t, $origPat); " ^
+            "$rawVal = if ($origMatches.Count -gt 0) { $origMatches[$origMatches.Count - 1].Groups[1].Value.Trim() } else { '' }; " ^
+            "$quote = ''; " ^
+            "$sqPat = $caret + $sq + '([' + $caret + $sq + ']*)' + $sq + '(?:\s+#.*)?$'; " ^
+            "$dqPat = $caret + $dq + '((?:' + $bs + $bs + '.|[' + $caret + $dq + $bs + $bs + '])*)' + $dq + '(?:\s+#.*)?$'; " ^
+            "if ([regex]::IsMatch($rawVal, $sqPat)) { " ^
+            "  $quote = $sq; " ^
+            "  $inner = [regex]::Match($rawVal, $sqPat).Groups[1].Value.Trim() " ^
+            "} elseif ([regex]::IsMatch($rawVal, $dqPat)) { " ^
+            "  $quote = $dq; " ^
+            "  $inner = [regex]::Replace([regex]::Match($rawVal, $dqPat).Groups[1].Value, $bs + $bs + '([' + $dq + $bs + $bs + '])', '$1').Trim() " ^
+            "} else { " ^
+            "  $inner = [regex]::Replace($rawVal, '\s+#.*$', '').Trim() " ^
+            "}; " ^
+            "$origins = New-Object System.Collections.Generic.List[string]; " ^
+            "$fmt = 'json'; " ^
+            "if ($inner.Length -eq 0) { " ^
+            "  if ($quote -eq $dq) { $quote = '' } " ^
+            "} elseif ($inner.StartsWith('[')) { " ^
+            "  $parsed = ConvertFrom-Json -InputObject $inner; " ^
+            "  if ($null -ne $parsed) { " ^
+            "    foreach ($item in @($parsed)) { " ^
+            "      if ($item -isnot [string]) { throw 'POLYWEB_AUTH_BROWSER_ORIGINS JSON must be a list of strings' }; " ^
+            "      $s = $item.Trim(); " ^
+            "      if ($s.Length -gt 0) { $origins.Add($s) } " ^
+            "    } " ^
+            "  } " ^
+            "} else { " ^
+            "  $fmt = 'csv'; " ^
+            "  foreach ($item in $inner.Split(',')) { " ^
+            "    $s = $item.Trim(); " ^
+            "    if ($s.Length -gt 0) { $origins.Add($s) } " ^
+            "  } " ^
+            "}; " ^
+            "$seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase); " ^
+            "foreach ($o in $origins) { [void]$seen.Add($o.TrimEnd('/')) }; " ^
+            "foreach ($target in @('http://localhost:!VITE_PORT!', 'http://127.0.0.1:!VITE_PORT!')) { " ^
+            "  if ($seen.Add($target)) { $origins.Add($target) } " ^
+            "}; " ^
+            "if ($fmt -eq 'json') { " ^
+            "  $ser = ConvertTo-Json -InputObject @($origins.ToArray()) -Compress; " ^
+            "  if ($quote -eq $sq) { $rendered = $sq + $ser + $sq } " ^
+            "  elseif ($quote -eq $dq) { $rendered = $dq + $ser.Replace($bs, $bs + $bs).Replace($dq, $bs + $dq) + $dq } " ^
+            "  else { $rendered = $ser } " ^
+            "} else { " ^
+            "  $ser = [string]::Join(',', $origins.ToArray()); " ^
+            "  $rendered = if ($quote) { $quote + $ser + $quote } else { $ser } " ^
+            "}; " ^
+            "$origLine = 'POLYWEB_AUTH_BROWSER_ORIGINS=' + $rendered; " ^
+            "if ($origMatches.Count -gt 0) { " ^
+            "  $m = $origMatches[$origMatches.Count - 1]; " ^
+            "  $t = $t.Substring(0, $m.Index) + $origLine + $t.Substring($m.Index + $m.Length) " ^
+            "} else { " ^
+            "  if ($t.Length -gt 0 -and -not $t.EndsWith([string][char]10)) { $t += $nl } " ^
+            "  $t += $origLine + $nl " ^
             "}; " ^
             "$enc = New-Object System.Text.UTF8Encoding($hasBom); " ^
             "[IO.File]::WriteAllText($p, $t, $enc)"
@@ -358,7 +419,7 @@ echo.
 echo Options:
 echo   --base ^<ref^>   Base ref for a NEW branch (default: main; ignored if the branch exists)
 echo   --slot ^<N^>     Worktree slot 1-9; sets .env ports MCP 82N0 / API 82N1 / VITE 5174+N
-echo                  / provider mock 82N2
+echo                  / provider mock 82N2 and allows slot Vite browser origins
 echo   --copy-db      Copy the main checkout's polyweb.db (contains credentials/history).
 echo                  A copy works only if the main database is already at the alpha
 echo                  baseline; otherwise the new worktree refuses it with reset steps.
