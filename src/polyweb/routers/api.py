@@ -118,6 +118,7 @@ from polyweb.routers.project_routing import register_project_routing_routes
 from polyweb.routers.projects import register_project_routes
 from polyweb.routers.retention import register_retention_routes
 from polyweb.routers.settings import register_settings_routes
+from polyweb.routers.storage import register_storage_routes
 from polyweb.routers.system_updates import register_system_update_routes
 from polyweb.routers.vault_keys import router as vault_keys_router
 from polyweb.routers.vault_pools import router as vault_pools_router
@@ -374,6 +375,7 @@ def create_app(
     register_project_routing_routes(app)
     register_api_key_routes(app)
     register_settings_routes(app)
+    register_storage_routes(app)
     register_cache_routes(app)
     register_project_cache_routes(app)
     register_models_routes(app)
