@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { getStorageConfig, updateStorageConfig } from "@/domains/storage/api/storageApi"
+import { getStorageConfig, testStorageConnection, updateStorageConfig } from "@/domains/storage/api/storageApi"
 import type { StorageConfigResponse, StorageConfigUpdate } from "@/domains/storage/model/storageTypes"
 import { err, installFetchStub, ok } from "@/test/fetchMock"
 
@@ -47,11 +47,11 @@ describe("storageApi", () => {
     await expect(getStorageConfig()).rejects.toThrow(/storage config could not be read/i)
   })
 
-  it("sends the exact PUT payload with only the changed SQL pillar", async () => {
+  it("sends the exact PUT payload with only the changed SQL pillar and write-only secrets", async () => {
     const stub = installFetchStub(() => ok({ ...WIRE, revision: 5 }))
     const update: StorageConfigUpdate = {
       expected_revision: 4,
-      sql: { engine: "sqlite", deployment_mode: "local", database: "polyweb.db", pool_size: 20, connect_timeout_seconds: 10 },
+      sql: { engine: "postgresql", dsn: "postgresql://app:pw@db:5432/polyweb", pool_size: 20, connect_timeout_seconds: 10 },
     }
     const saved = await updateStorageConfig(update)
     expect(saved.revision).toBe(5)
@@ -62,5 +62,23 @@ describe("storageApi", () => {
   it("surfaces a 409 revision conflict to the caller", async () => {
     installFetchStub(() => err(409, { detail: { code: "SETTINGS_CONFLICT", message: "revision changed" } }))
     await expect(updateStorageConfig({ expected_revision: 1, sql: { engine: "sqlite", database: "polyweb.db" } })).rejects.toMatchObject({ status: 409 })
+  })
+
+  it("posts a SQL pillar probe and decodes schema and server facts", async () => {
+    const stub = installFetchStub(() => ok({
+      ok: false, pillar: "sql", latency_ms: 12.5, error: "Alembic schema mismatch: unversioned != 0042", tested_at: "2026-12-18T10:00:00Z",
+      details: { engine: "postgresql", reachable: true, permissions_ok: true, alembic_revision: null, alembic_head: "0042", schema_compatible: false, server_version: "16.2", restart_required: true },
+    }))
+    const result = await testStorageConnection({ pillar: "sql", sql: { engine: "postgresql", host: "db", database: "polyweb", password: "pw" } })
+    expect(stub.requests[0]?.url).toBe("/api/v1/system/storage/test-connection")
+    expect(stub.requests[0]?.body).toEqual({ pillar: "sql", sql: { engine: "postgresql", host: "db", database: "polyweb", password: "pw" } })
+    expect(result.ok).toBe(false)
+    expect(result.error).toMatch(/schema mismatch/)
+    expect(result.details).toMatchObject({ reachable: true, permissions_ok: true, alembic_revision: null, alembic_head: "0042", schema_compatible: false, server_version: "16.2" })
+  })
+
+  it("rejects a probe response with an unknown pillar", async () => {
+    installFetchStub(() => ok({ ok: true, pillar: "redis", latency_ms: 1, error: null, tested_at: "2026-12-18T10:00:00Z", details: {} }))
+    await expect(testStorageConnection({ pillar: "sql" })).rejects.toThrow(/storage connection test/i)
   })
 })
