@@ -1,11 +1,12 @@
 /** Controller for the project cache model overrides: revisioned saves, write-only keys, live probes, and page sync. */
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import {
-  getProjectCacheModels, humanizeCacheText, redactSecrets, testProjectCacheModelConnection, updateProjectCacheModels,
+  getProjectCacheModels, humanizeCacheText, testProjectCacheModelConnection, updateProjectCacheModels,
   type CacheProbeState, type ProjectCacheModelOverrides, type ProjectCacheModelSlot, type ProjectCacheModelsResponse,
 } from "@/domains/cache"
 import { isConflict, isForbidden } from "@/shared/api/conflict"
 import { errorMessage } from "@/shared/api/http"
+import { redactSecrets } from "@/shared/lib/redactSecrets"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import {
   EMPTY_MODEL_SECRETS, buildModelProbe, buildModelsUpdate, countModelChanges, draftSecrets, reconcileDraftSecrets, usesEndpoint, validateOverrides, type ModelFieldErrors, type ModelSecretDrafts,
