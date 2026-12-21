@@ -116,6 +116,31 @@ describe("C2-REWORK AC-C2R-1: pill variant + reusable PillTabs", () => {
       "bg-transparent"
     )
   })
+
+  it("pill tab triggers size naturally to their label content with horizontal padding", () => {
+    render(
+      <PillTabs
+        options={[
+          { value: "claude-code", label: "Claude Code" },
+          { value: "curl", label: "curl" },
+        ]}
+        ariaLabel="Agent or tool"
+        idPrefix="connect-agent"
+        defaultValue="claude-code"
+      >
+        <PillTabsList />
+        <PillTabsPanel value="claude-code">Claude Code setup</PillTabsPanel>
+        <PillTabsPanel value="curl">curl setup</PillTabsPanel>
+      </PillTabs>
+    )
+
+    for (const label of ["Claude Code", "curl"]) {
+      const classes = screen.getByRole("tab", { name: label }).className.split(/\s+/)
+      expect(classes).toContain("group-data-[variant=pill]/tabs-list:flex-none")
+      expect(classes).toContain("group-data-[variant=pill]/tabs-list:px-3")
+      expect(classes).not.toContain("group-data-[variant=pill]/tabs-list:min-w-20")
+    }
+  })
 })
 
 describe("C2-REWORK AC-C2R-1/2/3: SearchPlayground pill switcher", () => {
