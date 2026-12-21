@@ -1,7 +1,7 @@
 """Native funds hold past the admission lease: real SQLite transactions.
 
 Regression for the TLC counterexample of ``NativeFundsCapRespected`` in
-``formal/tla/ExecutionBudgetFailover.tla``: a dispatched call whose 300-second
+``formal/tla/execution/ExecutionBudgetFailover.tla``: a dispatched call whose 300-second
 admission lease elapses before it settles must keep holding its native funds,
 because ``finalize()`` still debits it. Only settlement or an explicit release
 frees the balance. No vendor I/O.

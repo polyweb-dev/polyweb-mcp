@@ -1,7 +1,7 @@
 # Circuit Breaker, Resilience & Rate-Limit Window
 
-- **Spec:** [`formal/tla/CircuitBreakerRateLimit.tla`](CircuitBreakerRateLimit.tla) ([`.cfg`](CircuitBreakerRateLimit.cfg))
-- **Mutant:** [`formal/tla/CircuitBreakerRateLimitMutant.tla`](CircuitBreakerRateLimitMutant.tla) ([`.cfg`](CircuitBreakerRateLimitMutant.cfg))
+- **Spec:** [`formal/tla/resilience/CircuitBreakerRateLimit.tla`](CircuitBreakerRateLimit.tla) ([`.cfg`](CircuitBreakerRateLimit.cfg))
+- **Mutant:** [`formal/tla/resilience/CircuitBreakerRateLimitMutant.tla`](CircuitBreakerRateLimitMutant.tla) ([`.cfg`](CircuitBreakerRateLimitMutant.cfg))
 - **Sync commit:** `47be2ef`
 - **TLC result:** `FINDING` — 2 real concurrency/state-machine bugs discovered (`HalfOpenAtMostOneProbe`, `RateLimitRecoversAfterReset`); 4 other invariants verified across **66,438 distinct states** (235,765 generated, under worker symmetry) in ~15s; mutant **KILLED** on `OpenCircuitRejectsDuringCooldown` (2 distinct states).
 

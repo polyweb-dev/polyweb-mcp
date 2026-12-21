@@ -79,6 +79,20 @@ jobs:
           if [[ ",$PR_LABELS," == *",agent-context-increase,"* ]]; then ALLOW="--allow-increase"; fi
           python3 scripts/ci/check_agent_context_budget.py --base "${{ github.event.pull_request.base.sha }}" $ALLOW
 
+  formal-drift:
+    name: Formal TLA+ drift gate
+    if: github.event.action != 'labeled' && github.event.action != 'unlabeled'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          python3 scripts/ci/check_formal_drift.py \
+            --base "${{ github.event.pull_request.base.sha }}" \
+            --head "${{ github.event.pull_request.head.sha }}" \
+            --markdown-summary-out "$GITHUB_STEP_SUMMARY"
+
   suppression-audit:
     name: Static-analysis suppression audit
     if: github.event.action != 'labeled' && github.event.action != 'unlabeled'

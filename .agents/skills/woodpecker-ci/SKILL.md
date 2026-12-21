@@ -34,7 +34,7 @@ description: Use when triggering, monitoring, debugging, or cancelling Woodpecke
 | `ui-quality` | `depcruise`, `knip`, `eslint`, `tsc`, Vitest coverage, and production build in `polyweb-ui/`, plus `pnpm lint` and `pnpm typecheck` in `polyweb-landing/`. Keeps running after a lint failure and fails at the end (`test_reports/lint/ui-summary.txt`). |
 | `ui-bdd` | Critical desktop `@smoke` Playwright-BDD scenarios (skips `@live` and `@mobile`). Runs parallel scenarios first, then `@serial` on 1 worker. Select other tags via manual variable: `variables: { PLAYWRIGHT_GREP: "@stub" }`. |
 | `ui-bombadil` | Antithesis Bombadil UI property-based testing against the mock stack. |
-| `formal-tla` | TLC model checks + mutant kills for `formal/tla/*.tla`. |
+| `formal-tla` | TLC model checks + mutant kills for `formal/tla/*/*.tla`. |
 | `api-live` | Real-provider `@live` suite (CI has no provider secrets, so `@live` skips in CI unless configured; run sparingly locally per `backend-bdd-test-skill`). |
 
 - **Time limit**: every CI job has a hard 60-minute cap (`exit 124` + `CI_TIME_LIMIT_EXCEEDED` banner).

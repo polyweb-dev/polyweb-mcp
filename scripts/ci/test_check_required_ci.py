@@ -98,15 +98,39 @@ class RequiredCiTests(unittest.TestCase):
                 sorted([*BACKEND, "api-latency", "formal-tla"]),
             ),
             (
-                "resilience-svc",
+                "resilience-svc-latency-only",
                 ["src/polyweb/services/resilience.py"],
-                sorted([*BACKEND, "api-latency", "formal-tla"]),
+                sorted([*BACKEND, "api-latency"]),
             ),
-            ("formal-tla", ["formal/tla/ReleaseUpdater.tla"], ["formal-tla"]),
+            ("formal-tla", ["formal/tla/updater/ReleaseUpdater.tla"], ["formal-tla"]),
+            (
+                "formal-manifest",
+                ["formal/tla/manifest.json"],
+                ["api-unit", "formal-tla"],
+            ),
             (
                 "formal-module",
                 ["src/polyweb/persistence/oauth_grants.py"],
                 sorted([*BACKEND, "formal-tla"]),
+            ),
+            (
+                "formal-settings-and-updater",
+                [
+                    "src/polyweb/services/settings.py",
+                    "src/polyweb/services/secret_slots.py",
+                    "src/polyweb/services/release_updater.py",
+                ],
+                sorted([*BACKEND, "formal-tla"]),
+            ),
+            (
+                "formal-tracked-gap-router",
+                ["src/polyweb/routers/settings.py"],
+                sorted([*BACKEND, "formal-tla"]),
+            ),
+            (
+                "non-formal-same-basename",
+                ["src/polyweb/models/storage.py"],
+                BACKEND,
             ),
             (
                 "provider-mock",
@@ -128,6 +152,16 @@ class RequiredCiTests(unittest.TestCase):
                 actual = gate.required_suites_for_files(paths)
                 self.assertEqual(actual, expected)
                 self.assertTrue(gate.MANUAL_ONLY_SUITES.isdisjoint(actual))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp)
+            with (
+                mock.patch.object(gate, "ROOT", missing),
+                mock.patch.object(gate, "_REPO_ROOT", missing),
+            ):
+                gate._FORMAL_PATHS_CACHE.clear()
+                with self.assertRaises(FileNotFoundError):
+                    gate._load_formal_watched_paths(missing)
 
     def test_crap_scopes_for_files_and_cli(self) -> None:
         cases: list[tuple[list[str], list[str]]] = [

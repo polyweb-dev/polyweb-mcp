@@ -2,7 +2,7 @@
 
 These tests drive ``_CircuitBreaker`` directly with a deterministic clock so
 each interleaving from the TLA+ counterexample in
-``formal/tla/CircuitBreakerRateLimit.statechart.md`` is reproduced step by
+``formal/tla/resilience/CircuitBreakerRateLimit.statechart.md`` is reproduced step by
 step, without scheduling races.
 """
 
