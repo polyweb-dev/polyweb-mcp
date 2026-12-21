@@ -36,7 +36,7 @@ _LOGGER = logging.getLogger(__name__)
 DEFAULT_MAX_BACKGROUND_TASKS: Final[int] = 64
 DEFAULT_MAX_AUX_RUNTIMES: Final[int] = 64
 _Mode, _Tier = cm.CacheRetrievalMode, cm.CacheVolatilityTier
-_Emb, _Rerank, _Clf = cm.EmbeddingBackendKind, cm.RerankBackendKind, cm.ClassifierBackendKind
+_Emb, _Rerank = cm.EmbeddingBackendKind, cm.RerankBackendKind
 
 
 class _Closable(Protocol):
@@ -240,7 +240,7 @@ class SemanticCacheEngine:
             )
             if rr is not None:
                 owned.append(rr)
-        if clf is None and pol.classifier_backend is _Clf.SYSTEMONE_HTTP:
+        if clf is None and pol.classifier_backend in cm.REMOTE_CLASSIFIER_BACKENDS:
             cs = pol.classifier_vault_slot
             c_k = await self._secret_slot(
                 cs if cs is not None else core.vault_slot_name("classifier", pol.vault_revision)

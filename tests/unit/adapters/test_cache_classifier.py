@@ -9,11 +9,16 @@ import httpx
 import pytest
 
 from polyweb.adapters.cache_classifier import (
+    DEFAULT_GEMINI_BASE_URL,
+    DEFAULT_GEMINI_DECISIONS_MODEL,
     DEFAULT_JEV_MODEL,
     MAX_QUERY_CHARS,
+    GeminiDecisionsAdapter,
     JevClassificationResult,
     OpenRouterJevClassifierAdapter,
     QueryClassifierAdapter,
+    RemoteClassificationResult,
+    _resolve_gemini_endpoint,
     build_query_classifier,
 )
 from polyweb.models.cache import (
@@ -308,3 +313,149 @@ async def test_build_query_classifier_factory():
         )
         assert isinstance(custom, _Adapter) and custom.model == _RESOLVED
         assert custom.endpoint == f"{base}/api/alpha/decisions"
+
+
+async def test_gemini_decisions_adapter_classify_choice_and_security():
+    g_secret = "AIzaSyTestSecretTokenDoNotLeak12345"
+    expected_ep = (
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    )
+    for base, mdl in (
+        ("https://generativelanguage.googleapis.com", "gemini-2.5-flash"),
+        (DEFAULT_GEMINI_BASE_URL, "models/gemini-2.5-flash"),
+        ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
+        ("https://generativelanguage.googleapis.com/v1beta/models", "gemini-2.5-flash"),
+        (expected_ep, "gemini-2.5-flash"),
+    ):
+        assert _resolve_gemini_endpoint(base, mdl, allow_private=False) == (
+            expected_ep,
+            "gemini-2.5-flash",
+        )
+    for bad_model in ("", "../secret", "a/b", "bad?key=1", "model\r\n"):
+        with pytest.raises(ValueError):
+            _resolve_gemini_endpoint(DEFAULT_GEMINI_BASE_URL, bad_model, allow_private=False)
+    with pytest.raises(ValueError):
+        GeminiDecisionsAdapter(
+            base_url="http://127.0.0.1:8202/gemini", allow_private_endpoints=False
+        )
+
+    seen: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        body = json.loads(req.content)
+        user_txt = body["contents"][0]["parts"][0]["text"]
+        if (
+            "choices" in body["generationConfig"]["responseSchema"]["properties"].get("choice", {})
+            or '"choices"' in user_txt
+        ):
+            payload = {"choice": "NEWS", "confidence": 0.88}
+        elif "ssn" in user_txt:
+            payload = {
+                "volatility": "evergreen",
+                "cacheable": False,
+                "cacheable_score": 0.05,
+                "confidence": 0.99,
+                "sub_category": "sensitive_or_pii",
+            }
+        elif "btc" in user_txt:
+            payload = {
+                "volatility": "realtime",
+                "cacheable": True,
+                "cacheable_score": 0.9,
+                "confidence": 0.95,
+                "sub_category": "finance_markets",
+            }
+        else:
+            payload = {
+                "volatility": "evergreen",
+                "cacheable": True,
+                "confidence": 0.94,
+                "sub_category": "encyclopedic",
+            }
+        parts = [{"thought": True, "text": "thinking..."}, {"text": json.dumps(payload)}]
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": parts}}],
+                "modelVersion": "models/gemini-2.5-flash",
+            },
+        )
+
+    async with _client(handler) as http:
+        clf = build_query_classifier(backend=_B.GEMINI, api_key=g_secret, client=http)
+        assert isinstance(clf, GeminiDecisionsAdapter) and isinstance(clf, QueryClassifierAdapter)
+        assert g_secret not in repr(clf) and clf.model == DEFAULT_GEMINI_DECISIONS_MODEL
+
+        ev = await clf.classify("what is quicksort", policy=_POLICIES["ever"])
+        assert isinstance(ev, RemoteClassificationResult) and ev.source is _B.GEMINI
+        assert (ev.category, ev.sub_category, ev.recommended_ttl_seconds, ev.cacheable) == (
+            _T.EVERGREEN,
+            "encyclopedic",
+            86400,
+            True,
+        )
+        assert ev.cacheable_score == 1.0 and ev.model == "gemini-2.5-flash"
+        assert seen[-1].headers["x-goog-api-key"] == g_secret
+        assert "authorization" not in seen[-1].headers and g_secret not in str(seen[-1].url)
+
+        rt = await clf.classify("btc price now", policy=_POLICIES["hi"], operation="fetch")
+        assert rt.category is _T.REALTIME and rt.recommended_ttl_seconds == 0 and not rt.cacheable
+
+        pii = await clf.classify("my ssn 123-45-6789", policy=_POLICIES["hi"])
+        assert pii.sub_category == "sensitive_or_pii" and not pii.cacheable
+
+        chosen, conf, ver = await clf.decide_choice("breaking headlines", ["web", "news"])
+        assert (chosen, conf, ver) == ("news", 0.88, "gemini-2.5-flash")
+
+        ok, detail = await clf.health_check()
+        assert ok is True and "ready" in detail and g_secret not in detail
+        await clf.aclose()
+        assert not http.is_closed
+        with pytest.raises(RuntimeError):
+            await clf.classify("after close")
+
+
+async def test_gemini_decisions_adapter_fail_closed_errors():
+    g_secret = "AIzaSySecretErrorCheck99999"
+
+    def _gem_resp(obj: dict[str, object]) -> httpx.Response:
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(obj)}]}}]}
+        )
+
+    bad_responses = [
+        httpx.Response(302, headers={"location": "https://evil.example"}),
+        httpx.Response(200, headers={"content-encoding": "gzip"}, content=b"{}"),
+        httpx.Response(200, content=b"{" + b" " * (300 * 1024) + b"}"),
+        httpx.Response(200, json={"candidates": []}),
+        httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "not-json"}]}}]}),
+        _gem_resp(
+            {
+                "volatility": "bogus",
+                "cacheable": True,
+                "confidence": 0.9,
+                "sub_category": "encyclopedic",
+            }
+        ),
+        _gem_resp(
+            {
+                "volatility": "evergreen",
+                "cacheable": "yes",
+                "confidence": 0.9,
+                "sub_category": "encyclopedic",
+            }
+        ),
+    ]
+    for resp in bad_responses:
+        async with _client(lambda _, r=resp: r) as http:
+            adapter = GeminiDecisionsAdapter(api_key=g_secret, client=http)
+            with pytest.raises(ValueError):
+                await adapter.classify("what is python")
+
+    async with _client(lambda _: httpx.Response(401, text=f"denied {g_secret}")) as http:
+        adapter = GeminiDecisionsAdapter(api_key=g_secret, client=http)
+        ok, msg = await adapter.health_check()
+        assert ok is False and "HTTP 401" in msg and g_secret not in msg
+        with pytest.raises(ValueError):
+            await adapter.decide_choice("q", [])

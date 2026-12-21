@@ -156,7 +156,10 @@ async def _prepare_http_probe(
     )
     raw_url = override_url if override_url is not None else saved_url
     if raw_url is None and ctx.is_project_ov and slot == "classifier":
-        raw_url = cm.DEFAULT_CLASSIFIER_BASE_URL
+        raw_url = (
+            cm.default_classifier_base_url(ctx.saved.classifier_backend)
+            or cm.DEFAULT_CLASSIFIER_BASE_URL
+        )
     try:
         valid_url = cm.validate_cache_endpoint_url(raw_url, allow_private=ctx.allow_private)
     except ValueError as exc:
@@ -328,13 +331,16 @@ async def _probe_classifier(req: ca.CacheConnectionTestRequest, ctx: _ProbeCtx) 
     backend = req.classifier_backend or ctx.saved.classifier_backend
     if backend is cm.ClassifierBackendKind.HEURISTIC:
         return True, "Built-in deterministic heuristic classifier ready (<0.1 ms)", None
-    if backend is not cm.ClassifierBackendKind.SYSTEMONE_HTTP:
+    if backend not in cm.REMOTE_CLASSIFIER_BACKENDS:
         return False, "Classifier backend 'systemone_mock' is not supported", None
     model = req.classifier_model or ctx.saved.classifier_model
+    ov = req.classifier_base_url
+    if ov is None and req.classifier_backend and backend is not ctx.saved.classifier_backend:
+        ov = cm.default_classifier_base_url(backend)
     ok, detail, api_key, _ = await _probe_http_target(
         ctx,
         "classifier",
-        req.classifier_base_url,
+        ov,
         req.classifier_api_key,
         lambda prep: cc.build_query_classifier(
             backend=backend,
@@ -509,7 +515,7 @@ def _build_classify_response(
     base_ttl = policy.fetch_cache_ttl_seconds if operation == "fetch" else policy.cache_ttl_seconds
     ceiling = cv.ttl_for_volatility(res.category, policy, base_ttl_seconds=base_ttl)
     ttl = min(max(0, res.recommended_ttl_seconds), ceiling) if res.cacheable else 0
-    is_jev = isinstance(res, cc.JevClassificationResult)
+    is_jev = isinstance(res, cc.RemoteClassificationResult)
     raw_model = res.model if is_jev else None
     return ca.CacheClassifyResponse(
         category=res.category,
@@ -528,12 +534,14 @@ def _build_classify_response(
 async def _classify_systemone_http(
     request: ca.CacheClassifyRequest, policy: cm.EffectiveCachePolicy, ctx: _ProbeCtx
 ) -> ca.CacheClassifyResponse:
+    be = request.backend or ctx.saved.classifier_backend
+    ov = cm.default_classifier_base_url(be) if be is not ctx.saved.classifier_backend else None
     try:
-        prep = await _prepare_http_probe(ctx, "classifier", None, None, "classifier not configured")
+        prep = await _prepare_http_probe(ctx, "classifier", ov, None, "classifier not configured")
         if isinstance(prep, str):
             return _classify_heuristic(request, policy, fallback_note=prep)
         clf = cc.build_query_classifier(
-            backend=cm.ClassifierBackendKind.SYSTEMONE_HTTP,
+            backend=be,
             base_url=prep.url,
             model=ctx.saved.classifier_model,
             api_key=prep.api_key,
@@ -552,12 +560,17 @@ async def _classify_systemone_http(
             "cache_admin_probes.classify_failed (%s); falling back to heuristic", err_name
         )
         return _classify_heuristic(request, policy, fallback_note=f"classifier error: {err_name}")
+    def_m = (
+        cc.DEFAULT_GEMINI_DECISIONS_MODEL
+        if be is cm.ClassifierBackendKind.GEMINI
+        else cc.DEFAULT_JEV_MODEL
+    )
     return _build_classify_response(
         res,
         policy=policy,
         operation=request.operation,
         secrets=(prep.api_key,),
-        default_model=ctx.saved.classifier_model or cc.DEFAULT_JEV_MODEL,
+        default_model=ctx.saved.classifier_model or def_m,
     )
 
 
@@ -579,7 +592,7 @@ async def classify_query(
 
     if backend is cm.ClassifierBackendKind.HEURISTIC:
         return _classify_heuristic(request, policy)
-    if backend is not cm.ClassifierBackendKind.SYSTEMONE_HTTP:
+    if backend not in cm.REMOTE_CLASSIFIER_BACKENDS:
         return _classify_heuristic(request, policy, fallback_note="systemone_mock unsupported")
 
     await admin.require_system_write(repository, principal)

@@ -102,6 +102,7 @@ def test_vault_slot_names_sanitization_and_preset_inference() -> None:
         "local_systemone",
         "self_hosted",
     )
+    assert br.infer_preset_and_mode("decisions", "gemini", None) == ("google_gemini", "cloud")
     assert br.infer_preset_and_mode("llm", "openai_compat", "https://llm.example/v1") == (
         "custom",
         "custom",
@@ -218,10 +219,15 @@ async def test_legacy_binding_secret_resolution_and_adapter_builders() -> None:
     emb_ad = br.build_embedder_from_binding(emb_b, "sk-emb-secret")
     rer_ad = br.build_reranker_from_binding(rer_b, "sk-rer-secret")
     dec_ad = br.build_decisions_classifier_from_binding(dec_b, "sk-dec-secret")
+    gem_b = mr.CapabilityBinding(
+        enabled=True, deployment_mode="cloud", provider_preset="google_gemini", backend="gemini"
+    )
+    gem_ad = br.build_decisions_classifier_from_binding(gem_b, "AIza-test-key")
     assert isinstance(emb_ad, ce.EmbeddingAdapter)
     assert isinstance(rer_ad, cr.RerankerAdapter)
     assert isinstance(dec_ad, cc.QueryClassifierAdapter)
-    for res in (emb_ad, rer_ad, dec_ad):
+    assert isinstance(gem_ad, cc.GeminiDecisionsAdapter)
+    for res in (emb_ad, rer_ad, dec_ad, gem_ad):
         await res.aclose()
     assert br.build_embedder_from_binding(None) is None
     assert br.build_reranker_from_binding(None) is None

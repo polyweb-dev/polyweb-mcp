@@ -116,6 +116,24 @@ async def test_semantic_probes_embedding_rerank_decisions_and_fastembed(
                     },
                 },
             )
+        if req.url.path.endswith(":generateContent"):
+            raw = req.content.decode("utf-8", errors="ignore")
+            if "fail-probe" in raw:
+                return httpx.Response(500, text="boom")
+            if '"choices"' in raw:
+                out = '{"choice": "news", "confidence": 0.91}'
+            else:
+                out = (
+                    '{"volatility": "dynamic", "cacheable": true, "cacheable_score": 0.82, '
+                    '"confidence": 0.89, "sub_category": "tech_news_pricing"}'
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [{"content": {"parts": [{"text": out}]}}],
+                    "modelVersion": f"gemini-2.5-flash-{secret}",
+                },
+            )
         return httpx.Response(404)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
@@ -241,6 +259,40 @@ async def test_semantic_probes_embedding_rerank_decisions_and_fastembed(
             off_dec, secret, True, probe_query="q", http_client=http
         )
         assert d_out.ok is False and d_out.error
+
+        # Native Google Gemini decisions probe (volatility, custom choices, SSRF, and 500).
+        gem_b = mr.CapabilityBinding(
+            enabled=True,
+            deployment_mode="cloud",
+            provider_preset="google_gemini",
+            backend="gemini",
+            base_url="https://generativelanguage.googleapis.com/v1beta",
+            model="gemini-2.5-flash",
+        )
+        g_vol = await sem._probe_decisions(
+            gem_b, secret, True, query="latest release", choices=None, http_client=http
+        )
+        assert g_vol.ok is True and g_vol.score == pytest.approx(0.82)
+        assert g_vol.decision is not None and g_vol.decision["category"] == "dynamic"
+        assert secret not in str(g_vol.decision["model"])
+        g_ch = await sem._probe_decisions(
+            gem_b, secret, True, query="breaking news", choices=("news", "web"), http_client=http
+        )
+        assert g_ch.ok is True and g_ch.score == pytest.approx(0.91)
+        assert g_ch.decision is not None and g_ch.decision["selection"]["choice"] == "news"
+        g_err = await sem._probe_decisions(
+            gem_b, secret, True, query="fail-probe", choices=None, http_client=http
+        )
+        assert g_err.ok is False and g_err.error and "500" in g_err.error
+        g_ssrf = await sem._probe_decisions(
+            gem_b.model_copy(update={"base_url": "http://127.0.0.1:8202/gemini"}),
+            secret,
+            False,
+            query="q",
+            choices=None,
+            http_client=http,
+        )
+        assert g_ssrf.ok is False and g_ssrf.error and secret not in g_ssrf.error
 
     # FastEmbed probe clears dimensions=None for adapter construction so mismatch is detected.
     seen_dims: list[int | None] = []

@@ -12,7 +12,6 @@ from uuid import UUID
 import httpx
 from pydantic import SecretStr
 
-from polyweb.adapters import cache_classifier as cc
 from polyweb.adapters.cache_embedding import build_cache_json_headers, resolve_cache_http_client
 from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models import cache as cm
@@ -254,8 +253,8 @@ async def test_connection(
 
     resolved_key: str | None = None
     eff_url: str | None = draft_binding.base_url
-    if draft_binding.backend == "systemone_http" and eff_url is None:
-        eff_url = cc.DEFAULT_OPENROUTER_BASE_URL
+    if draft_binding.backend in ("systemone_http", "gemini") and eff_url is None:
+        eff_url = cm.default_classifier_base_url(cm.ClassifierBackendKind(draft_binding.backend))
 
     if draft_binding.backend not in _NON_HTTP_BACKENDS:
         try:

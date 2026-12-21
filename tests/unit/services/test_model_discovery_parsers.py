@@ -51,6 +51,9 @@ def test_parse_openrouter_gemini_cohere_ollama_tei_and_openai() -> None:
     assert [m.id for m in parsers._parse_catalog_body("google_gemini", "llm", gem_body)] == [
         "gemini-2.5-flash"
     ]
+    assert [m.id for m in parsers._parse_catalog_body("google_gemini", "decisions", gem_body)] == [
+        "gemini-2.5-flash"
+    ]
 
     co_body = {
         "models": [

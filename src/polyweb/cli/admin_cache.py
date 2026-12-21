@@ -168,5 +168,5 @@ def register(sub: Any) -> None:
     pm_tc.add_argument("--body", default=None)
     sec.add_secret_input_flags((p_set, p_tc, pm_set, pm_tc))
     p_cl = cli.add_cmd(cs, "classify", "query", help="Classify query volatility and cacheability")
-    p_cl.add_argument("--backend", choices=("heuristic", "systemone_http"), default=None)
+    p_cl.add_argument("--backend", choices=("heuristic", "systemone_http", "gemini"), default=None)
     p_cl.add_argument("--operation", choices=("search", "fetch"), default="search")

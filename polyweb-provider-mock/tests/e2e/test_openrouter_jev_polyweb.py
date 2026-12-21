@@ -57,3 +57,47 @@ async def test_openrouter_jev_adapter_direct_local_route_and_health_check(
         assert ok is True and "ready" in detail
     finally:
         await adapter.aclose()
+
+
+async def test_gemini_decisions_adapter_and_discovery_against_mock(mock_server: LiveMock) -> None:
+    """Native Gemini decisions adapter and catalog discovery work end-to-end against mock."""
+
+    from polyweb.adapters.cache_classifier import GeminiDecisionsAdapter
+    from polyweb.services.model_discovery import discover_provider_models
+
+    adapter = GeminiDecisionsAdapter(
+        api_key="gemini-dev-mock-token",
+        base_url=f"{mock_server.origin}/gemini",
+        allow_private_endpoints=True,
+    )
+    try:
+        ev = await adapter.classify("Pythagorean theorem proof", policy=EffectiveCachePolicy())
+        assert (ev.category, ev.sub_category, ev.cacheable) == (
+            CacheVolatilityTier.EVERGREEN,
+            "encyclopedic",
+            True,
+        )
+        rt = await adapter.classify("AAPL stock price right now", policy=EffectiveCachePolicy())
+        assert (rt.category, rt.sub_category, rt.cacheable) == (
+            CacheVolatilityTier.REALTIME,
+            "finance_markets",
+            False,
+        )
+        chosen, conf, ver = await adapter.decide_choice(
+            "AAPL stock price right now", ["realtime", "evergreen"]
+        )
+        assert chosen == "realtime" and 0.0 < conf <= 1.0 and ver == "gemini-2.5-flash"
+        ok, detail = await adapter.health_check()
+        assert ok is True and "ready" in detail
+    finally:
+        await adapter.aclose()
+
+    disc = await discover_provider_models(
+        capability="decisions",
+        provider_preset="google_gemini",
+        base_url=f"{mock_server.origin}/gemini/v1beta",
+        api_key="gemini-dev-mock-token",
+        refresh=True,
+        allow_private_endpoints=True,
+    )
+    assert disc.ok is True and "gemini-2.5-flash" in [m.id for m in disc.models]

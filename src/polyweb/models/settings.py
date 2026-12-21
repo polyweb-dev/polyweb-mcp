@@ -356,7 +356,7 @@ _SYSTEM_CACHE_DESCRIPTIONS: Final[dict[str, str]] = {
     "rerank_base_url": "Base URL for the configured HTTP reranking server.",
     "rerank_model": "Model identifier sent to the reranking server.",
     "classifier_backend": (
-        "Volatility classifier backend (heuristic, systemone_mock, systemone_http)."
+        "Volatility classifier backend (heuristic, systemone_mock, systemone_http, gemini)."
     ),
     "classifier_base_url": "Base URL for an external SystemOne classification endpoint.",
     "classifier_model": "Model identifier sent to the SystemOne classifier.",
@@ -727,7 +727,7 @@ def reconcile_cache_fast_accept(similarity: float, fast_accept: float) -> tuple[
 
 def _overlay_cm(f: dict[str, Any], p: ProjectSettingsDocument, pid: UUID | None) -> dict[str, Any]:
     ov, vr = p.cache_models, p.cache_models_vault_revision
-    for s, d_u in (("rerank", None), ("classifier", _cm.DEFAULT_CLASSIFIER_BASE_URL)):
+    for s in ("rerank", "classifier"):
         if (be := getattr(ov, f"{s}_backend")) is None:
             continue
         url, mdl = getattr(ov, f"{s}_base_url"), getattr(ov, f"{s}_model")
@@ -735,9 +735,13 @@ def _overlay_cm(f: dict[str, Any], p: ProjectSettingsDocument, pid: UUID | None)
         active = (
             be is not RerankBackendKind.NONE
             if s == "rerank"
-            else be is ClassifierBackendKind.SYSTEMONE_HTTP
+            else be in _cm.REMOTE_CLASSIFIER_BACKENDS
         )
-        eff = (url or d_u) if active else None
+        eff = (
+            (url or (None if s == "rerank" else _cm.default_classifier_base_url(be)))
+            if active
+            else None
+        )
         orig, st = _cm.cache_endpoint_origin(eff), getattr(p, f"cache_models_{s}_vault_origin")
         ok = pid is not None and orig is not None and orig == st
         f[f"{s}_vault_slot"] = f"cache.project.{pid}.{s}.r{vr}" if ok else ""
