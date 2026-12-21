@@ -52,19 +52,20 @@ export function ProviderCardActions({
 }: ProviderCardActionsProps): ReactNode {
   if (refreshSkipped && syncNote === null && oauthActions == null) return null
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-3">
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5 xl:gap-3">
       {!refreshSkipped && (
         <Button
           type="button"
           variant="outline"
           size="sm"
+          className="max-xl:px-1.5 max-xl:text-[11px]"
           disabled={syncing}
           aria-label={"Refresh limits for " + providerName}
           onClick={onSync}
         >
           <RefreshCw
             aria-hidden="true"
-            className={cn("size-3.5", syncing && "animate-spin motion-reduce:animate-none")}
+            className={cn("size-3.5 max-xl:size-3", syncing && "animate-spin motion-reduce:animate-none")}
           />
           {syncing ? "Refreshing…" : "Refresh"}
         </Button>

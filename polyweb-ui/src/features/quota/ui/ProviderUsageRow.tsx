@@ -99,10 +99,17 @@ function keyManualAction(providerId: string, key: KeyBalance | null, onSelect: (
 
 function keyLabel(key: KeyBalance | null, status: ReactNode, keyless: boolean): ReactNode {
   if (key === null) return status ?? <span className="text-[var(--muted)]">{keyless ? "No key needed" : "No keys"}</span>
-  return <span className="inline-flex items-center gap-2 whitespace-nowrap">
-    {key.label}
+  return <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 xl:flex-nowrap xl:gap-2 xl:whitespace-nowrap">
+    <span className="min-w-0 max-xl:break-words">{key.label}</span>
     {key.authMode === "oauth" && key.oauthConnected === false && <OAuthStatusTag status="disconnected" />}
   </span>
+}
+
+function actionsContainerClass(hasRefresh: boolean, hasKeyManual: boolean): string {
+  const layout = hasRefresh
+    ? "xl:inline-flex xl:items-center xl:justify-end xl:gap-2 max-xl:inline-grid max-xl:auto-cols-max max-xl:items-center max-xl:gap-x-1 max-xl:gap-y-0.5 max-xl:[&>:not(:first-child)]:row-start-1"
+    : "inline-flex items-center justify-end gap-1 xl:gap-2"
+  return hasKeyManual ? `${layout} md:max-xl:[&_[data-refresh-label]]:sr-only` : layout
 }
 
 function rowActionsCell(input: {
@@ -133,10 +140,10 @@ function rowActionsCell(input: {
   }
   return (
     <td className="fs-cell-actions align-middle">
-      <div className={`inline-flex items-center justify-end gap-1 xl:gap-2${input.keyManual === null ? "" : " md:max-xl:[&_[data-refresh-label]]:sr-only"}`}>
+      <div className={actionsContainerClass(input.refresh !== null, input.keyManual !== null)}>
         {input.refresh !== null ? (
           <>
-            <span className={`inline-block w-16 max-xl:w-auto max-xl:max-w-16 shrink-0 truncate text-right text-[12px] text-[var(--muted)]${rowStatus === null ? " max-xl:hidden" : ""}`}>
+            <span className={`inline-block w-16 shrink-0 truncate text-right text-[12px] text-[var(--muted)] max-xl:col-start-1 max-xl:col-span-2 max-xl:row-start-2 max-xl:w-auto max-xl:max-w-24 max-xl:justify-self-end max-xl:text-[10.5px] max-xl:leading-tight${rowStatus === null ? " max-xl:hidden" : ""}`}>
               {rowStatus}
             </span>
             {input.refresh}
@@ -147,7 +154,7 @@ function rowActionsCell(input: {
         {input.actions}
         {input.keyManual}
         {input.oauthAction}
-        <div className="w-6 xl:w-8 shrink-0">{input.menu}</div>
+        <div className="flex w-6 shrink-0 items-center justify-center xl:w-8 max-xl:[&_button]:size-6">{input.menu}</div>
       </div>
     </td>
   )
@@ -242,7 +249,7 @@ function keyTableRows(input: TableRowsInput): ReactNode {
   return rows.map((key, index) => (
     <tr key={key?.keyId ?? "empty"} data-provider={input.providerId} data-key-continuation={index > 0 ? "true" : undefined}>
       {index === 0 && <td rowSpan={rows.length} data-label="Provider" className="fs-cell-strong whitespace-nowrap align-middle md:w-px">{input.identity}</td>}
-      <td data-label="Key" className="whitespace-nowrap align-middle">{keyLabel(key, input.keyStatus, input.keyless)}</td>
+      <td data-label="Key" className="align-middle xl:whitespace-nowrap">{keyLabel(key, input.keyStatus, input.keyless)}</td>
       <td data-label="Balance" className="align-middle">{input.balanceFor(key, index === lead)}</td>
       {limitCells(input, key, limitSpans(rows, index, firstKeyed))}
       {rowActionsCell({
@@ -369,7 +376,7 @@ export function ProviderUsageRow(props: ProviderUsageRowProps): ReactNode {
   const profile = creditProfile(view)
   const notes = providerNotes(view)
   const identityOf = (total: ProviderBalance, keys: KeyBalance[]) => <><div className="flex items-center gap-1 xl:gap-2 whitespace-nowrap">
-    <ProviderBadge providerId={providerId} name={providerName} className="whitespace-nowrap max-xl:gap-1" />
+    <ProviderBadge providerId={providerId} name={providerName} className="whitespace-nowrap max-xl:gap-1" logoClassName="max-xl:size-3.5" />
     {free && <Tag tone="neutral" className="max-xl:px-1 max-xl:text-[10px]">Free</Tag>}
     <ProviderInfoPopover providerId={providerId} providerName={providerName} info={infoFor(keys)} auth={view.auth}
       {...(view.nativeDisplay === null ? {} : { nativeDisplay: view.nativeDisplay })} />

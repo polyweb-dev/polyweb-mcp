@@ -52,8 +52,8 @@ function railBarRows(view: ProviderCardView, auth: ProviderAuthLimits, keyBalanc
 export function CreditLimitCell({ providerName, view, auth, keyBalance }: CreditLimitCellProps): ReactNode {
   const barRows = railBarRows(view, auth, keyBalance)
   const lines = barRows.length > 0 ? grantCaps(auth) : creditLimitLines(view, auth, keyBalance)
-  const caps = lines.length === 0 ? null : <div data-credit-limits className="tnum flex flex-col max-md:items-end gap-0.5 text-[11px] xl:text-[12px] leading-tight text-[var(--text)]">{lines.map((line) => <span key={line} className="whitespace-nowrap">{line}</span>)}</div>
+  const caps = lines.length === 0 ? null : <div data-credit-limits className="tnum flex flex-col max-md:items-end gap-0.5 text-[11px] xl:text-[12px] leading-tight text-[var(--text)]">{lines.map((line) => <span key={line} className="xl:whitespace-nowrap">{line}</span>)}</div>
   if (barRows.length === 0) return caps ?? <span className="text-[var(--muted)]">Not published</span>
-  const rows = <div data-quota-rows className="tnum inline-grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 text-[11px] leading-tight xl:text-[12px] max-md:ml-auto">{barRows.map(({ bar }) => barRow(bar, providerName, { title: view.rule.sharedRateTitle, whole: view.rule.sharedRateBars }))}</div>
+  const rows = <div data-quota-rows className="tnum inline-grid grid-cols-[auto_auto] gap-x-1.5 xl:gap-x-3 gap-y-0.5 text-[11px] leading-tight xl:text-[12px] max-md:ml-auto">{barRows.map(({ bar }) => barRow(bar, providerName, { title: view.rule.sharedRateTitle, whole: view.rule.sharedRateBars }))}</div>
   return caps === null ? rows : <div className="flex flex-col items-start gap-1 max-md:items-end">{rows}{caps}</div>
 }

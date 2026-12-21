@@ -70,9 +70,9 @@ function canPoll(key: KeyBalance): boolean {
 
 function refreshControl(providerName: string, busy: boolean, onRefresh: () => void) {
   return (
-    <Button type="button" variant="outline" size="sm" disabled={busy}
+    <Button type="button" variant="outline" size="sm" className="max-xl:px-1.5 max-xl:text-[11px]" disabled={busy}
       onClick={onRefresh} aria-label={`Refresh ${providerName} balances`}>
-      <RefreshCw aria-hidden="true" className="size-3.5" />
+      <RefreshCw aria-hidden="true" className="size-3.5 max-xl:size-3" />
       <span data-refresh-label>{busy ? "Refreshing…" : "Refresh"}</span>
     </Button>
   )
