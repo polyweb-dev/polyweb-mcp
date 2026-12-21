@@ -18,8 +18,8 @@ type Status = typeof INIT_STATUS
 type ProbeMap = Partial<Record<StoragePillar, StorageProbeState>>
 type TouchedMap = Partial<Record<StoragePillar, ReadonlySet<string>>>
 type SubmittedMap = Partial<Record<StoragePillar, boolean>>
-const NO_ERRORS: StorageErrors = { sql: {} }
-const NO_CHANGES: Record<StoragePillar, number> = { sql: 0 }
+const NO_ERRORS: StorageErrors = { sql: {}, vector: {} }
+const NO_CHANGES: Record<StoragePillar, number> = { sql: 0, vector: 0 }
 const RESET_KEYS = new Set(["engine", "mode", "input_mode"])
 const SKIP_TOUCH = new Set(["deployment_mode", "ssl_mode", "protocol", "tls_verify", "default_trace_capture"])
 const errorCount = (errors: StorageErrors, changes: Record<StoragePillar, number>): number =>
@@ -33,7 +33,7 @@ type View = ReturnType<typeof deriveView>
 /** The update to send, or `null` while busy, unloaded, or unchanged. */
 function pendingUpdate(busy: boolean, loaded: StorageConfigResponse | null, view: View): StorageConfigUpdate | null {
   if (busy || loaded === null || view.current === null || view.changeCount === 0) return null
-  return buildStorageUpdate(loaded.revision, view.current, view.changes)
+  return buildStorageUpdate(loaded.revision, view.current, view.changes, loaded.cache_revision)
 }
 const savedNotice = (updated: StorageConfigResponse): string =>
   updated.sql.restart_required ? "Storage settings saved. Restart Polyweb to cut over to the new SQL database" : "Storage settings saved"
@@ -47,7 +47,7 @@ function dropProbes(prev: ProbeMap, pillars: readonly StoragePillar[]): ProbeMap
 
 function useProbeRunner(mountedRef: RefObject<boolean>) {
   const [probes, setProbes] = useState<ProbeMap>({})
-  const seqRef = useRef<Record<StoragePillar, number>>({ sql: 0 })
+  const seqRef = useRef<Record<StoragePillar, number>>({ sql: 0, vector: 0 })
   const invalidate = useCallback((pillars: readonly StoragePillar[]) => {
     for (const p of pillars) seqRef.current[p] += 1
     setProbes((prev) => dropProbes(prev, pillars))
@@ -69,10 +69,13 @@ function useProbeRunner(mountedRef: RefObject<boolean>) {
 function deriveView(loaded: StorageConfigResponse | null, draft: StorageDraft | null, touched: TouchedMap, submitted: SubmittedMap) {
   const baseline = loaded ? draftFromConfig(loaded) : null, current = draft ?? baseline
   if (!loaded || !baseline || !current) return { current: null, allErrors: NO_ERRORS, errors: NO_ERRORS, changes: NO_CHANGES, changeCount: 0, invalidCount: 0, rawInvalidCount: 0, invalidPillar: null }
-  const allErrors = validateDraft(current), changes = pillarChanges(baseline, current)
-  const errors: StorageErrors = { sql: visibleErrors(allErrors.sql, touched.sql, Boolean(submitted.sql)) }
+  const allErrors = validateDraft(current, loaded.vector.available_engines), changes = pillarChanges(baseline, current)
+  const errors: StorageErrors = {
+    sql: visibleErrors(allErrors.sql, touched.sql, Boolean(submitted.sql)),
+    vector: visibleErrors(allErrors.vector, touched.vector, Boolean(submitted.vector)),
+  }
   const invalidPillar = STORAGE_PILLARS.find((p) => changes[p] > 0 && Object.keys(allErrors[p]).length > 0) ?? null
-  return { current, allErrors, errors, changes, changeCount: changes.sql, invalidCount: errorCount(errors, changes), rawInvalidCount: errorCount(allErrors, changes), invalidPillar }
+  return { current, allErrors, errors, changes, changeCount: changes.sql + changes.vector, invalidCount: errorCount(errors, changes), rawInvalidCount: errorCount(allErrors, changes), invalidPillar }
 }
 
 export function useSystemStorageController() {

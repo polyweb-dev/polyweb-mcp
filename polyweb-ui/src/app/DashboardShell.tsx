@@ -20,6 +20,7 @@ import { ProjectScopeProvider } from "@/domains/projects"
 import {
   LEGACY_GLOBAL_REDIRECTS,
   LEGACY_SECTION_PATHS,
+  TAB_PATHS,
   legacyKeysDestination,
   projectIdFromPath,
   workspaceRoutes,
@@ -34,7 +35,7 @@ function routeElements(accountId: string): Record<TabId, ReactNode> {
     quotas: <QuotaAnalytics />,
     settings: <SettingsView />,
     models: <SystemModelsPage />,
-    storage: <SystemStoragePage />,
+    storage: <SystemStoragePage cachePath={TAB_PATHS.cache} />,
     cache: <SystemCachePage />,
     updates: <SystemUpdatesPage />,
     projects: (
