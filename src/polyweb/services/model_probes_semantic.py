@@ -372,11 +372,10 @@ async def _probe_systemone_decisions(
     try:
         if choices and isinstance(clf, cc.GeminiDecisionsAdapter):
             chosen, conf, model = await clf.decide_choice(probe_query, choices)
-            dec = scrub_decision_mapping(
-                {"selection": {"choice": chosen, "confidence": conf}, "model": model}, (api_key,)
-            )
-            c_txt = scrub_probe_text(chosen, (api_key,), limit=256)
-            msg = scrub_probe_text(f"Decisions probe succeeded (choice={c_txt}).", (api_key,))
+            raw = {"selection": {"choice": chosen, "confidence": conf}, "model": model}
+            dec = scrub_decision_mapping(raw, (api_key,))
+            txt = f"Decisions probe succeeded (choice={chosen[:256]})."
+            msg = scrub_probe_text(txt, (api_key,))
             return _ProbeOutcome(ok=True, score=_unit_score(conf), decision=dec, details=msg)
         res = await clf.classify(probe_query, policy=cm.EffectiveCachePolicy())
     except (httpx.HTTPError, OSError, ValueError, RuntimeError) as exc:
@@ -436,14 +435,8 @@ async def _probe_decisions(
         return await _probe_custom_decisions(
             draft, api_key, allow_priv, query=probe_query, choices=choices, http_client=http_client
         )
-    return await _probe_systemone_decisions(
-        draft,
-        api_key,
-        allow_priv,
-        probe_query=probe_query,
-        http_client=http_client,
-        choices=choices,
-    )
+    kw = {"probe_query": probe_query, "http_client": http_client, "choices": choices}
+    return await _probe_systemone_decisions(draft, api_key, allow_priv, **kw)
 
 
 __all__ = [

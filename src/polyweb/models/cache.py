@@ -502,13 +502,10 @@ _CLASSIFIER_BASE_URLS: Final[dict[ClassifierBackendKind, str]] = {
     ClassifierBackendKind.SYSTEMONE_HTTP: DEFAULT_CLASSIFIER_BASE_URL,
     ClassifierBackendKind.GEMINI: DEFAULT_GEMINI_BASE_URL,
 }
-REMOTE_CLASSIFIER_BACKENDS: Final[frozenset[ClassifierBackendKind]] = frozenset(
-    _CLASSIFIER_BASE_URLS
-)
+REMOTE_CLASSIFIER_BACKENDS: Final = frozenset(_CLASSIFIER_BASE_URLS)
 
 
 def default_classifier_base_url(backend: ClassifierBackendKind) -> str | None:
-    """Return the default HTTP base URL for a remote classifier backend, or ``None``."""
     return _CLASSIFIER_BASE_URLS.get(backend)
 
 

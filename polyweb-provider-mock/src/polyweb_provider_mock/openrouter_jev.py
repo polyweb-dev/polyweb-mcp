@@ -700,30 +700,22 @@ def build_openrouter_jev_app(
     return app
 
 
-_G_KEYS: Final = ("name", "displayName", "inputTokenLimit", "supportedGenerationMethods")
-_G_ROWS: Final = (
-    ("models/gemini-2.5-flash", "Gemini 2.5 Flash", 1_048_576, ["generateContent"]),
-    ("models/gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", 1_048_576, ["generateContent"]),
-    ("models/text-embedding-004", "Text Embedding 004", 2048, ["embedContent"]),
-)
-
-
-def _check_gemini_auth(req: Request, expected: str | None) -> JSONResponse | None:
-    tok = (req.headers.get("x-goog-api-key") or "").strip()
-    cfg = (expected or os.environ.get(_GEMINI_KEY_ENV, "")).strip() or None
-    if not tok or (cfg and not hmac.compare_digest(tok.encode(), cfg.encode())):
-        return _error_response(401, "Invalid x-goog-api-key", client_origin=False)
-    return None
+_G_MODELS: Final = [
+    {"name": n, "displayName": d, "inputTokenLimit": lim, "supportedGenerationMethods": [m]}
+    for n, d, lim, m in (
+        ("models/gemini-2.5-flash", "Gemini 2.5 Flash", 1_048_576, "generateContent"),
+        ("models/gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", 1_048_576, "generateContent"),
+        ("models/text-embedding-004", "Text Embedding 004", 2048, "embedContent"),
+    )
+]
 
 
 def _gemini_body(model: str, payload: Mapping[str, Any]) -> dict[str, Any] | None:
     if not isinstance(contents := payload.get("contents"), list):
         return None
     parts = [p for c in contents if isinstance(c, Mapping) for p in (c.get("parts") or ())]
-    txt = [
-        t.strip() for p in parts if isinstance(p, Mapping) and isinstance(t := p.get("text"), str)
-    ]
-    if not (text := " ".join(s for s in txt if s)):
+    raw_t = [p.get("text") for p in parts if isinstance(p, Mapping)]
+    if not (text := " ".join(t.strip() for t in raw_t if isinstance(t, str) and t.strip())):
         return None
     try:
         obj = json.loads(text)
@@ -735,20 +727,14 @@ def _gemini_body(model: str, payload: Mapping[str, Any]) -> dict[str, Any] | Non
     for key in ("generationConfig", "responseSchema", "properties", "choice", "enum"):
         cur = cur.get(key) if isinstance(cur, Mapping) else None
     if choices := (_clean_strs(cur) if isinstance(cur, list) else []):
-        chosen = next(
-            (v for v in (cls.volatility, cls.sub_category) if v in choices),
-            content.rng("gemini_choice", text).choice(choices),
-        )
+        fb = content.rng("gemini_choice", text).choice(choices)
+        chosen = next((v for v in (cls.volatility, cls.sub_category) if v in choices), fb)
         res: dict[str, Any] = {"choice": chosen, "confidence": 0.92}
     else:
         ok = cls.cacheable >= 0.5 and cls.sub_category != "sensitive_or_pii"
-        res = {
-            "volatility": cls.volatility,
-            "cacheable": ok and cls.volatility != "realtime",
-            "cacheable_score": cls.cacheable,
-            "confidence": round(cls.volatility_bp / 100, 2),
-            "sub_category": cls.sub_category,
-        }
+        res = {"volatility": cls.volatility, "cacheable": ok and cls.volatility != "realtime"}
+        res.update(cacheable_score=cls.cacheable, confidence=round(cls.volatility_bp / 100, 2))
+        res["sub_category"] = cls.sub_category
     cand = {"content": {"role": "model", "parts": [{"text": json.dumps(res)}]}}
     return {"candidates": [cand | {"finishReason": "STOP"}], "modelVersion": model}
 
@@ -756,33 +742,32 @@ def _gemini_body(model: str, payload: Mapping[str, Any]) -> dict[str, Any] | Non
 def build_gemini_app(*, api_key: str | None = None) -> FastAPI:
     """Return the ASGI app serving Google Gemini models and native ``generateContent``."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    models = [dict(zip(_G_KEYS, row, strict=True)) for row in _G_ROWS]
+
+    def _auth(req: Request) -> JSONResponse | None:
+        tok = (req.headers.get("x-goog-api-key") or "").strip()
+        cfg = (api_key or os.environ.get(_GEMINI_KEY_ENV, "")).strip() or None
+        if not tok or (cfg and not hmac.compare_digest(tok.encode(), cfg.encode())):
+            return _error_response(401, "Invalid x-goog-api-key", client_origin=False)
+        return None
 
     async def list_models(req: Request) -> JSONResponse:
-        return _check_gemini_auth(req, api_key) or JSONResponse({"models": models}, 200)
+        return _auth(req) or JSONResponse({"models": _G_MODELS}, 200)
 
     async def gen(model_action: str, req: Request) -> JSONResponse:
-        if (err := _check_gemini_auth(req, api_key)) is not None:
+        if (err := _auth(req)) is not None:
             return err
         if not model_action.endswith(":generateContent"):
             return _error_response(404, "Unsupported action")
-        model = model_action.removesuffix(":generateContent").strip()
         try:
             payload = json.loads(await req.body() or b"null")
         except (json.JSONDecodeError, UnicodeDecodeError):
             return _error_response(400, "Invalid JSON body")
-        if (
-            not model
-            or not isinstance(payload, Mapping)
-            or (body := _gemini_body(model, payload)) is None
-        ):
-            return _error_response(400, "model and contents are required")
-        return JSONResponse(body, 200)
+        model = model_action.removesuffix(":generateContent").strip()
+        body = _gemini_body(model, payload) if model and isinstance(payload, Mapping) else None
+        return JSONResponse(body, 200) if body else _error_response(400, "invalid request body")
 
+    add = app.add_api_route
     for p in ("/gemini", ""):
-        for path, fn, method in (
-            ("/v1beta/models", list_models, "GET"),
-            ("/v1beta/models/{model_action}", gen, "POST"),
-        ):
-            app.add_api_route(f"{p}{path}", fn, methods=[method], include_in_schema=False)
+        add(f"{p}/v1beta/models", list_models, methods=["GET"], include_in_schema=False)
+        add(f"{p}/v1beta/models/{{model_action}}", gen, methods=["POST"], include_in_schema=False)
     return app

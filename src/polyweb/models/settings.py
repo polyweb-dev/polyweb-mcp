@@ -737,11 +737,8 @@ def _overlay_cm(f: dict[str, Any], p: ProjectSettingsDocument, pid: UUID | None)
             if s == "rerank"
             else be in _cm.REMOTE_CLASSIFIER_BACKENDS
         )
-        eff = (
-            (url or (None if s == "rerank" else _cm.default_classifier_base_url(be)))
-            if active
-            else None
-        )
+        d_u = None if s == "rerank" else _cm.default_classifier_base_url(be)
+        eff = (url or d_u) if active else None
         orig, st = _cm.cache_endpoint_origin(eff), getattr(p, f"cache_models_{s}_vault_origin")
         ok = pid is not None and orig is not None and orig == st
         f[f"{s}_vault_slot"] = f"cache.project.{pid}.{s}.r{vr}" if ok else ""

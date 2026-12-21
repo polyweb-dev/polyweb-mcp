@@ -160,4 +160,5 @@ def test_host_set_covers_every_adapter_api_host() -> None:
         "google.serper.dev",
         "scrape.serper.dev",
         "openrouter.ai",
+        "generativelanguage.googleapis.com",
     } <= PROVIDER_API_HOSTS

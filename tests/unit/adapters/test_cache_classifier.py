@@ -398,6 +398,9 @@ async def test_gemini_decisions_adapter_classify_choice_and_security():
         assert ev.cacheable_score == 1.0 and ev.model == "gemini-2.5-flash"
         assert seen[-1].headers["x-goog-api-key"] == g_secret
         assert "authorization" not in seen[-1].headers and g_secret not in str(seen[-1].url)
+        gcfg = json.loads(seen[-1].content)["generationConfig"]
+        assert gcfg["maxOutputTokens"] == 512 and gcfg["thinkingConfig"] == {"thinkingBudget": 0}
+        assert "[0.0, 1.0]" in json.dumps(json.loads(seen[-1].content)["systemInstruction"])
 
         rt = await clf.classify("btc price now", policy=_POLICIES["hi"], operation="fetch")
         assert rt.category is _T.REALTIME and rt.recommended_ttl_seconds == 0 and not rt.cacheable
@@ -452,6 +455,22 @@ async def test_gemini_decisions_adapter_fail_closed_errors():
             adapter = GeminiDecisionsAdapter(api_key=g_secret, client=http)
             with pytest.raises(ValueError):
                 await adapter.classify("what is python")
+
+    async with _client(
+        lambda _: httpx.Response(302, headers={"location": "https://evil.example"})
+    ) as http:
+        adapter = GeminiDecisionsAdapter(api_key=g_secret, client=http)
+        with pytest.raises(ValueError, match="Gemini decisions unexpected redirect"):
+            await adapter.classify("what is python")
+
+    pinned = GeminiDecisionsAdapter(api_key=g_secret, allow_private_endpoints=False)
+    try:
+        assert pinned._client._trust_env is False
+        assert type(pinned._client._transport._pool._network_backend).__name__ == (
+            "PinnedAsyncNetworkBackend"
+        )
+    finally:
+        await pinned.aclose()
 
     async with _client(lambda _: httpx.Response(401, text=f"denied {g_secret}")) as http:
         adapter = GeminiDecisionsAdapter(api_key=g_secret, client=http)

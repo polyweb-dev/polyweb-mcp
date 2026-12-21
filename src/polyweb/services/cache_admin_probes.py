@@ -156,10 +156,8 @@ async def _prepare_http_probe(
     )
     raw_url = override_url if override_url is not None else saved_url
     if raw_url is None and ctx.is_project_ov and slot == "classifier":
-        raw_url = (
-            cm.default_classifier_base_url(ctx.saved.classifier_backend)
-            or cm.DEFAULT_CLASSIFIER_BASE_URL
-        )
+        def_u = cm.default_classifier_base_url(ctx.saved.classifier_backend)
+        raw_url = def_u or cm.DEFAULT_CLASSIFIER_BASE_URL
     try:
         valid_url = cm.validate_cache_endpoint_url(raw_url, allow_private=ctx.allow_private)
     except ValueError as exc:
@@ -333,10 +331,9 @@ async def _probe_classifier(req: ca.CacheConnectionTestRequest, ctx: _ProbeCtx) 
         return True, "Built-in deterministic heuristic classifier ready (<0.1 ms)", None
     if backend not in cm.REMOTE_CLASSIFIER_BACKENDS:
         return False, "Classifier backend 'systemone_mock' is not supported", None
-    model = req.classifier_model or ctx.saved.classifier_model
-    ov = req.classifier_base_url
-    if ov is None and req.classifier_backend and backend is not ctx.saved.classifier_backend:
-        ov = cm.default_classifier_base_url(backend)
+    same_be = backend is ctx.saved.classifier_backend
+    model = req.classifier_model or (ctx.saved.classifier_model if same_be else None)
+    ov = req.classifier_base_url or (None if same_be else cm.default_classifier_base_url(backend))
     ok, detail, api_key, _ = await _probe_http_target(
         ctx,
         "classifier",
@@ -350,7 +347,7 @@ async def _probe_classifier(req: ca.CacheConnectionTestRequest, ctx: _ProbeCtx) 
             allow_private_endpoints=ctx.allow_private,
             client=ctx.client,
         ),
-        missing_url="Classifier base URL is required for systemone_http",
+        missing_url=f"Classifier base URL is required for {backend.value}",
     )
     return ok, detail, api_key
 
@@ -535,7 +532,9 @@ async def _classify_systemone_http(
     request: ca.CacheClassifyRequest, policy: cm.EffectiveCachePolicy, ctx: _ProbeCtx
 ) -> ca.CacheClassifyResponse:
     be = request.backend or ctx.saved.classifier_backend
-    ov = cm.default_classifier_base_url(be) if be is not ctx.saved.classifier_backend else None
+    same_be = be is ctx.saved.classifier_backend
+    model = ctx.saved.classifier_model if same_be else None
+    ov = None if same_be else cm.default_classifier_base_url(be)
     try:
         prep = await _prepare_http_probe(ctx, "classifier", ov, None, "classifier not configured")
         if isinstance(prep, str):
@@ -543,7 +542,7 @@ async def _classify_systemone_http(
         clf = cc.build_query_classifier(
             backend=be,
             base_url=prep.url,
-            model=ctx.saved.classifier_model,
+            model=model,
             api_key=prep.api_key,
             allow_private_endpoints=ctx.allow_private,
             client=ctx.client,
@@ -560,17 +559,14 @@ async def _classify_systemone_http(
             "cache_admin_probes.classify_failed (%s); falling back to heuristic", err_name
         )
         return _classify_heuristic(request, policy, fallback_note=f"classifier error: {err_name}")
-    def_m = (
-        cc.DEFAULT_GEMINI_DECISIONS_MODEL
-        if be is cm.ClassifierBackendKind.GEMINI
-        else cc.DEFAULT_JEV_MODEL
-    )
+    is_g = be is cm.ClassifierBackendKind.GEMINI
+    def_m = cc.DEFAULT_GEMINI_DECISIONS_MODEL if is_g else cc.DEFAULT_JEV_MODEL
     return _build_classify_response(
         res,
         policy=policy,
         operation=request.operation,
         secrets=(prep.api_key,),
-        default_model=ctx.saved.classifier_model or def_m,
+        default_model=model or def_m,
     )
 
 
