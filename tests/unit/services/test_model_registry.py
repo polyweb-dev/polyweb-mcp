@@ -52,10 +52,11 @@ _DENIED_PRIV = AuthorizationDenied(
 
 class _SessionVault:
     def __init__(self, initial: dict[str, str] | None = None) -> None:
-        self.slots, self.tombstones, self.writes = dict(initial or {}), set[str](), 0
+        self.slots, self.tombstones, self.writes, self.reads = dict(initial or {}), set[str](), 0, 0
         self.fail_slot: str | None = None
 
     async def get(self, name: str) -> str | None:
+        self.reads += 1
         return None if name in self.tombstones else self.slots.get(name)
 
     async def set(self, name: str, value: str) -> None:
@@ -65,6 +66,7 @@ class _SessionVault:
         self.writes += 1
 
     async def get_in_session(self, s: AsyncSession, name: str) -> str | None:
+        self.reads += 1
         w, t = cast(_Tx, s)
         return None if name in t or name in self.tombstones else w.get(name, self.slots.get(name))
 
@@ -684,6 +686,16 @@ async def test_secret_scrubbing_and_probe_secret_origin_guard(
         )
         == "sk-proj-own-secret-7777"
     )
+    # resolve_probe_context returns effective binding & SSRF policy with zero vault reads.
+    reads_before = h.vault.reads
+    sys_ctx, sys_priv = await reg.resolve_probe_context("embedding")
+    proj_ctx, proj_priv = await reg.resolve_probe_context("embedding", project_id=_PID)
+    fallback_ctx, _ = await reg.resolve_probe_context("embedding", project_id=uuid4())
+    assert h.vault.reads == reads_before
+    assert sys_ctx is not None and sys_ctx.model == "text-embedding-3-small"
+    assert proj_ctx is not None and proj_ctx.model == "text-embedding-3-large"
+    assert fallback_ctx is not None and fallback_ctx.model == "text-embedding-3-small"
+    assert sys_priv is True and proj_priv is True
 
 
 async def test_capability_resolution_and_cache_runtime_wiring(
