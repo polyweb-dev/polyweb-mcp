@@ -70,7 +70,7 @@ Then("the shell should expose no header element", async ({ page }) => {
  * Settings-area links of the default stubbed session, a system administrator
  * (every system permission), in contract order: the Personal group (Account,
  * Provider keys) then the Administration group (Provider catalog, Quotas,
- * Models, Cache, Updates). Project pages live in the separate Project navigation.
+ * Models, Storage, Cache, Updates). Project pages live in the separate Project navigation.
  */
 const SYSTEM_ADMINISTRATOR_LINKS = [
   "Account",
@@ -78,6 +78,7 @@ const SYSTEM_ADMINISTRATOR_LINKS = [
   "Provider catalog",
   "Quotas",
   "Models",
+  "Storage",
   "Cache",
   "Updates",
 ]

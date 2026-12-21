@@ -103,6 +103,7 @@ const EXPECTED_NAV: Array<{ label: string; id: TabId; href: string }> = [
   { label: "Provider catalog", id: "settings", href: "/system/providers" },
   { label: "Quotas", id: "quotas", href: "/system/quotas" },
   { label: "Models", id: "models", href: "/system/models" },
+  { label: "Storage", id: "storage", href: "/system/storage" },
   { label: "Cache", id: "cache", href: "/system/cache" },
   { label: "Updates", id: "updates", href: "/system/updates" },
 ]
@@ -434,7 +435,7 @@ describe("AC-SB-3: single active indicator tracks the router", () => {
         exact: true,
       })
     ).toHaveAttribute("aria-current", "page")
-    for (const label of ["Provider keys", "Provider catalog", "Quotas", "Models", "Cache", "Updates"]) {
+    for (const label of ["Provider keys", "Provider catalog", "Quotas", "Models", "Storage", "Cache", "Updates"]) {
       expect(
         within(primaryNav()).getByRole("link", { name: label, exact: true })
       ).not.toHaveAttribute("aria-current")

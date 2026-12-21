@@ -9,7 +9,7 @@ Feature: Sidebar account menu
   navigation with a "Settings" entry at its foot; Settings-area pages show the
   Settings navigation with a "Back to …" link. The Settings navigation lists
   the Personal group ("Account", "Provider keys") then the Administration
-  group ("Provider catalog", "Quotas", "Cache", "Updates").
+  group ("Provider catalog", "Quotas", "Models", "Storage", "Cache", "Updates").
 
   @sidebar-account-menu @stub
   Scenario: B1 System administrator sidebar keeps its links in order

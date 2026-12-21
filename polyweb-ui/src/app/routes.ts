@@ -16,6 +16,7 @@ export type TabId =
   | "quotas"
   | "settings"
   | "models"
+  | "storage"
   | "cache"
   | "updates"
   | "projects"
@@ -26,6 +27,7 @@ export const TAB_PATHS: Record<TabId, string> = {
   quotas: "/system/quotas",
   settings: "/system/providers",
   models: "/system/models",
+  storage: "/system/storage",
   cache: "/system/cache",
   updates: "/system/updates",
   projects: "/projects",
@@ -72,6 +74,7 @@ export const workspaceRoutes: WorkspaceRoute[] = [
   { id: "quotas", path: TAB_PATHS.quotas },
   { id: "settings", path: TAB_PATHS.settings },
   { id: "models", path: TAB_PATHS.models },
+  { id: "storage", path: TAB_PATHS.storage },
   { id: "cache", path: TAB_PATHS.cache },
   { id: "updates", path: TAB_PATHS.updates },
   { id: "projects", path: TAB_PATHS.projects },
@@ -94,6 +97,7 @@ const ROUTE_PERMISSIONS: Record<TabId, readonly string[] | null> = {
   quotas: [SYSTEM_PERMISSIONS.settingsRead],
   settings: [SYSTEM_PERMISSIONS.settingsRead, SYSTEM_PERMISSIONS.credentialsManage],
   models: [SYSTEM_PERMISSIONS.settingsWrite],
+  storage: [SYSTEM_PERMISSIONS.settingsWrite],
   cache: [SYSTEM_PERMISSIONS.settingsWrite],
   updates: [SYSTEM_PERMISSIONS.settingsWrite],
 }
@@ -103,7 +107,7 @@ const ROUTE_PERMISSIONS: Record<TabId, readonly string[] | null> = {
  * settings navigation (with a way back to the project) on these paths, so the
  * project sidebar never mixes personal and installation pages.
  */
-export const SETTINGS_ROUTE_IDS: readonly TabId[] = ["account", "accountKeys", "settings", "quotas", "models", "cache", "updates"]
+export const SETTINGS_ROUTE_IDS: readonly TabId[] = ["account", "accountKeys", "settings", "quotas", "models", "storage", "cache", "updates"]
 
 /** Return whether a path belongs to the Settings area. */
 export function isSettingsPath(pathname: string): boolean {
