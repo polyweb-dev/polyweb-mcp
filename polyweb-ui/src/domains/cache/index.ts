@@ -5,30 +5,20 @@ export {
 } from "./api/cacheApi"
 export {
   classifySystemCacheQuery, cleanupSystemCache, getSystemCacheConfig,
-  testSystemCacheConnection, updateSystemCacheConfig,
+  updateSystemCacheConfig,
 } from "./api/systemCacheApi"
 export { categoryHint, formatBackendLabel, formatBytes, formatPercent, formatRetrievalModeLabel } from "./model/metrics"
 export { formatEntryKindLabel } from "./model/entries"
-export {
-  CACHE_BACKENDS, CACHE_RETRIEVAL_MODES, CACHE_TEST_TARGETS, CACHE_VAULT_SLOTS,
-  CLASSIFIER_BACKENDS, EMBEDDING_BACKENDS, RERANK_BACKENDS,
-} from "./model/systemCacheTypes"
-export {
-  CLASSIFIER_PRESETS, EMBEDDING_PRESETS, RERANK_BACKEND_OPTIONS, RERANK_PRESETS,
-  classifierOptions, matchClassifierPreset, matchEmbeddingPreset, matchRerankPreset,
-} from "./model/cacheModelCatalog"
+export { CACHE_RETRIEVAL_MODES, CACHE_VAULT_SLOTS } from "./model/systemCacheTypes"
 export { humanizeCacheText } from "./model/cacheText"
-export { CachePresetSelect } from "./ui/CachePresetSelect"
-export { CacheTestBadge } from "./ui/CacheTestBadge"
 export type {
   CacheBackendKind, CacheCategoryStats, CacheMetricsSnapshot, CacheRetrievalMode, CacheScope,
   CacheTimeBucket, CacheVolatilityTier,
 } from "./model/metrics"
 export type { CacheCleanupResult, CacheEntriesPage, CacheEntriesQuery, CacheEntryKind, CacheEntryRecord, CachePurgeFilter } from "./model/entries"
 export type {
-  CacheApiKeyFields, CacheClassifyRequest, CacheClassifyResponse, CacheCleanupResult as SystemCacheCleanupResult,
-  CacheClearKeyFields, CacheConnectionTestRequest, CacheConnectionTestResponse, CacheProbeState, CacheSecretSlotsStatus,
-  CacheSystemConfigResponse, CacheSystemConfigUpdate, CacheTestTarget, CacheVaultSlot,
-  ClassifierBackendKind, EmbeddingBackendKind, RerankBackendKind, SystemCacheConfig,
+  CacheApiKeyFields, CacheClassifyResponse, CacheCleanupResult as SystemCacheCleanupResult,
+  CacheClearKeyFields, CacheSecretSlotsStatus,
+  CacheSystemConfigResponse, CacheSystemConfigUpdate, CacheVaultSlot, ClassifierBackendKind,
+  SystemCacheConfig,
 } from "./model/systemCacheTypes"
-export type { CachePreset, ClassifierEndpoint, RerankEndpoint } from "./model/cacheModelCatalog"

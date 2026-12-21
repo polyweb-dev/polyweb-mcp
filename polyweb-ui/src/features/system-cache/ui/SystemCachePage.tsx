@@ -1,10 +1,13 @@
 import { RefreshCw } from "lucide-react"
+import { CACHE_RETRIEVAL_MODES } from "@/domains/cache"
 import { Button } from "@/shared/ui/button"
+import { Field } from "@/shared/ui/Field"
 import { PageHeader } from "@/shared/ui/PageHeader"
+import { Select } from "@/shared/ui/select"
 import { SettingsSaveBar } from "@/shared/ui/SettingsSaveBar"
+import { RETRIEVAL_MODE_OPTIONS, pickEnum } from "../model/systemCacheForm"
 import { CACHE_CONFLICT_MESSAGE, useSystemCacheController } from "../model/useSystemCacheController"
 import { SystemCacheAdvancedPanel } from "./SystemCacheAdvancedPanel"
-import { SystemCacheEndpointsPanel } from "./SystemCacheEndpointsPanel"
 import { SystemOneTester } from "./SystemOneTester"
 
 const scrollAlert = (el: HTMLElement | null) => { el?.scrollIntoView?.({ behavior: "smooth", block: "nearest" }) }
@@ -35,7 +38,11 @@ export function SystemCachePage() {
       {ctrl.resource.status === "error" && ctrl.loaded === null && renderAlertBanner("Could not load cache infrastructure settings", "Retry", ctrl.reload, ctrl.refreshing)}
       {ctrl.loaded !== null && ctrl.current !== null && (
         <div className="space-y-6 pb-24">
-          <div key={ctrl.generation}><SystemCacheEndpointsPanel ctrl={ctrl} /></div>
+          <section aria-label="Cache retrieval policy" className="fs-panel space-y-4 p-5">
+            <Field id="cache-retrieval-mode" label="Retrieval strategy" className="max-w-md">
+              <Select id="cache-retrieval-mode" ariaLabel="Retrieval strategy" align="start" value={ctrl.current.retrieval_mode} options={RETRIEVAL_MODE_OPTIONS} disabled={ctrl.busy} renderValue={(s) => <span className="truncate">{RETRIEVAL_MODE_OPTIONS.find((o) => o.value === s)?.label ?? s}</span>} onValueChange={(n) => { const m = pickEnum(CACHE_RETRIEVAL_MODES, n); if (m) ctrl.patchConfig({ retrieval_mode: m }) }} />
+            </Field>
+          </section>
           <SystemOneTester key={`classify-${ctrl.refreshGen}`} backend={ctrl.current.classifier_backend} disabled={ctrl.busy} />
           <SystemCacheAdvancedPanel key={`advanced-${ctrl.refreshGen}`} ctrl={ctrl} />
         </div>
