@@ -24,6 +24,7 @@ function configFixture(overrides?: Partial<CacheSystemConfigResponse>): CacheSys
     effective_qdrant_collection: null,
     secrets: { qdrant_configured: true, embedding_configured: true, rerank_configured: true, classifier_configured: true },
     namespace_reset_notice: false,
+    allow_private_endpoints: false,
     ...overrides,
   }
 }

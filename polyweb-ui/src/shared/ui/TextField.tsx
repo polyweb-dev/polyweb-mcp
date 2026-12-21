@@ -8,6 +8,7 @@ interface TextFieldProps {
   type: "email" | "password" | "text" | "number" | "url" | "date"
   value: string
   onChange: (value: string) => void
+  onBlur?: () => void
   disabled?: boolean
   autoComplete?: string
   /** Accepted input rule or other help, announced with the field. */
