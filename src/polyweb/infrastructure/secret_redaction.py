@@ -71,7 +71,7 @@ _QUOTED_AFTER_RE: Final = re.compile(r"[ \t]*" + _QUOTED_VALUE_PATTERN)
 # start with a digit or contain dots (``2fa_token``, ``api.key``). The gap
 # after the separator cannot cross a line, so a bare ``Set-Cookie:`` at the end
 # of a line never swallows the header line below it.
-_FIELD_PREFIX_RE: Final = re.compile(r"(?i)\b\w[\w.-]*[ \t]*[:=][ \t]*")
+_FIELD_PREFIX_RE: Final = re.compile(r"(?i)(?<![\w.-])\w[\w.-]*[ \t]*[:=][ \t]*")
 # The word immediately before a field prefix, for multi-word credential names
 # ("access key:") that the prefix regex can only capture the last word of.
 # Searched inside a bounded window ending at the prefix, never over a slice of
@@ -221,6 +221,9 @@ def _redact_scheme_value(
     word itself as the field's value and leave the credential behind it.
     """
     scheme = value_match.group(0)
+    if scheme.lower() == "digest":
+        end = _cookie_header_end(value, value_match.end())
+        return f"{prefix}{scheme} {REDACTED}", end or value_match.end()
     quoted_tail = _QUOTED_AFTER_RE.match(value, value_match.end())
     if quoted_tail is not None and quoted_tail.group("quote"):
         quote = quoted_tail.group("quote")

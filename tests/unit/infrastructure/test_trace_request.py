@@ -141,6 +141,7 @@ def test_masked_request_json_caps_oversized_payloads() -> None:
         ("https://alice:s3cr3t!pass@example.com/path", "https://[REDACTED]@example.com/path"),
         ("SSN 123-45-6789", "SSN 123-45-6789"),
         ("max_tokens=500", "max_tokens=500"),
+        ("maximum_number_of_tokens_per_url=500", "maximum_number_of_tokens_per_url=500"),
         ("Cookie: a=1; b=secret2", "Cookie: [REDACTED]"),
         ('password="multi word secret" ok', 'password="[REDACTED]" ok'),
         ("refresh_token=abc&user_password=x", "refresh_token=[REDACTED]&user_password=[REDACTED]"),
@@ -171,7 +172,7 @@ def _growth(unit: str, small: int, large: int) -> float:
     return elapsed(large) / elapsed(small)
 
 
-@pytest.mark.parametrize("unit", ["a@", "1 ", "a:", "+1 "])
+@pytest.mark.parametrize("unit", ["a@", "1 ", "a:", "+1 ", "a.", "a-"])
 def test_mask_text_is_linear_on_adversarial_input(unit: str) -> None:
     # Four times the input costs about four times as much when masking is
     # linear, and about sixteen when it is not. The bound sits between them.
@@ -307,6 +308,48 @@ def test_mask_value_does_not_split_a_marker_at_the_cut() -> None:
         (
             "https://s3.amazonaws.com/b/k?X-Amz-Signature=abc&X-Amz-Date=20240101",
             "https://s3.amazonaws.com/b/k?X-Amz-Signature=[REDACTED]&X-Amz-Date=20240101",
+        ),
+        (
+            "https://proxy.example.com/fetch?url=https%3A%2F%2Fs3.amazonaws.com%2Fb%2Fk%3FX-Amz-Signature%3DSECRET123",
+            "https://proxy.example.com/fetch?url=[REDACTED]",
+        ),
+        (
+            "https://e.com/l?next=https%3A%2F%2Fa.blob.core.windows.net%2Fc%2Fb%3Fsv%3D1%26sig%3DSECRET_SIG_999",
+            "https://e.com/l?next=[REDACTED]",
+        ),
+        (
+            "https://example.com/api?api%5Fkey=SECRET123",
+            "https://example.com/api?api%5Fkey=[REDACTED]",
+        ),
+        (
+            "https://s3.amazonaws.com/b/k?X-Amz%2DSignature=SECRET123",
+            "https://s3.amazonaws.com/b/k?X-Amz%2DSignature=[REDACTED]",
+        ),
+        (
+            "https://e.com/cb#next=https%3A%2F%2Fadmin%3ASECRET123%40int.corp",
+            "https://e.com/cb#next=[REDACTED]",
+        ),
+        (
+            "https://s3.amazonaws.com/b/k#X-Amz-Signature=SECRET123",
+            "https://s3.amazonaws.com/b/k#X-Amz-Signature=[REDACTED]",
+        ),
+        (
+            "https://s3.amazonaws.com/b/k?X-Amz-Signature=" + "a" * 4100 + "SECRET_TAIL",
+            "https://s3.amazonaws.com/b/k?X-Amz-Signature=[REDACTED]",
+        ),
+        (
+            "https://e.com/s?q=api_key%3D" + "a" * 4100 + "SECRET_TAIL",
+            "https://e.com/s?q=[REDACTED]",
+        ),
+        ("https://demo:sample,value@example.test/x", "https://[REDACTED]@example.test/x"),
+        (
+            "https://proxy.example.test/go?url=https%253A%252F%252Fs3.amazonaws.com%252Fb%252Fk%253FX-Amz-Signature%253DSECRET123",
+            "https://proxy.example.test/go?url=[REDACTED]",
+        ),
+        (
+            'Authorization: Digest username="demo", realm="api", nonce="abc", '
+            'response="SECRET_DIGEST_HASH"',
+            "Authorization: Digest [REDACTED]",
         ),
     ],
 )

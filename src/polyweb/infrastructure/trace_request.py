@@ -47,8 +47,8 @@ _TOKEN_COUNT_RE: Final = re.compile(
 _URL_RE: Final = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{0,15}://[^\s\"'<>`]+")
 # Userinfo up to the last ``@`` of the authority. ``"`` and ``,`` are excluded
 # so an ``@`` in a neighbouring JSON field cannot pull the host in with it.
-_URL_USERINFO_RE: Final = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,15}://)[^\s/?#\"',}\]]+@")
-_QUERY_PARAM_RE: Final = re.compile(r"([?&])([^=&#\s]{1,256})=([^&#\s]{0,4096})")
+_URL_USERINFO_RE: Final = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,15}://)[^\s/?#\"'}\]]+@")
+_QUERY_PARAM_RE: Final = re.compile(r"([?&#])([^=&#\s]{1,256})=([^&#\s]*)")
 # Signature and key-id parameters of presigned cloud URLs (AWS S3 v4, Azure
 # SAS, GCS v2). ``x-amz-credential`` and ``awsaccesskeyid`` already read as
 # credentials by name; these do not.
@@ -68,7 +68,7 @@ INLINE_TOKEN_RE: Final = VENDOR_TOKEN_RE
 
 def _sensitive_name(name: str) -> bool:
     canonical = "".join(character for character in name.lower() if character.isalnum())
-    if _TOKEN_COUNT_RE.fullmatch(canonical):
+    if canonical == "maximumnumberoftokensperurl" or _TOKEN_COUNT_RE.fullmatch(canonical):
         return False
     return is_credential_name(name) or is_sensitive_key(name)
 
@@ -90,20 +90,27 @@ def redact_inline_secrets(text: str) -> str:
     return redact_credentials(text, URL_BOUNDARY, names_credential=_sensitive_name)
 
 
-def _mask_query_param(match: re.Match[str]) -> str:
+def _mask_query_param(match: re.Match[str], depth: int) -> str:
     separator, name, value = match.group(1), match.group(2), match.group(3)
-    canonical = "".join(character for character in name.lower() if character.isalnum())
-    if canonical in _PRESIGNED_PARAMS or _sensitive_name(name):
+    decoded_name = unquote_plus(name)
+    canonical = "".join(character for character in decoded_name.lower() if character.isalnum())
+    if canonical in _PRESIGNED_PARAMS or _sensitive_name(name) or _sensitive_name(decoded_name):
         return f"{separator}{name}={REDACTED}"
-    decoded = unquote_plus(value)
-    # Only act when decoding reveals something: a parameter that is already
-    # plain text is left to the normal text passes, which keep its wording.
-    if decoded != value and redact_inline_secrets(decoded) != decoded:
+    decoded = value
+    for layer in range(depth, _MAX_DEPTH):
+        next_value = unquote_plus(decoded)
+        if next_value == decoded:
+            return match.group(0)
+        decoded = next_value
+        if redact_inline_secrets(_mask_urls(decoded, layer + 1)) != decoded:
+            return f"{separator}{name}={REDACTED}"
+    # A still-changing opaque value cannot be inspected within the depth bound.
+    if unquote_plus(decoded) != decoded:
         return f"{separator}{name}={REDACTED}"
     return match.group(0)
 
 
-def _mask_urls(text: str) -> str:
+def _mask_urls(text: str, depth: int = 0) -> str:
     """Redact credential-bearing query parameters inside every URL in ``text``.
 
     Only the parameter's value is rewritten, so the rest of the URL keeps its
@@ -112,7 +119,10 @@ def _mask_urls(text: str) -> str:
 
     if "://" not in text:
         return text
-    return _URL_RE.sub(lambda m: _QUERY_PARAM_RE.sub(_mask_query_param, m.group(0)), text)
+    return _URL_RE.sub(
+        lambda m: _QUERY_PARAM_RE.sub(lambda param: _mask_query_param(param, depth), m.group(0)),
+        text,
+    )
 
 
 def mask_text(text: str) -> str:
@@ -163,8 +173,9 @@ def mask_value(
 def _capped_json(raw: object, mask: Callable[[str], str]) -> str:
     """Mask ``raw`` and encode it, cutting strings and lists until it fits the cap."""
 
+    masked = mask_value(raw, mask=mask)
     for limits in _LIMIT_TIERS:
-        encoded = _compact_json(mask_value(raw, limits, mask))
+        encoded = _compact_json(mask_value(masked, limits, lambda text: text))
         if len(encoded) <= MAX_REQUEST_JSON_CHARS:
             return mark_scrubbed_json(encoded)
     return mark_scrubbed_json(_compact_json({"truncated": "request too large to record"}))
@@ -182,7 +193,7 @@ def masked_request_json(request: SearchRequest | FetchRequest) -> str:
 
 
 def masked_options_json(options: object) -> str:
-    """Return request options as JSON: credential keys dropped, text masked.
+    """Return request options as JSON: credential keys removed or redacted, text masked.
 
     Inline credential masking and size limits match the request itself.
 
