@@ -16,10 +16,9 @@ function statusText(changeCount: number, invalidCount: number): string {
 }
 
 /**
- * The one save point of the settings page. It is fixed to the bottom right of
- * the viewport, so it stays visible however far the page scrolls, and shows
- * only while the draft holds a change or an input holds an invalid value.
- * Save stays enabled; with an invalid input it explains what to fix.
+ * The one save point of the settings page. It sticks to the bottom right while
+ * scrolling a tall form and settles cleanly below the last section in flow, so
+ * it never overlaps bottom inputs at desktop viewports.
  */
 export function SettingsSaveBar({ changeCount, invalidCount, pending, onDiscard, onSave }: SettingsSaveBarProps) {
   if (changeCount === 0 && invalidCount === 0) return null
@@ -27,7 +26,7 @@ export function SettingsSaveBar({ changeCount, invalidCount, pending, onDiscard,
     <div
       role="region"
       aria-label="Unsaved changes"
-      className="fixed right-8 bottom-6 z-30 flex items-center gap-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--raised)] py-2 pr-2 pl-4 shadow-lg"
+      className="sticky bottom-6 z-30 mt-6 ml-auto flex w-fit items-center gap-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--raised)] py-2 pr-2 pl-4 shadow-lg"
     >
       <span className="text-[13px] text-[var(--text)] tnum">{statusText(changeCount, invalidCount)}</span>
       <div className="flex items-center gap-2">

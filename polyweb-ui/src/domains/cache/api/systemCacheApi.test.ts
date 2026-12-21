@@ -38,6 +38,7 @@ const WIRE_RESPONSE: CacheSystemConfigResponse = {
     classifier_configured: true,
   },
   namespace_reset_notice: false,
+  allow_private_endpoints: false,
 }
 
 afterEach(() => vi.unstubAllGlobals())

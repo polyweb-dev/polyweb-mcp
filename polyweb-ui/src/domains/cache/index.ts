@@ -19,7 +19,6 @@ export {
 } from "./model/cacheModelCatalog"
 export { humanizeCacheText } from "./model/cacheText"
 export { CachePresetSelect } from "./ui/CachePresetSelect"
-export { CacheSecretSlot } from "./ui/CacheSecretSlot"
 export { CacheTestBadge } from "./ui/CacheTestBadge"
 export type {
   CacheBackendKind, CacheCategoryStats, CacheMetricsSnapshot, CacheRetrievalMode, CacheScope,

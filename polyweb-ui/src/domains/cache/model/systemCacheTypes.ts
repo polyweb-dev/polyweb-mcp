@@ -34,6 +34,8 @@ export interface CacheSystemConfigResponse {
   /** Qdrant collection actually in use: the configured name suffixed with the embedding fingerprint. */
   effective_qdrant_collection: string | null
   secrets: CacheSecretSlotsStatus; namespace_reset_notice: boolean
+  /** Whether the server allows private/loopback outbound endpoints (`POLYWEB_ALLOW_PRIVATE_ENDPOINTS`). */
+  allow_private_endpoints: boolean
 }
 
 export type CacheSystemConfigUpdate = { expected_revision: number; config: SystemCacheConfig } & CacheApiKeyFields & CacheClearKeyFields
