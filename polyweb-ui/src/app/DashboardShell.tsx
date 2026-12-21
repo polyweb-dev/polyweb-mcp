@@ -10,6 +10,7 @@ import { QuotaAnalytics } from "@/features/quota"
 import { SettingsView } from "@/features/system-providers"
 import { SystemCachePage } from "@/features/system-cache"
 import { SystemModelsPage } from "@/features/system-models"
+import { SystemStoragePage } from "@/features/system-storage"
 import { SystemUpdatesPage } from "@/features/system-updates"
 import { AccountPage } from "@/features/auth"
 import { KeysPoolsPage } from "@/features/vault"
@@ -33,6 +34,7 @@ function routeElements(accountId: string): Record<TabId, ReactNode> {
     quotas: <QuotaAnalytics />,
     settings: <SettingsView />,
     models: <SystemModelsPage />,
+    storage: <SystemStoragePage />,
     cache: <SystemCachePage />,
     updates: <SystemUpdatesPage />,
     projects: (

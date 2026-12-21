@@ -39,12 +39,15 @@ describe("buildCommandItems", () => {
     expect(labels(items)).toEqual(["All projects", "Account"])
   })
 
-  it("offers the Models page to system.settings.write and matches capability keywords", () => {
+  it("offers Models and Storage beside Cache to system.settings.write and matches keywords", () => {
     const items = buildCommandItems({ projects: [], project: null, systemAccess: systemAccessFixture(["system.settings.write"]) })
-    expect(labels(items.filter((item) => item.group === "Settings"))).toEqual(["Account", "Models", "Cache", "Updates"])
+    expect(labels(items.filter((item) => item.group === "Settings"))).toEqual(["Account", "Models", "Storage", "Cache", "Updates"])
     expect(items.find((item) => item.label === "Models")?.path).toBe("/system/models")
+    expect(items.find((item) => item.label === "Storage")?.path).toBe("/system/storage")
     expect(labels(filterCommands(items, "reranker"))).toEqual(["Models"])
     expect(labels(filterCommands(items, "embedding decisions"))).toEqual(["Models"])
+    expect(labels(filterCommands(items, "postgres"))).toEqual(["Storage"])
+    expect(labels(filterCommands(items, "otel traces"))).toEqual(["Storage"])
   })
 
   it("hides gated items while system access is unknown", () => {
