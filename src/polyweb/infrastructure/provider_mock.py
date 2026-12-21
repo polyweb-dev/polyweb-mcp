@@ -55,6 +55,7 @@ PROVIDER_API_HOSTS: Final[frozenset[str]] = frozenset(
         "google.serper.dev",
         "scrape.serper.dev",
         "openrouter.ai",
+        "generativelanguage.googleapis.com",
     }
 )
 

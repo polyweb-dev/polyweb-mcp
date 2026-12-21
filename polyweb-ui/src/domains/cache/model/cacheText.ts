@@ -1,7 +1,7 @@
 /** Display text shared by cache admin screens. */
 
 const DISPLAY_TOKENS: Record<string, string> = {
-  "openrouter jev": "OpenRouter", systemone_http: "SystemOne HTTP", systemone_mock: "SystemOne Mock", openrouter_jev: "OpenRouter",
+  "openrouter jev": "OpenRouter", systemone_http: "SystemOne HTTP", systemone_mock: "SystemOne Mock", openrouter_jev: "OpenRouter", gemini: "Google Gemini",
   openai_compat: "OpenAI-compatible", cohere_v2: "Cohere v2", exact_only: "Exact only", sensitive_or_pii: "sensitive or PII",
   semi_static: "Semi-static", short_lived: "Short-lived", realtime: "Real-time", evergreen: "Evergreen", qdrant: "Qdrant", sqlite: "SQLite",
 }

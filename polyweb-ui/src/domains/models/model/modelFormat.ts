@@ -29,7 +29,7 @@ export const CAPABILITY_COPY: Record<ActiveCapability, CapabilityCopy> = {
 
 const PROTOCOL_LABELS: Record<ModelProtocol, string> = {
   none: "Disabled", openai_compat: "OpenAI-compatible", tei: "TEI", fastembed: "FastEmbed", cohere_v2: "Cohere v2",
-  heuristic: "Heuristic", systemone_http: "SystemOne HTTP", systemone_mock: "SystemOne Mock",
+  heuristic: "Heuristic", systemone_http: "SystemOne HTTP", systemone_mock: "SystemOne Mock", gemini: "Google Gemini",
 }
 export const protocolLabel = (protocol: ModelProtocol): string => PROTOCOL_LABELS[protocol]
 

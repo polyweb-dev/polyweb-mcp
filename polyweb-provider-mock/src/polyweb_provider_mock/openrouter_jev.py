@@ -15,6 +15,8 @@ import secrets
 import string
 import time
 from collections.abc import Iterable, Mapping
+from contextlib import suppress
+from functools import partial
 from typing import Any, Final, Literal, NamedTuple, TypeGuard
 
 from fastapi import FastAPI
@@ -26,13 +28,17 @@ from polyweb_provider_mock.corpus import JsonlReplayCorpusLoader, ReplayCorpusLo
 from polyweb_provider_mock.providers.base import bearer_token
 
 __all__ = [
+    "GEMINI_HOST",
     "OPENROUTER_HOST",
     "PROVIDER_NAME",
     "RESOLVED_MODEL",
     "SUPPORTED_MODELS",
+    "build_gemini_app",
     "build_openrouter_jev_app",
 ]
 
+GEMINI_HOST: Final = "generativelanguage.googleapis.com"
+_GEMINI_KEY_ENV: Final = "POLYWEB_MOCK_GEMINI_API_KEY"
 OPENROUTER_HOST: Final = "openrouter.ai"
 RESOLVED_MODEL: Final = "typesafe/jev-1.14-20261014"
 PROVIDER_NAME: Final = "TypeSafe"
@@ -567,11 +573,13 @@ def _build_rerank_body(
 
 
 def _make_v1_route(
-    parser: Any, builder: Any, corpus: ReplayCorpusLoader | None, api_key: str | None
+    parser: Any, builder: Any, corpus: Any, api_key: str | None, auth: Any = None
 ) -> Any:
     async def _handler(request: Request) -> JSONResponse:
-        if (auth_err := _check_auth(request, api_key)) is not None:
-            return auth_err
+        if isinstance(
+            err := auth(request) if auth else _check_auth(request, api_key), JSONResponse
+        ):
+            return err
         try:
             payload = json.loads(await request.body() or b"null")
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -693,4 +701,82 @@ def build_openrouter_jev_app(
             app.add_api_route(
                 f"{prefix}{suffix}", cat_handler, methods=["GET"], include_in_schema=False
             )
+    return app
+
+
+_GS: Final = (
+    ("gemini-2.5-flash", "Gemini 2.5 Flash", 1_048_576, "generateContent"),
+    ("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", 1_048_576, "generateContent"),
+    ("text-embedding-004", "Text Embedding 004", 2048, "embedContent"),
+)
+_GK: Final = ("name", "displayName", "inputTokenLimit", "supportedGenerationMethods")
+_G_MODELS: Final = [dict(zip(_GK, (f"models/{i}", d, n, [m]), strict=True)) for i, d, n, m in _GS]
+_G_OAI: Final = [{"id": i, "object": "model"} for i, *_ in _GS]
+
+
+def _gemini_body(model: str, payload: Mapping[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(contents := payload.get("contents"), list):
+        return None
+    parts = [p for c in contents if isinstance(c, Mapping) for p in (c.get("parts") or ())]
+    raw_t = [p.get("text") for p in parts if isinstance(p, Mapping)]
+    if not (text := " ".join(t.strip() for t in raw_t if isinstance(t, str) and t.strip())):
+        return None
+    with suppress(ValueError):
+        if isinstance(obj := json.loads(text), Mapping) and (ext := _extract_state(obj)):
+            text = ext[1]
+    cls, cur = _classify_text(text), payload
+    for key in ("generationConfig", "responseSchema", "properties", "choice", "enum"):
+        cur = cur.get(key) if isinstance(cur, Mapping) else None
+    if choices := (_clean_strs(cur) if isinstance(cur, list) else []):
+        fb = content.rng("gemini_choice", text).choice(choices)
+        chosen = next((v for v in (cls.volatility, cls.sub_category) if v in choices), fb)
+        res: dict[str, Any] = {"choice": chosen, "confidence": 0.92}
+    else:
+        ok = cls.cacheable >= 0.5 and cls.sub_category != "sensitive_or_pii"
+        res = {"volatility": cls.volatility, "cacheable": ok and cls.volatility != "realtime"}
+        res.update(cacheable_score=cls.cacheable, confidence=round(cls.volatility_bp / 100, 2))
+        res["sub_category"] = cls.sub_category
+    cand = {"content": {"role": "model", "parts": [{"text": json.dumps(res)}]}}
+    return {"candidates": [cand | {"finishReason": "STOP"}], "modelVersion": model}
+
+
+def _g_auth(req: Request, bearer: bool = False) -> JSONResponse | None:
+    tok = bearer_token(req) if bearer else (req.headers.get("x-goog-api-key") or "").strip()
+    expected = getattr(req.app.state, "gemini_api_key", None)
+    cfg = (expected or os.environ.get(_GEMINI_KEY_ENV, "")).strip() or None
+    if not tok or (cfg and not hmac.compare_digest(tok.encode(), cfg.encode())):
+        return _error_response(401, "Invalid Gemini API key", client_origin=False)
+    return None
+
+
+async def _g_models(req: Request) -> JSONResponse:
+    oai = req.url.path.endswith("/openai/models")
+    out = {"object": "list", "data": _G_OAI} if oai else {"models": _G_MODELS}
+    return _g_auth(req, oai) or JSONResponse(out, 200)
+
+
+async def _g_gen(action: str, req: Request) -> JSONResponse:
+    if (err := _g_auth(req)) or not action.endswith(":generateContent"):
+        return err or _error_response(404, "Unsupported action")
+    try:
+        payload = json.loads(await req.body() or b"null")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return _error_response(400, "Invalid JSON body")
+    model = action.removesuffix(":generateContent").strip()
+    body = _gemini_body(model, payload) if model and isinstance(payload, Mapping) else None
+    return JSONResponse(body, 200) if body else _error_response(400, "invalid request body")
+
+
+def build_gemini_app(*, api_key: str | None = None) -> FastAPI:
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.gemini_api_key = api_key
+    add, ba = app.add_api_route, partial(_g_auth, bearer=True)
+    emb = _make_v1_route(_parse_embed_request, _build_embeddings_body, None, api_key, ba)
+    chat = _make_v1_route(_parse_chat_request, _build_chat_body, None, api_key, ba)
+    for p in ("/gemini", ""):
+        add(f"{p}/v1beta/models", _g_models, methods=["GET"], include_in_schema=False)
+        add(f"{p}/v1beta/models/{{action}}", _g_gen, methods=["POST"], include_in_schema=False)
+        add(f"{p}/v1beta/openai/models", _g_models, methods=["GET"], include_in_schema=False)
+        add(f"{p}/v1beta/openai/embeddings", emb, methods=["POST"], include_in_schema=False)
+        add(f"{p}/v1beta/openai/chat/completions", chat, methods=["POST"], include_in_schema=False)
     return app

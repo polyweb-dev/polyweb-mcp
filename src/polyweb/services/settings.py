@@ -43,8 +43,10 @@ from polyweb.adapters.cache_classifier import DEFAULT_OPENROUTER_BASE_URL
 from polyweb.configuration.config import Settings, get_settings
 from polyweb.infrastructure.encrypted_store import SecretSlotConflict, has_active_secret_slot_row
 from polyweb.models.cache import (
+    ClassifierBackendKind,
     EffectiveCachePolicy,
     cache_endpoint_origin,
+    default_classifier_base_url,
     validate_cache_endpoint_url,
 )
 from polyweb.models.model_registry import MODELS_NAMESPACE
@@ -410,9 +412,9 @@ def _validate_system_write_args(expected_rev: object, bump: object, hook: object
 
 def _cache_slot_origin(cfg: SystemCacheDefaults, slot: str) -> str | None:
     raw: str | None = getattr(cfg, _CACHE_SLOTS[slot])
-    return cache_endpoint_origin(
-        DEFAULT_OPENROUTER_BASE_URL if slot == "classifier" and raw is None else raw
-    )
+    if slot == "classifier" and raw is None:
+        raw = default_classifier_base_url(cfg.classifier_backend) or DEFAULT_OPENROUTER_BASE_URL
+    return cache_endpoint_origin(raw)
 
 
 def _stored_raw_cache_origin(stored: StoredSettings, slot: str) -> tuple[bool, str | None]:
@@ -427,9 +429,13 @@ def _stored_raw_cache_origin(stored: StoredSettings, slot: str) -> tuple[bool, s
     except ValueError:
         return False, None
     if validated is None:
-        return True, cache_endpoint_origin(
-            DEFAULT_OPENROUTER_BASE_URL if slot == "classifier" else None
-        )
+        if slot != "classifier":
+            return True, None
+        rb = raw_cache.get("classifier_backend")
+        if rb is not None and (not isinstance(rb, str) or rb not in ClassifierBackendKind):
+            return False, None
+        def_u = default_classifier_base_url(ClassifierBackendKind(rb)) if rb else None
+        return True, cache_endpoint_origin(def_u or DEFAULT_OPENROUTER_BASE_URL)
     origin = cache_endpoint_origin(validated)
     return origin is not None, origin
 

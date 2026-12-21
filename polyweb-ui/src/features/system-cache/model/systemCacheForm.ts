@@ -66,7 +66,7 @@ export function validateDraftErrors(config: SystemCacheConfig, numericTexts: Par
     [config.backend === "qdrant", "qdrant_url", config.qdrant_url],
     [config.embedding_backend === "tei" || config.embedding_backend === "openai_compat", "embedding_base_url", config.embedding_base_url],
     [config.rerank_backend !== "none", "rerank_base_url", config.rerank_base_url],
-    [config.classifier_backend === "systemone_http", "classifier_base_url", config.classifier_base_url],
+    [isClassifierHttp(config), "classifier_base_url", config.classifier_base_url],
   ]
   for (const [active, field, value] of urlRules) if (active && !isValidEndpointUrl(value)) errors[field] = ENDPOINT_URL_ERROR
   collectNumericErrors(config, numericTexts, errors)
@@ -89,7 +89,7 @@ function sanitizeInactiveFields(saved: SystemCacheConfig, draft: SystemCacheConf
     qdrant_collection: qdrant || isValidQdrantCollection(col) ? col : saved.qdrant_collection.trim(),
     embedding_base_url: isEmbedHttp(draft) ? draft.embedding_base_url : saved.embedding_base_url,
     rerank_base_url: draft.rerank_backend !== "none" ? draft.rerank_base_url : saved.rerank_base_url,
-    classifier_base_url: draft.classifier_backend === "systemone_http" ? draft.classifier_base_url : saved.classifier_base_url,
+    classifier_base_url: isClassifierHttp(draft) ? draft.classifier_base_url : saved.classifier_base_url,
   }
 }
 
@@ -104,3 +104,4 @@ export function buildSystemConfigUpdate(loaded: CacheSystemConfigResponse, draft
 }
 
 const isEmbedHttp = (c: SystemCacheConfig): boolean => c.embedding_backend === "tei" || c.embedding_backend === "openai_compat"
+const isClassifierHttp = (c: SystemCacheConfig): boolean => c.classifier_backend === "systemone_http" || c.classifier_backend === "gemini"

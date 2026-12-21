@@ -136,10 +136,10 @@ def project_slot_url(cfg: pm.ProjectCacheModelOverrides, slot: str) -> str | Non
     be = getattr(cfg, f"{slot}_backend")
     if be is None or be is cm.RerankBackendKind.NONE:
         return None
-    if slot == "classifier" and be is not cm.ClassifierBackendKind.SYSTEMONE_HTTP:
+    if slot == "classifier" and be not in cm.REMOTE_CLASSIFIER_BACKENDS:
         return None
     raw: str | None = getattr(cfg, f"{slot}_base_url")
-    return DEFAULT_OPENROUTER_BASE_URL if slot == "classifier" and raw is None else raw
+    return cm.default_classifier_base_url(be) if slot == "classifier" and raw is None else raw
 
 
 def _normalized_origin(url: str | None) -> _Origin | None:
@@ -152,7 +152,9 @@ def slot_url(cfg: sm.SystemCacheDefaults, slot: str) -> str | None:
     if slot not in _SLOT_URL_ATTRS:
         raise ValueError(f"unknown cache vault slot: {slot!r}")
     raw: str | None = getattr(cfg, _SLOT_URL_ATTRS[slot])
-    return DEFAULT_OPENROUTER_BASE_URL if slot == "classifier" and raw is None else raw
+    if slot == "classifier" and raw is None:
+        return cm.default_classifier_base_url(cfg.classifier_backend) or DEFAULT_OPENROUTER_BASE_URL
+    return raw
 
 
 def _config_fingerprint(cfg: sm.SystemCacheDefaults) -> str | None:

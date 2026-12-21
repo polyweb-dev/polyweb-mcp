@@ -78,8 +78,8 @@ def sanitize_model_error(
 def _eff_url(slot: _S, be: str, url: str | None, en: bool = True) -> str | None:
     if not en or be in ("none", "fastembed", "heuristic", "systemone_mock"):
         return None
-    if slot == "decisions" and be == "systemone_http" and url is None:
-        return cc.DEFAULT_OPENROUTER_BASE_URL
+    if slot == "decisions" and url is None:
+        return cm.default_classifier_base_url(cm.ClassifierBackendKind(be))
     return url
 
 
@@ -244,10 +244,10 @@ def build_decisions_classifier_from_binding(
 ) -> cc.QueryClassifierAdapter | None:
     """Build a volatility/decisions classifier adapter from a CapabilityBinding."""
     ok = ca.require_bool(priv, "allow_private_endpoints")
-    if b is None or not b.enabled or b.backend != "systemone_http":
+    if b is None or not b.enabled or b.backend not in ("systemone_http", "gemini"):
         return None
     return cc.build_query_classifier(
-        backend=cm.ClassifierBackendKind.SYSTEMONE_HTTP, **_akw(b, key, ok, http)
+        backend=cm.ClassifierBackendKind(b.backend), **_akw(b, key, ok, http)
     )
 
 

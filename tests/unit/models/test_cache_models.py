@@ -99,6 +99,7 @@ def test_cache_enums_and_scope_constraint_order() -> None:
         "heuristic",
         "systemone_mock",
         "systemone_http",
+        "gemini",
     }
 
 

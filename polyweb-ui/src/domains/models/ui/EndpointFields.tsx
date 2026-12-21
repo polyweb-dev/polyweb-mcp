@@ -37,7 +37,10 @@ function renderProtocol(props: EndpointFieldsProps) {
 export function EndpointFields(props: EndpointFieldsProps) {
   const { idPrefix, capability, draft, saved, preset, errors, disabled = false, lockedKeyNote, onChange } = props
   const defaultUrl = presetBaseUrl(preset, capability)
-  const hasServerDefault = capability === "decisions" && draft.backend === "systemone_http" && defaultUrl === "https://openrouter.ai"
+  const hasServerDefault =
+    capability === "decisions" &&
+    ((draft.backend === "systemone_http" && defaultUrl === "https://openrouter.ai") ||
+      (draft.backend === "gemini" && defaultUrl === "https://generativelanguage.googleapis.com/v1beta"))
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,220px)]">

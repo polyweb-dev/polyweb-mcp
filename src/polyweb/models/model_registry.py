@@ -19,7 +19,7 @@ type CapabilitySlot = Literal["embedding", "rerank", "decisions", "llm"]
 type ActiveCapabilitySlot = Literal["embedding", "rerank", "decisions"]
 type DeploymentMode = Literal["cloud", "local", "self_hosted", "custom"]
 type _P1 = Literal["none", "openai_compat", "tei", "fastembed", "cohere_v2"]
-type _P2 = Literal["heuristic", "systemone_http", "systemone_mock"]
+type _P2 = Literal["heuristic", "systemone_http", "systemone_mock", "gemini"]
 type ModelProtocol = _P1 | _P2
 type _D1 = Literal["openai_models", "openrouter_models", "cohere_models", "ollama_tags"]
 type _D2 = Literal["tei_info", "fastembed_local", "static_none", "custom_openai_models"]
@@ -80,6 +80,7 @@ _CAP_BASE_URLS: Final[dict[str, dict[str, str]]] = {
     "openrouter": {"decisions": "https://openrouter.ai"},
     "google_gemini": {
         "embedding": "https://generativelanguage.googleapis.com/v1beta/openai/embeddings",
+        "decisions": "https://generativelanguage.googleapis.com/v1beta",
     },
     "cohere": {
         "embedding": "https://api.cohere.com/compatibility/v1",
@@ -90,7 +91,7 @@ _PRESET_ROWS: Final[tuple[str, ...]] = (
     "openrouter|OpenRouter|cloud||openrouter.ai/api/v1|openrouter_models|1|erdl|"
     "openrouter.ai/docs|openrouter.ai/keys|d=systemone_http",
     "google_gemini|Google Gemini|cloud||generativelanguage.googleapis.com/v1beta/openai||"
-    "1|el|ai.google.dev/gemini-api/docs/openai|aistudio.google.com/apikey|",
+    "1|edl|ai.google.dev/gemini-api/docs/openai|aistudio.google.com/apikey|d=gemini",
     "openai|OpenAI|cloud||api.openai.com/v1||1|el|"
     "platform.openai.com/docs/api-reference|platform.openai.com/api-keys|",
     "cohere|Cohere|cloud||api.cohere.com|cohere_models|1|erl|"

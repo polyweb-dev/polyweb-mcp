@@ -124,13 +124,14 @@ def _merge_draft_binding(
     dims: int | None = None
     if slot == "embedding":
         dims = req.dimensions if req.dimensions is not None else base.dimensions
+    keep_model = not preset_changed and backend == base.backend
     return mr.CapabilityBinding(
         enabled=backend != "none",
         deployment_mode=mode,
         provider_preset=preset,
         backend=backend,
         base_url=_resolve_draft_url(slot, base, req, preset_meta, preset_changed),
-        model=req.model if req.model is not None else base.model,
+        model=req.model if req.model is not None else (base.model if keep_model else None),
         dimensions=dims,
         timeout_ms=req.timeout_ms if req.timeout_ms is not None else base.timeout_ms,
     )
@@ -357,11 +358,11 @@ async def _probe_systemone_decisions(
     *,
     probe_query: str,
     http_client: httpx.AsyncClient | None,
+    choices: Sequence[str] | None = None,
 ) -> _ProbeOutcome:
+    default_url = cm.default_classifier_base_url(cm.ClassifierBackendKind(draft.backend))
     try:
-        cm.validate_model_endpoint_url(
-            draft.base_url or cc.DEFAULT_OPENROUTER_BASE_URL, allow_private=allow_priv
-        )
+        cm.validate_model_endpoint_url(draft.base_url or default_url, allow_private=allow_priv)
         clf = reg.build_decisions_classifier_from_binding(
             draft, key=api_key, priv=allow_priv, http=http_client
         )
@@ -370,13 +371,19 @@ async def _probe_systemone_decisions(
     if clf is None:
         return _ProbeOutcome(ok=False, error="Decisions adapter could not be initialized.")
     try:
+        if choices and isinstance(clf, cc.GeminiDecisionsAdapter):
+            chosen, conf, model = await clf.decide_choice(probe_query, choices)
+            sel, k = {"choice": chosen, "confidence": conf}, (api_key,)
+            dec = scrub_decision_mapping({"selection": sel, "model": model}, k)
+            msg = scrub_probe_text(f"Decisions probe succeeded (choice={chosen[:256]}).", k)
+            return _ProbeOutcome(ok=True, score=_unit_score(conf), decision=dec, details=msg)
         res = await clf.classify(probe_query, policy=cm.EffectiveCachePolicy())
     except (httpx.HTTPError, OSError, ValueError, RuntimeError) as exc:
         return _ProbeOutcome(ok=False, error=_format_probe_exception(exc, "Decisions"))
     finally:
         await clf.aclose()
-    c_score = res.cacheable_score if isinstance(res, cc.JevClassificationResult) else None
-    raw_model = res.model if isinstance(res, cc.JevClassificationResult) else draft.model
+    c_score = res.cacheable_score if isinstance(res, cc.RemoteClassificationResult) else None
+    raw_model = res.model if isinstance(res, cc.RemoteClassificationResult) else draft.model
     raw_dec = {
         "category": res.category.value,
         "sub_category": res.sub_category,
@@ -419,17 +426,16 @@ async def _probe_decisions(
             },
             details=f"Heuristic decisions probe succeeded ({res.category.value}).",
         )
-    if draft.backend != "systemone_http":
+    if draft.backend not in ("systemone_http", "gemini"):
         return _ProbeOutcome(
             ok=False, error=f"Decisions backend {draft.backend!r} is not supported for live probes."
         )
-    if choices:
+    if choices and draft.backend == "systemone_http":
         return await _probe_custom_decisions(
             draft, api_key, allow_priv, query=probe_query, choices=choices, http_client=http_client
         )
-    return await _probe_systemone_decisions(
-        draft, api_key, allow_priv, probe_query=probe_query, http_client=http_client
-    )
+    kw = {"probe_query": probe_query, "http_client": http_client, "choices": choices}
+    return await _probe_systemone_decisions(draft, api_key, allow_priv, **kw)
 
 
 __all__ = [

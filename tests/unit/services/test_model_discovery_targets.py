@@ -125,7 +125,9 @@ def test_target_validation_unsupported_presets_and_header_guards() -> None:
     gem_rr = tgt._build_catalog_target("google_gemini", "rerank", _GEMINI_BASE, "g")
     assert gem_rr.unsupported_reason is not None
     gem_dec = tgt._build_catalog_target("google_gemini", "decisions", _GEMINI_BASE, "g")
-    assert gem_dec.unsupported_reason is not None
+    assert gem_dec.unsupported_reason is None
+    assert gem_dec.endpoint_url == _GEMINI_MODELS
+    assert gem_dec.headers == {"Accept": "application/json", "x-goog-api-key": "g"}
     coh_dec = tgt._build_catalog_target("cohere", "decisions", "https://api.cohere.com/v2", "c")
     assert coh_dec.unsupported_reason is not None
 

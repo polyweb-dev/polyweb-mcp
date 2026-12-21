@@ -93,6 +93,7 @@ class ClassifierBackendKind(StrEnum):
     HEURISTIC = "heuristic"
     SYSTEMONE_MOCK = "systemone_mock"
     SYSTEMONE_HTTP = "systemone_http"
+    GEMINI = "gemini"
 
 
 class _CacheProvenanceBase(_CacheBaseModel):
@@ -369,6 +370,12 @@ class ClassificationResult(_CacheBaseModel):
     cacheable: bool = True
 
 
+class RemoteClassificationResult(ClassificationResult):
+    inference_ms: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    cacheable_score: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    model: str | None = None
+
+
 def validate_threshold_order(similarity: float | None, fast_accept: float | None) -> None:
     if similarity is not None and fast_accept is not None and fast_accept < similarity:
         raise ValueError("cache_fast_accept_threshold must be >= cache_similarity_threshold")
@@ -488,6 +495,13 @@ def validate_model_endpoint_url(value: str | None, *, allow_private: bool = True
 
 
 DEFAULT_CLASSIFIER_BASE_URL: Final[str] = "https://openrouter.ai"
+DEFAULT_GEMINI_BASE_URL: Final[str] = "https://generativelanguage.googleapis.com/v1beta"
+_CLF_URLS: Final[dict[ClassifierBackendKind, str]] = {
+    ClassifierBackendKind.SYSTEMONE_HTTP: DEFAULT_CLASSIFIER_BASE_URL,
+    ClassifierBackendKind.GEMINI: DEFAULT_GEMINI_BASE_URL,
+}
+REMOTE_CLASSIFIER_BACKENDS: Final = frozenset(_CLF_URLS)
+default_classifier_base_url = _CLF_URLS.get
 
 
 def cache_endpoint_origin_parts(url: str | None) -> tuple[str, str, int] | None:

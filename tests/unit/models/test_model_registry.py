@@ -112,6 +112,15 @@ def test_http_presets_resolve_valid_adapter_urls() -> None:
         )
         == "http://localhost:8080/api/alpha/decisions"
     )
+    gem_p = mr.get_provider_preset("google_gemini")
+    assert gem_p.protocol_for("decisions") == "gemini"
+    assert gem_p.base_url_for("decisions") == "https://generativelanguage.googleapis.com/v1beta"
+    assert cc._resolve_gemini_endpoint(
+        gem_p.base_url_for("decisions") or "", "gemini-2.5-flash", allow_private=False
+    ) == (
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "gemini-2.5-flash",
+    )
 
 
 def test_secret_redaction_hints_and_extra_forbid() -> None:

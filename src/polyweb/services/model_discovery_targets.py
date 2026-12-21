@@ -138,12 +138,12 @@ def _gemini_target(
     capability: mr.CapabilitySlot, base_url: str, api_key: str | None
 ) -> _CatalogTarget:
     url = _gemini_models_url(base_url)
-    if capability in ("rerank", "decisions"):
+    if capability == "rerank":
         return _CatalogTarget(
             endpoint_url=url,
             unsupported_reason=(
-                f"Google Gemini does not expose {capability} models in its catalog. "
-                f"Enter a model ID manually or select a {capability} provider."
+                "Google Gemini does not expose rerank models in its catalog. "
+                "Enter a model ID manually or select a rerank provider."
             ),
         )
     clean_key = validate_cache_api_key(api_key)

@@ -75,7 +75,7 @@ describe("bindingDraft endpoint & key-drop helpers", () => {
   it("lists endpoint protocols, resolves capability base URLs, and resets clear_api_key on switch", () => {
     expect(endpointProtocols("embedding")).toEqual(["openai_compat", "tei"])
     expect(endpointProtocols("rerank")).toEqual(["tei", "cohere_v2", "openai_compat"])
-    expect(endpointProtocols("decisions")).toEqual(["systemone_http"])
+    expect(endpointProtocols("decisions")).toEqual(["systemone_http", "gemini"])
     expect(presetBaseUrl(OPENROUTER, "decisions")).toBe("https://openrouter.ai")
     expect(presetBaseUrl(OPENROUTER, "embedding")).toBe("https://openrouter.ai/api/v1")
     expect(presetBaseUrl(null, "rerank")).toBeNull()
@@ -100,11 +100,16 @@ describe("bindingDraft endpoint & key-drop helpers", () => {
     const httpSaved: CapabilityBinding = { ...BINDING, base_url: "http://localhost/v1", vault_origin: "http://localhost:80" }
     expect(storedKeyWillDrop(httpSaved, draftFromBinding(httpSaved), "embedding")).toBe(false)
 
-    // Decisions systemone_http defaults blank base_url to https://openrouter.ai server-side.
+    // Decisions systemone_http and gemini default blank base_url server-side.
     const decSaved: CapabilityBinding = {
       ...BINDING, backend: "systemone_http", base_url: null, vault_origin: "https://openrouter.ai:443",
     }
     expect(storedKeyWillDrop(decSaved, draftFromBinding(decSaved), "decisions")).toBe(false)
+    const gemSaved: CapabilityBinding = {
+      ...BINDING, provider_preset: "google_gemini", backend: "gemini", base_url: null, vault_origin: "https://generativelanguage.googleapis.com:443",
+    }
+    expect(storedKeyWillDrop(gemSaved, draftFromBinding(gemSaved), "decisions")).toBe(false)
+    expect(validateDraft(draftFromBinding(gemSaved), "decisions")).toEqual({})
     expect(storedKeyWillDrop(null, embDraft, "embedding")).toBe(false)
     expect(storedKeyWillDrop({ ...BINDING, api_key_configured: false }, { ...embDraft, base_url: "https://other.example/v1" }, "embedding")).toBe(false)
   })

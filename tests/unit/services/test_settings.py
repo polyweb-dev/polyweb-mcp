@@ -38,8 +38,10 @@ from polyweb.persistence.settings import StoredSettings
 from polyweb.services.settings import (
     SettingsCorrupt,
     SettingsService,
+    _cache_slot_origin,
     _next_system_cache,
     _project_document,
+    _stored_raw_cache_origin,
     _system_document,
     project_cache_policy_from_stored,
     resolve_effective_cache_policy,
@@ -812,3 +814,36 @@ def test_apply_project_update_preserves_cache_models_and_vault_metadata() -> Non
     assert updated.cache_models_vault_revision == 3
     assert updated.cache_models_rerank_vault_origin == "https://proj.example:443"
     assert updated.cache_models_classifier_vault_origin == "https://clf.example:443"
+
+
+def test_classifier_slot_origin_tracks_gemini_and_openrouter_defaults() -> None:
+    """Classifier origin guard distinguishes OpenRouter vs Gemini defaults and same-origin."""
+    gem_default = SystemCacheDefaults(classifier_backend=ClassifierBackendKind.GEMINI)
+    gem_explicit = SystemCacheDefaults(
+        classifier_backend=ClassifierBackendKind.GEMINI,
+        classifier_base_url="https://generativelanguage.googleapis.com/v1beta",
+    )
+    jev_default = SystemCacheDefaults(classifier_backend=ClassifierBackendKind.SYSTEMONE_HTTP)
+    assert _cache_slot_origin(gem_default, "classifier") == (
+        "https://generativelanguage.googleapis.com:443"
+    )
+    assert _cache_slot_origin(gem_default, "classifier") == _cache_slot_origin(
+        gem_explicit, "classifier"
+    )
+    assert _cache_slot_origin(jev_default, "classifier") == "https://openrouter.ai:443"
+    assert _cache_slot_origin(gem_default, "classifier") != _cache_slot_origin(
+        jev_default, "classifier"
+    )
+
+    for doc, expected in (
+        (
+            {"cache": {"classifier_backend": "gemini"}},
+            (True, "https://generativelanguage.googleapis.com:443"),
+        ),
+        ({"cache": {"classifier_backend": "systemone_http"}}, (True, "https://openrouter.ai:443")),
+        ({"cache": {}}, (True, "https://openrouter.ai:443")),
+        ({"cache": {"classifier_backend": "bogus"}}, (False, None)),
+        ({"cache": {"classifier_backend": 123}}, (False, None)),
+    ):
+        stored = StoredSettings(namespace="system", schema_version=4, revision=1, document=doc)
+        assert _stored_raw_cache_origin(stored, "classifier") == expected

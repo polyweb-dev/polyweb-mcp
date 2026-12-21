@@ -10,14 +10,14 @@ export type ActiveCapability = (typeof ACTIVE_CAPABILITIES)[number]
 export const DEPLOYMENT_MODES = ["cloud", "local", "self_hosted", "custom"] as const
 export type DeploymentMode = (typeof DEPLOYMENT_MODES)[number]
 
-export const MODEL_PROTOCOLS = ["none", "openai_compat", "tei", "fastembed", "cohere_v2", "heuristic", "systemone_http", "systemone_mock"] as const
+export const MODEL_PROTOCOLS = ["none", "openai_compat", "tei", "fastembed", "cohere_v2", "heuristic", "systemone_http", "systemone_mock", "gemini"] as const
 export type ModelProtocol = (typeof MODEL_PROTOCOLS)[number]
 
 /** Protocols the backend accepts per slot (mirrors the server-side slot validator). */
 export const SLOT_PROTOCOLS: Record<CapabilitySlot, readonly ModelProtocol[]> = {
   embedding: ["none", "openai_compat", "tei", "fastembed"],
   rerank: ["none", "tei", "cohere_v2", "openai_compat"],
-  decisions: ["none", "heuristic", "systemone_http", "systemone_mock"],
+  decisions: ["none", "heuristic", "systemone_http", "systemone_mock", "gemini"],
   llm: ["none", "openai_compat"],
 }
 
