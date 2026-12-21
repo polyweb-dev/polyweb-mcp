@@ -3045,6 +3045,62 @@ export async function installBackendStub(page: Page): Promise<void> {
     return route.fallback()
   })
 
+  // System models stub (System > Models page and the project overrides' preset catalog).
+  const modelBinding = (over: Record<string, unknown>) => ({
+    enabled: false, deployment_mode: "custom", provider_preset: "custom", backend: "none", base_url: null, model: null, dimensions: null,
+    timeout_ms: 5000, api_key_configured: false, api_key_hint: null, vault_slot: null, vault_origin: null, ...over,
+  })
+  const modelPreset = (over: Record<string, unknown>) => ({
+    deployment_mode: "custom", protocol: "openai_compat", capability_protocols: {}, default_base_url: null, capability_base_urls: {}, discovery_strategy: "custom_openai_models",
+    requires_api_key: false, supports_keyless: true, docs_url: null, api_key_url: null, supported_capabilities: ["embedding", "rerank", "decisions", "llm"], ...over,
+  })
+  let sysModelsRev = 1
+  let sysModels: Record<string, unknown> = {
+    embedding: modelBinding({ dimensions: 512 }), rerank: modelBinding({}), decisions: modelBinding({ enabled: true, deployment_mode: "local", backend: "heuristic" }),
+    llm: null, allow_private_endpoints: true,
+  }
+  const sysModelsBody = () => ({
+    revision: sysModelsRev, vault_revision: 0, embedding_fingerprint: null, ...sysModels,
+    presets: [
+      modelPreset({ id: "openrouter", label: "OpenRouter", deployment_mode: "cloud", default_base_url: "https://openrouter.ai/api/v1", capability_base_urls: { decisions: "https://openrouter.ai" }, discovery_strategy: "openrouter_models", requires_api_key: true, supports_keyless: false, capability_protocols: { decisions: "systemone_http" }, api_key_url: "https://openrouter.ai/keys" }),
+      modelPreset({ id: "custom", label: "Custom Endpoint" }),
+    ],
+  })
+  await page.route((url) => url.pathname.startsWith("/api/v1/system/models/"), (route) => {
+    const path = new URL(route.request().url()).pathname, method = route.request().method()
+    if (path === "/api/v1/system/models/config" && method === "GET") return json(route, sysModelsBody())
+    if (path === "/api/v1/system/models/config" && method === "PUT") {
+      const body = readJsonBody(route)
+      if (body.expected_revision !== sysModelsRev) return json(route, { detail: { code: "SETTINGS_CONFLICT", message: "stale revision" } }, 409)
+      for (const slot of ["embedding", "rerank", "decisions"]) {
+        const next = body[slot]
+        if (next && typeof next === "object" && !Array.isArray(next)) {
+          const prev = (sysModels[slot] as Record<string, unknown> | undefined) ?? {}
+          const { api_key: key, clear_api_key: clear, ...fields } = next as Record<string, unknown>
+          const hadKey = prev.api_key_configured === true
+          const apiKeyConfigured = clear === true ? false : typeof key === "string" ? true : hadKey
+          sysModels = { ...sysModels, [slot]: modelBinding({ ...fields, api_key_configured: apiKeyConfigured }) }
+        }
+      }
+      if (typeof body.allow_private_endpoints === "boolean") sysModels = { ...sysModels, allow_private_endpoints: body.allow_private_endpoints }
+      sysModelsRev += 1
+      return json(route, sysModelsBody())
+    }
+    if (path === "/api/v1/system/models/discover" && method === "POST") {
+      const body = readJsonBody(route)
+      return json(route, {
+        ok: true, provider_preset: typeof body.provider_preset === "string" ? body.provider_preset : "custom", capability: typeof body.capability === "string" ? body.capability : "embedding",
+        endpoint_url: null, cached: false, fetched_at: FIXED_AT, manual_entry_allowed: true, error: null, status_code: null,
+        models: [{ id: "stub/model-1", name: "Stub Model 1", provider: "stub", description: null, context_length: 8192, dimensions: 512, pricing: null, capabilities: ["embedding", "rerank", "decisions"], raw_id: "stub/model-1" }],
+      })
+    }
+    if (path === "/api/v1/system/models/test-connection" && method === "POST") {
+      const capability = readJsonBody(route).capability
+      return json(route, { ok: true, capability: typeof capability === "string" ? capability : "embedding", latency_ms: 8, dimensions: null, configured_dimensions: null, dimension_mismatch: false, score: null, decision: null, details: "Ready", error: null, tested_at: FIXED_AT })
+    }
+    return route.fallback()
+  })
+
   // System updates plan stub (System > Updates page).
   await page.route((url) => url.pathname === "/api/v1/system/updates/plan", (route) => {
     if (route.request().method() !== "GET") return route.fallback()

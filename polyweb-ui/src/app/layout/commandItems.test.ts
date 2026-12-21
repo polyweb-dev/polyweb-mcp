@@ -39,6 +39,14 @@ describe("buildCommandItems", () => {
     expect(labels(items)).toEqual(["All projects", "Account"])
   })
 
+  it("offers the Models page to system.settings.write and matches capability keywords", () => {
+    const items = buildCommandItems({ projects: [], project: null, systemAccess: systemAccessFixture(["system.settings.write"]) })
+    expect(labels(items.filter((item) => item.group === "Settings"))).toEqual(["Account", "Models", "Cache", "Updates"])
+    expect(items.find((item) => item.label === "Models")?.path).toBe("/system/models")
+    expect(labels(filterCommands(items, "reranker"))).toEqual(["Models"])
+    expect(labels(filterCommands(items, "embedding decisions"))).toEqual(["Models"])
+  })
+
   it("hides gated items while system access is unknown", () => {
     const items = buildCommandItems({ projects: [ALPHA], project: null, systemAccess: undefined })
     expect(labels(items)).toEqual(["Alpha", "All projects", "Account"])
