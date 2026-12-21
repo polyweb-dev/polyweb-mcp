@@ -392,7 +392,8 @@ def _ipv6_endpoint_ips(addr: IPv6Address) -> tuple[IPv4Address | IPv6Address, ..
     return (addr,)
 
 
-def _extract_endpoint_ips(host: str) -> tuple[IPv4Address | IPv6Address, ...]:
+def extract_endpoint_ips(host: str) -> tuple[IPv4Address | IPv6Address, ...]:
+    """Parse an IPv4/IPv6 literal (including IPv4-mapped/NAT64/Teredo/packed forms)."""
     try:
         addr = ip_address(host)
     except ValueError:
@@ -403,27 +404,40 @@ def _extract_endpoint_ips(host: str) -> tuple[IPv4Address | IPv6Address, ...]:
     return _ipv6_endpoint_ips(addr) if isinstance(addr, IPv6Address) else (addr,)
 
 
-def _check_endpoint_ip(
-    addr: IPv4Address | IPv6Address, *, allow_private: bool, label: str = "cache endpoint"
+def check_endpoint_ip(
+    addr: IPv4Address | IPv6Address, *, allow_private: bool, label: str = "endpoint"
 ) -> None:
+    """Enforce SSRF IP policy on one resolved or literal IP address."""
     is_special = addr.is_link_local or addr.is_unspecified or addr.is_multicast
     if is_special or any(addr in net for net in _BLOCKED_NETS):
         raise ValueError("link-local, multicast, unspecified, broadcast, or metadata IP blocked")
     if not allow_private and not addr.is_global:
-        raise ValueError(f"private or non-global IP addresses are not allowed for {label}s")
+        raise ValueError(
+            f"private or non-global IP addresses are not allowed for {label}s "
+            "(set POLYWEB_ALLOW_PRIVATE_ENDPOINTS=true to allow local endpoints)"
+        )
 
 
-def _check_endpoint_host(host: str, *, allow_private: bool, label: str = "cache endpoint") -> None:
+def check_endpoint_host(host: str, *, allow_private: bool, label: str = "endpoint") -> None:
+    """Enforce SSRF host policy on a normalized hostname or IP literal."""
     if f".{host}".endswith(_METADATA_SUFFIXES):
         raise ValueError(f"cloud metadata hosts are not allowed for {label}s")
-    if ips := _extract_endpoint_ips(host):
+    if ips := extract_endpoint_ips(host):
         for addr in ips:
-            _check_endpoint_ip(addr, allow_private=allow_private, label=label)
+            check_endpoint_ip(addr, allow_private=allow_private, label=label)
     elif not allow_private and ("." not in host or f".{host}".endswith(".localhost")):
-        raise ValueError(f"private or local hosts are not allowed for {label}s")
+        raise ValueError(
+            f"private or local hosts are not allowed for {label}s "
+            "(set POLYWEB_ALLOW_PRIVATE_ENDPOINTS=true to allow local endpoints)"
+        )
 
 
-def _normalize_host(raw_host: str, *, label: str = "cache endpoint") -> str:
+_extract_endpoint_ips = extract_endpoint_ips
+_check_endpoint_ip = check_endpoint_ip
+_check_endpoint_host = check_endpoint_host
+
+
+def _normalize_host(raw_host: str, *, label: str = "endpoint") -> str:
     if not raw_host.isascii():
         try:
             raw_host = idna.encode(raw_host.lower()).decode("ascii")
@@ -435,7 +449,7 @@ def _normalize_host(raw_host: str, *, label: str = "cache endpoint") -> str:
     return host
 
 
-def _split_and_check_syntax(cleaned: str, *, label: str = "cache endpoint") -> str:
+def _split_and_check_syntax(cleaned: str, *, label: str = "endpoint") -> str:
     parsed = urlsplit(cleaned)
     if parsed.scheme.lower() not in ("http", "https"):
         raise ValueError(f"{label} URL must use http or https scheme")
@@ -447,9 +461,9 @@ def _split_and_check_syntax(cleaned: str, *, label: str = "cache endpoint") -> s
 
 
 def validate_cache_endpoint_url(
-    value: str | None, *, allow_private: bool = True, endpoint_label: str = "cache endpoint"
+    value: str | None, *, allow_private: bool = True, endpoint_label: str = "endpoint"
 ) -> str | None:
-    """Validate a service URL against SSRF, IMDS, credential leaks, and URL smuggling."""
+    """Validate an outbound service URL against SSRF, IMDS, credential leaks, and URL smuggling."""
     if value is None:
         return None
     if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F or ch in "\u2028\u2029" for ch in value):
@@ -458,7 +472,7 @@ def validate_cache_endpoint_url(
         return None
     if any(ch.isspace() or ch in "?#\\" for ch in cleaned):
         raise ValueError(f"{endpoint_label} URL must not include whitespace, query, or fragment")
-    _check_endpoint_host(
+    check_endpoint_host(
         _split_and_check_syntax(cleaned, label=endpoint_label),
         allow_private=allow_private,
         label=endpoint_label,
