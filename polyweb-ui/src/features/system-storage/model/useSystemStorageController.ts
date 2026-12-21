@@ -1,4 +1,4 @@
-/** Controller hook for `/system/storage`: revisioned save, deferred validation, vault slots, and probes. */
+/** Controller hook for `/system/storage`: revisioned save across three pillars, deferred validation, vault slots, and probes. */
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import {
   STORAGE_PILLARS, getStorageConfig, testStorageConnection, updateStorageConfig,
@@ -18,8 +18,8 @@ type Status = typeof INIT_STATUS
 type ProbeMap = Partial<Record<StoragePillar, StorageProbeState>>
 type TouchedMap = Partial<Record<StoragePillar, ReadonlySet<string>>>
 type SubmittedMap = Partial<Record<StoragePillar, boolean>>
-const NO_ERRORS: StorageErrors = { sql: {}, vector: {} }
-const NO_CHANGES: Record<StoragePillar, number> = { sql: 0, vector: 0 }
+const NO_ERRORS: StorageErrors = { sql: {}, vector: {}, otel: {} }
+const NO_CHANGES: Record<StoragePillar, number> = { sql: 0, vector: 0, otel: 0 }
 const RESET_KEYS = new Set(["engine", "mode", "input_mode"])
 const SKIP_TOUCH = new Set(["deployment_mode", "ssl_mode", "protocol", "tls_verify", "default_trace_capture"])
 const errorCount = (errors: StorageErrors, changes: Record<StoragePillar, number>): number =>
@@ -47,7 +47,7 @@ function dropProbes(prev: ProbeMap, pillars: readonly StoragePillar[]): ProbeMap
 
 function useProbeRunner(mountedRef: RefObject<boolean>) {
   const [probes, setProbes] = useState<ProbeMap>({})
-  const seqRef = useRef<Record<StoragePillar, number>>({ sql: 0, vector: 0 })
+  const seqRef = useRef<Record<StoragePillar, number>>({ sql: 0, vector: 0, otel: 0 })
   const invalidate = useCallback((pillars: readonly StoragePillar[]) => {
     for (const p of pillars) seqRef.current[p] += 1
     setProbes((prev) => dropProbes(prev, pillars))
@@ -73,9 +73,10 @@ function deriveView(loaded: StorageConfigResponse | null, draft: StorageDraft | 
   const errors: StorageErrors = {
     sql: visibleErrors(allErrors.sql, touched.sql, Boolean(submitted.sql)),
     vector: visibleErrors(allErrors.vector, touched.vector, Boolean(submitted.vector)),
+    otel: visibleErrors(allErrors.otel, touched.otel, Boolean(submitted.otel)),
   }
   const invalidPillar = STORAGE_PILLARS.find((p) => changes[p] > 0 && Object.keys(allErrors[p]).length > 0) ?? null
-  return { current, allErrors, errors, changes, changeCount: changes.sql + changes.vector, invalidCount: errorCount(errors, changes), rawInvalidCount: errorCount(allErrors, changes), invalidPillar }
+  return { current, allErrors, errors, changes, changeCount: changes.sql + changes.vector + changes.otel, invalidCount: errorCount(errors, changes), rawInvalidCount: errorCount(allErrors, changes), invalidPillar }
 }
 
 export function useSystemStorageController() {
