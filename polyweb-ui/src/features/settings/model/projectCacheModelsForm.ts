@@ -1,33 +1,14 @@
 /** Pure option lists, validation, diffing, and request builders for project cache model overrides. */
 import {
-  CLASSIFIER_BACKENDS, PROJECT_CACHE_MODEL_SLOTS, RERANK_BACKEND_OPTIONS, RERANK_BACKENDS,
-  classifierBackendLabel, classifierOptions, rerankBackendLabel,
-  type ClassifierBackendKind, type ProjectCacheModelOverrides, type ProjectCacheModelProbeRequest, type ProjectCacheModelSlot,
-  type ProjectCacheModelsResponse, type ProjectCacheModelsSystemDefaults, type ProjectCacheModelsUpdate, type RerankBackendKind,
+  PROJECT_CACHE_MODEL_SLOTS,
+  type ProjectCacheModelOverrides, type ProjectCacheModelProbeRequest, type ProjectCacheModelSlot,
+  type ProjectCacheModelsResponse, type ProjectCacheModelsUpdate,
 } from "@/domains/cache"
 import { ENDPOINT_URL_ERROR, isValidEndpointUrl } from "@/shared/lib/endpointUrl"
-import type { SelectOption } from "@/shared/ui/select"
-
-/** Select value that maps to a null backend: the project inherits the system model. */
-export const INHERIT = "inherit"
 
 export interface ModelSecretDrafts { values: Record<ProjectCacheModelSlot, string>; clear: Record<ProjectCacheModelSlot, boolean> }
 export const EMPTY_MODEL_SECRETS: ModelSecretDrafts = { values: { rerank: "", classifier: "" }, clear: { rerank: false, classifier: false } }
 export type ModelFieldErrors = Partial<Record<`${ProjectCacheModelSlot}_base_url`, string>>
-
-export const rerankProviderOptions = (defaults: ProjectCacheModelsSystemDefaults): SelectOption[] => [
-  { value: INHERIT, label: `Inherit system (${rerankBackendLabel(defaults.rerank_backend)})`, description: "Follow the system reranker" },
-  ...RERANK_BACKEND_OPTIONS,
-]
-export const classifierProviderOptions = (defaults: ProjectCacheModelsSystemDefaults, current: ClassifierBackendKind | null): SelectOption[] => [
-  { value: INHERIT, label: `Inherit system (${classifierBackendLabel(defaults.classifier_backend)})`, description: "Follow the system classifier" },
-  ...classifierOptions(current),
-]
-const pick = <T extends string>(allowed: readonly T[], value: string): T | null | undefined =>
-  value === INHERIT ? null : allowed.find((item) => item === value)
-/** The backend a provider select value stands for: null for inherit, undefined for an unknown value. */
-export const pickRerankBackend = (value: string): RerankBackendKind | null | undefined => pick(RERANK_BACKENDS, value)
-export const pickClassifierBackend = (value: string): ClassifierBackendKind | null | undefined => pick(CLASSIFIER_BACKENDS, value)
 
 /** Whether the slot overrides the system with an HTTP endpoint (URL, model, key, probe apply). */
 export function usesEndpoint(config: ProjectCacheModelOverrides, slot: ProjectCacheModelSlot): boolean {
@@ -35,17 +16,8 @@ export function usesEndpoint(config: ProjectCacheModelOverrides, slot: ProjectCa
   return config.classifier_backend === "systemone_http"
 }
 
-/** "OpenAI-compatible · mongodb/rerank-3-lite", "Disabled", or "Heuristic". */
-export function systemDefaultSummary(defaults: ProjectCacheModelsSystemDefaults, slot: ProjectCacheModelSlot): string {
-  const backend = slot === "rerank" ? defaults.rerank_backend : defaults.classifier_backend
-  const label = slot === "rerank" ? rerankBackendLabel(defaults.rerank_backend) : classifierBackendLabel(defaults.classifier_backend)
-  const hasEndpoint = backend !== "none" && backend !== "heuristic" && backend !== "systemone_mock"
-  const model = slot === "rerank" ? defaults.rerank_model : defaults.classifier_model
-  return hasEndpoint && model ? `${label} · ${model}` : label
-}
-
 /** The overrides as saved: an inherited, disabled, or heuristic slot carries no URL or model. */
-export function normalizeOverrides(config: ProjectCacheModelOverrides): ProjectCacheModelOverrides {
+function normalizeOverrides(config: ProjectCacheModelOverrides): ProjectCacheModelOverrides {
   const rerank = usesEndpoint(config, "rerank"), classifier = usesEndpoint(config, "classifier")
   const clean = (value: string | null, keep: boolean) => (keep ? value?.trim() || null : null)
   return {
