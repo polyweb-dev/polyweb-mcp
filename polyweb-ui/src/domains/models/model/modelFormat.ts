@@ -1,7 +1,8 @@
-/** Display copy and formatters for capability bindings. */
-import type { ActiveCapability, DeploymentMode, DiscoveredModel, ModelProtocol } from "./modelsTypes"
+/** Display copy and formatters for capability bindings and discovered model catalogs. */
+import type { ActiveCapability, CapabilityBinding, DeploymentMode, DiscoveredModel, ModelProtocol } from "./modelsTypes"
+import { isBindingActive } from "./bindingDraft"
 
-interface ModeCopy { label: string; description: string; examples: string }
+export interface ModeCopy { label: string; description: string; examples: string }
 /** How each deployment mode reads to an operator; the providers themselves come from the backend. */
 export const DEPLOYMENT_MODE_COPY: Record<DeploymentMode, ModeCopy> = {
   cloud: { label: "Bring your own key", description: "Use your own API key with a hosted provider", examples: "Hosted APIs such as OpenRouter, Gemini, OpenAI, Cohere" },
@@ -10,7 +11,7 @@ export const DEPLOYMENT_MODE_COPY: Record<DeploymentMode, ModeCopy> = {
   custom: { label: "Custom endpoint", description: "Any OpenAI-compatible or Decisions-compatible URL", examples: "Enterprise gateways and proxies" },
 }
 
-interface CapabilityCopy { label: string; title: string; description: string; offNote: string }
+export interface CapabilityCopy { label: string; title: string; description: string; offNote: string }
 export const CAPABILITY_COPY: Record<ActiveCapability, CapabilityCopy> = {
   embedding: {
     label: "Embeddings", title: "Embedding model", description: "Dense query encoder for semantic and hybrid cache recall",
@@ -32,12 +33,21 @@ const PROTOCOL_LABELS: Record<ModelProtocol, string> = {
 }
 export const protocolLabel = (protocol: ModelProtocol): string => PROTOCOL_LABELS[protocol]
 
+/** "OpenRouter · baai/bge-m3", "Heuristic", or "Off". */
+export function bindingSummary(binding: CapabilityBinding | null, presetLabel: string | null): string {
+  if (binding === null || !binding.enabled || binding.backend === "none") return "Off"
+  if (!isBindingActive(binding)) return protocolLabel(binding.backend)
+  const provider = presetLabel ?? protocolLabel(binding.backend)
+  return binding.model ? `${provider} · ${binding.model}` : provider
+}
+
 function compactCount(n: number): string {
   if (n >= 1_000_000) return `${Number((n / 1_000_000).toFixed(1))}M`
   if (n >= 1000) return `${Math.round(n / 1000)}K`
   return String(n)
 }
 
+/** "$0.02 / 1M input" for the first reported price, or null. */
 function formatPricing(pricing: Record<string, string> | null): string | null {
   if (!pricing) return null
   let sawZero = false
@@ -52,6 +62,7 @@ function formatPricing(pricing: Record<string, string> | null): string | null {
   return sawZero ? "Free" : null
 }
 
+/** Short metadata facts for a model card: context window, vector size, and price when the provider reports them. */
 export function modelFacts(model: DiscoveredModel): string[] {
   const facts: string[] = []
   if (model.context_length !== null) facts.push(`${compactCount(model.context_length)} context`)
@@ -61,6 +72,7 @@ export function modelFacts(model: DiscoveredModel): string[] {
   return facts
 }
 
+/** Models whose id, name, or description contain every word of the query. */
 export function filterModels(models: readonly DiscoveredModel[], query: string): DiscoveredModel[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   if (words.length === 0) return [...models]
@@ -70,6 +82,7 @@ export function filterModels(models: readonly DiscoveredModel[], query: string):
   })
 }
 
+/** Operator-facing text for a failed discovery, modeled on an endpoint rejection. */
 export function discoveryErrorText(error: string | null, statusCode: number | null): string {
   if (statusCode === 401 || statusCode === 403) return `Endpoint rejected the request (${statusCode}). Add an API key or adjust the server's auth settings`
   if (statusCode === 404) return "This endpoint does not list models (404). Enter a model ID by hand"

@@ -1,5 +1,5 @@
 /** Wire fixtures for the Model & Intelligence Registry endpoints. */
-import type { CapabilityBinding, ModelProviderPreset, SystemModelsConfigResponse } from "@/domains/models"
+import type { CapabilityBinding, ModelProviderPreset, ProjectModelsConfig, SystemModelsConfigResponse } from "@/domains/models"
 
 export function bindingFixture(overrides: Partial<CapabilityBinding> = {}): CapabilityBinding {
   return {
@@ -17,6 +17,7 @@ function presetFixture(overrides: Partial<ModelProviderPreset> & Pick<ModelProvi
   }
 }
 
+/** A slice of the backend catalog: cloud, local, self-hosted, and custom providers. */
 export const PRESETS_FIXTURE: ModelProviderPreset[] = [
   presetFixture({
     id: "openrouter", label: "OpenRouter", default_base_url: "https://openrouter.ai", capability_base_urls: { decisions: "https://openrouter.ai" }, discovery_strategy: "openrouter_models",
@@ -46,6 +47,16 @@ export function systemModelsFixture(overrides: Partial<SystemModelsConfigRespons
   }
 }
 
+export function projectModelsFixture(projectId: string, overrides: Partial<ProjectModelsConfig> = {}): ProjectModelsConfig {
+  const sys = systemModelsFixture()
+  const system = {
+    revision: sys.revision, vault_revision: sys.vault_revision, embedding: sys.embedding, rerank: sys.rerank,
+    decisions: sys.decisions, llm: sys.llm, allow_private_endpoints: sys.allow_private_endpoints, embedding_fingerprint: sys.embedding_fingerprint,
+  }
+  return { project_id: projectId, revision: 4, vault_revision: 0, embedding: null, rerank: null, decisions: null, llm: null, system_defaults: system, ...overrides }
+}
+
+/** A discovery response listing the given models. */
 export function discoveryFixture(models: Array<{ id: string; name?: string; dimensions?: number | null; context_length?: number | null; pricing?: Record<string, string> | null }>, overrides: Record<string, unknown> = {}) {
   return {
     ok: true, provider_preset: "openrouter", capability: "embedding", endpoint_url: "https://openrouter.ai/api/v1/embeddings/models", cached: false,
@@ -58,6 +69,7 @@ export function discoveryFixture(models: Array<{ id: string; name?: string; dime
   }
 }
 
+/** A successful connection test response. */
 export function probeFixture(overrides: Record<string, unknown> = {}) {
   return {
     ok: true, capability: "embedding", latency_ms: 42.5, dimensions: 1024, configured_dimensions: 1024, dimension_mismatch: false, score: null,

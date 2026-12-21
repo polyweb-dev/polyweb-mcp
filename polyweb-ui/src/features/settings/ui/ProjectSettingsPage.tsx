@@ -3,6 +3,7 @@ import { LoadingRows } from "@/shared/ui/LoadingRows"
 import { useSearchParams } from "react-router"
 import {
   PROJECT_PERMISSIONS,
+  SYSTEM_PERMISSIONS,
   hasPermission,
   useProjectScope,
   useProjects,
@@ -19,6 +20,7 @@ import {
 import type { ProjectSettingsController } from "../model/useProjectSettingsController"
 import { VISIBLE_SECTIONS } from "../model/visibleSections"
 import { CopySettingsDialog } from "./CopySettingsDialog"
+import { ProjectModelsSection } from "./ProjectModelsSection"
 import { ProjectCachePolicySection } from "./ProjectCachePolicySection"
 import { SettingsSaveBar } from "@/shared/ui/SettingsSaveBar"
 import { SettingsSection } from "./SettingsSection"
@@ -37,17 +39,23 @@ function resolveTab(raw: string | null): SettingsTab {
   return raw === "caching" ? "caching" : "trace"
 }
 
-/** Write, copy, and private-key permissions; copy and keys also need `settings.write`. */
-function resolvePermissions(access: Parameters<typeof hasPermission>[0]) {
+type Access = Parameters<typeof hasPermission>[0]
+
+/**
+ * Write, copy, private-key, and preset-catalog permissions; all need `settings.write`. The model preset
+ * catalog lives on the system models config (`system.settings.read`); without it only a custom endpoint is offered.
+ */
+function resolvePermissions(access: Access, systemAccess: Access) {
   const canWrite = hasPermission(access, PROJECT_PERMISSIONS.settingsWrite)
   return {
     canWrite,
     canCopy: canWrite && hasPermission(access, PROJECT_PERMISSIONS.settingsCopy),
     canManageKeys: canWrite && hasPermission(access, PROJECT_PERMISSIONS.credentialsManagePrivate),
+    canReadPresets: canWrite && hasPermission(systemAccess, SYSTEM_PERMISSIONS.settingsRead),
   }
 }
 
-interface PageAccess { accountId: string; projectId: string; canWrite: boolean; canManageKeys: boolean }
+interface PageAccess { accountId: string; projectId: string; canWrite: boolean; canManageKeys: boolean; canReadPresets: boolean }
 
 /** The loaded sections, or the loading or failure note in their place. */
 function settingsBody(controller: ProjectSettingsController, access: PageAccess, tab: SettingsTab) {
@@ -60,6 +68,9 @@ function settingsBody(controller: ProjectSettingsController, access: PageAccess,
       {settings.status === "ready" && tab === "caching" && (
         <div className="space-y-8 pb-24">
           <ProjectCachePolicySection fields={settings.data.fields} editable={canWrite} controller={controller} />
+          <ProjectModelsSection
+            {...access} settingsRevision={settings.data.projectRevision} onSaved={controller.adoptRevision}
+          />
         </div>
       )}
       {settings.status === "ready" && tab === "trace" && (
@@ -89,11 +100,11 @@ function settingsBody(controller: ProjectSettingsController, access: PageAccess,
  */
 export function ProjectSettingsPage({ accountId }: { accountId: string }) {
   const { projectId, accessState } = useProjectScope()
-  const { projects } = useProjects()
+  const { projects, systemAccess } = useProjects()
   const [searchParams, setSearchParams] = useSearchParams()
   const activeTab = resolveTab(searchParams.get("tab"))
-  const { canWrite, canCopy, canManageKeys } = resolvePermissions(accessState.status === "ready" ? accessState.data : null)
-  const pageAccess: PageAccess = { accountId, projectId, canWrite, canManageKeys }
+  const { canWrite, canCopy, canManageKeys, canReadPresets } = resolvePermissions(accessState.status === "ready" ? accessState.data : null, systemAccess)
+  const pageAccess: PageAccess = { accountId, projectId, canWrite, canManageKeys, canReadPresets }
   const controller = useProjectSettingsController({ accountId, projectId })
   const [copying, setCopying] = useState(false)
   const sources = useMemo(() => projects.filter((project) => project.id !== projectId), [projects, projectId])
