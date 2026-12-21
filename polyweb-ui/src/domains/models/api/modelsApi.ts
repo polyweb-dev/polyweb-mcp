@@ -3,11 +3,12 @@ import { requestJson } from "@/shared/api/client"
 import { asRecord, decodeList, decodeOne, readEnum, readInt, readMembers, readString, type JsonRecord } from "@/shared/api/decode"
 import {
   CAPABILITY_SLOTS, DEPLOYMENT_MODES, MODEL_PROTOCOLS,
-  type CapabilityBinding, type CapabilitySlot, type ModelProtocol, type ModelProviderPreset,
-  type SystemModelsConfig, type SystemModelsConfigResponse, type SystemModelsConfigUpdate,
+  type CapabilityBinding, type CapabilitySlot, type DiscoveredModel, type ModelDiscoveryRequest, type ModelDiscoveryResponse,
+  type ModelProtocol, type ModelProviderPreset, type SystemModelsConfig, type SystemModelsConfigResponse, type SystemModelsConfigUpdate,
 } from "../model/modelsTypes"
 
 const SYSTEM_CONFIG_PATH = "/api/v1/system/models/config"
+const SYSTEM_DISCOVER_PATH = "/api/v1/system/models/discover"
 type Read<T> = T | undefined
 const req = <T>(v: T | null): Read<T> => (v === null ? undefined : v)
 const readBool = (r: JsonRecord, k: string): Read<boolean> => (typeof r[k] === "boolean" ? r[k] : undefined)
@@ -22,6 +23,12 @@ const optPosInt = (r: JsonRecord, k: string): Read<number | null> => opt(r, k, (
 function decodeShape<T extends object>(raw: unknown, build: (r: JsonRecord) => { [K in keyof T]: Read<T[K]> }): T | null {
   const row = asRecord(raw), out = row ? build(row) : null
   return out && !Object.values(out).includes(undefined) ? (out as T) : null
+}
+
+function decodeStringMap(raw: unknown): Record<string, string> | null {
+  const r = asRecord(raw)
+  if (r === null) return null
+  return Object.fromEntries(Object.entries(r).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
 }
 
 function decodeProtocolMap(raw: unknown): Partial<Record<CapabilitySlot, ModelProtocol>> {
@@ -73,10 +80,30 @@ function decodeSystemResponse(raw: unknown): SystemModelsConfigResponse | null {
   return { ...config, presets: decodeList(row.presets, decodePreset, "model presets") }
 }
 
+const decodeModel = (raw: unknown): DiscoveredModel | null => decodeShape<DiscoveredModel>(raw, (r) => ({
+  id: req(readString(r, "id")), name: req(readString(r, "name")), provider: req(readString(r, "provider")), description: optStr(r, "description"),
+  context_length: optPosInt(r, "context_length"), dimensions: optPosInt(r, "dimensions"), pricing: r.pricing == null ? null : req(decodeStringMap(r.pricing)),
+  capabilities: readMembers(r, "capabilities", CAPABILITY_SLOTS), raw_id: req(readString(r, "raw_id")),
+}))
+
+function decodeDiscovery(raw: unknown): ModelDiscoveryResponse | null {
+  const row = asRecord(raw)
+  if (row === null || !Array.isArray(row.models)) return null
+  const models = decodeList(row.models, decodeModel, "discovered models")
+  return decodeShape<ModelDiscoveryResponse>(raw, (r) => ({
+    ok: readBool(r, "ok"), models, provider_preset: req(readString(r, "provider_preset")), capability: req(readEnum(r, "capability", CAPABILITY_SLOTS)),
+    endpoint_url: optStr(r, "endpoint_url"), cached: readBool(r, "cached"), fetched_at: req(readString(r, "fetched_at")),
+    manual_entry_allowed: readBool(r, "manual_entry_allowed"), error: optStr(r, "error"), status_code: optPosInt(r, "status_code"),
+  }))
+}
+
 const send = async <T>(path: string, decode: (raw: unknown) => T | null, label: string, init: RequestInit = {}): Promise<T> =>
   decodeOne(await requestJson<unknown>(path, init), decode, label)
+const json = (method: "PUT" | "POST", body: unknown, signal?: AbortSignal): RequestInit => ({ method, body: JSON.stringify(body), ...(signal ? { signal } : {}) })
 
 export const getSystemModelsConfig = (signal?: AbortSignal): Promise<SystemModelsConfigResponse> =>
   send(SYSTEM_CONFIG_PATH, decodeSystemResponse, "system models config", signal ? { signal } : {})
 export const updateSystemModelsConfig = (update: SystemModelsConfigUpdate): Promise<SystemModelsConfigResponse> =>
-  send(SYSTEM_CONFIG_PATH, decodeSystemResponse, "system models config", { method: "PUT", body: JSON.stringify(update) })
+  send(SYSTEM_CONFIG_PATH, decodeSystemResponse, "system models config", json("PUT", update))
+export const discoverModels = (request: ModelDiscoveryRequest, signal?: AbortSignal): Promise<ModelDiscoveryResponse> =>
+  send(SYSTEM_DISCOVER_PATH, decodeDiscovery, "model discovery", json("POST", request, signal))

@@ -87,3 +87,38 @@ export type SystemModelsConfigUpdate = {
   expected_revision: number
   allow_private_endpoints?: boolean
 } & Partial<Record<ActiveCapability, CapabilityBindingUpdate>>
+
+export interface ModelDiscoveryRequest {
+  capability: CapabilitySlot
+  provider_preset: string
+  deployment_mode: DeploymentMode
+  base_url?: string | null
+  api_key?: string
+  refresh?: boolean
+  project_id?: string | null
+}
+
+export interface DiscoveredModel {
+  id: string
+  name: string
+  provider: string
+  description: string | null
+  context_length: number | null
+  dimensions: number | null
+  pricing: Record<string, string> | null
+  capabilities: CapabilitySlot[]
+  raw_id: string
+}
+
+export interface ModelDiscoveryResponse {
+  ok: boolean
+  models: DiscoveredModel[]
+  provider_preset: string
+  capability: CapabilitySlot
+  endpoint_url: string | null
+  cached: boolean
+  fetched_at: string
+  manual_entry_allowed: boolean
+  error: string | null
+  status_code: number | null
+}
