@@ -371,8 +371,6 @@ class ClassificationResult(_CacheBaseModel):
 
 
 class RemoteClassificationResult(ClassificationResult):
-    """Typed remote HTTP decisions classification outcome with inference telemetry."""
-
     inference_ms: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     cacheable_score: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
     model: str | None = None

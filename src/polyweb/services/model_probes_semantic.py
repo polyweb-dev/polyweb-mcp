@@ -373,19 +373,17 @@ async def _probe_systemone_decisions(
     try:
         if choices and isinstance(clf, cc.GeminiDecisionsAdapter):
             chosen, conf, model = await clf.decide_choice(probe_query, choices)
-            raw = {"selection": {"choice": chosen, "confidence": conf}, "model": model}
-            dec = scrub_decision_mapping(raw, (api_key,))
-            txt = f"Decisions probe succeeded (choice={chosen[:256]})."
-            msg = scrub_probe_text(txt, (api_key,))
+            sel, k = {"choice": chosen, "confidence": conf}, (api_key,)
+            dec = scrub_decision_mapping({"selection": sel, "model": model}, k)
+            msg = scrub_probe_text(f"Decisions probe succeeded (choice={chosen[:256]}).", k)
             return _ProbeOutcome(ok=True, score=_unit_score(conf), decision=dec, details=msg)
         res = await clf.classify(probe_query, policy=cm.EffectiveCachePolicy())
     except (httpx.HTTPError, OSError, ValueError, RuntimeError) as exc:
         return _ProbeOutcome(ok=False, error=_format_probe_exception(exc, "Decisions"))
     finally:
         await clf.aclose()
-    is_remote = isinstance(res, cc.RemoteClassificationResult)
-    c_score = res.cacheable_score if is_remote else None
-    raw_model = res.model if is_remote else draft.model
+    c_score = res.cacheable_score if isinstance(res, cc.RemoteClassificationResult) else None
+    raw_model = res.model if isinstance(res, cc.RemoteClassificationResult) else draft.model
     raw_dec = {
         "category": res.category.value,
         "sub_category": res.sub_category,

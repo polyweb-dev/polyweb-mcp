@@ -438,10 +438,51 @@ async def test_gemini_decisions_adapter_fail_closed_errors():
             200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(obj)}]}}]}
         )
 
+    class _Stream(httpx.AsyncByteStream):
+        def __init__(self, chunks: list[bytes]) -> None:
+            self._chunks = chunks
+
+        async def __aiter__(self):
+            for c in self._chunks:
+                yield c
+
+    stream_ok = json.dumps(
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": json.dumps(
+                                    {
+                                        "volatility": "evergreen",
+                                        "cacheable": True,
+                                        "confidence": 0.9,
+                                        "sub_category": "encyclopedic",
+                                    }
+                                )
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    ).encode()
+    async with _client(
+        lambda _: httpx.Response(200, stream=_Stream([stream_ok[:16], stream_ok[16:]]))
+    ) as http:
+        res_s = await GeminiDecisionsAdapter(api_key=g_secret, client=http).classify("what is pi")
+        assert res_s.category is _T.EVERGREEN and res_s.cacheable is True
+
     bad_responses = [
         httpx.Response(302, headers={"location": "https://evil.example"}),
         httpx.Response(200, headers={"content-encoding": "gzip"}, stream=httpx.ByteStream(b"{}")),
+        httpx.Response(200, headers={"content-length": str(300 * 1024)}, stream=_Stream([b"{}"])),
+        httpx.Response(
+            200, stream=_Stream([b"{" + b" " * (150 * 1024), b" " * (150 * 1024) + b"}"])
+        ),
         httpx.Response(200, content=b"{" + b" " * (300 * 1024) + b"}"),
+        httpx.Response(200, json=[]),
         httpx.Response(200, json={"candidates": []}),
         httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "not-json"}]}}]}),
         _gem_resp(

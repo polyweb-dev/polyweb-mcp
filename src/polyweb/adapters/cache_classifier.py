@@ -470,35 +470,38 @@ def _resolve_gemini_endpoint(base_url: str, model: str, *, allow_private: bool) 
     return f"{origin}{path}{pfx}{mdl}/{m}:generateContent", m
 
 
-async def _read_gemini_output(resp: httpx.Response) -> tuple[dict[str, object], object]:
+async def _read_gemini_bytes(resp: httpx.Response) -> bytes:
     _check_response_status(resp, "Gemini decisions")
     if (resp.headers.get("content-encoding") or "").strip().lower() not in ("", "identity"):
         raise ValueError("Gemini decisions returned unsupported content encoding")
-    lim = _MAX_GEMINI_BODY_BYTES
-    cl = (resp.headers.get("content-length") or "").strip()
-    buf = bytearray(resp.content) if resp.is_stream_consumed else bytearray()
-    if cl.isdigit() and int(cl) > lim:
+    lim, cl = _MAX_GEMINI_BODY_BYTES, (resp.headers.get("content-length") or "").strip()
+    if (cl.isdigit() and int(cl) > lim) or (resp.is_stream_consumed and len(resp.content) > lim):
         raise ValueError("Gemini decisions response exceeded size limit")
-    if not resp.is_stream_consumed:
-        async for chunk in resp.aiter_raw():
-            if len(buf) + len(chunk) > lim:
-                raise ValueError("Gemini decisions response exceeded size limit")
-            buf.extend(chunk)
-    if len(buf) > lim:
-        raise ValueError("Gemini decisions response exceeded size limit")
-    body: object = json.loads(buf.decode("utf-8"))
+    if resp.is_stream_consumed:
+        return resp.content
+    buf = bytearray()
+    async for chunk in resp.aiter_raw():
+        if len(buf) + len(chunk) > lim:
+            raise ValueError("Gemini decisions response exceeded size limit")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _parse_gemini_body(raw: bytes) -> tuple[dict[str, object], object]:
+    body: object = json.loads(raw.decode("utf-8"))
     cands = body.get("candidates") if isinstance(body, Mapping) else None
-    c0 = cands[0] if isinstance(cands, list) and cands and isinstance(cands[0], Mapping) else None
-    parts = c0["content"].get("parts") if c0 and isinstance(c0.get("content"), Mapping) else None
+    c0 = cands[0] if isinstance(cands, list) and cands else None
+    content = c0.get("content") if isinstance(c0, Mapping) else None
+    parts = content.get("parts") if isinstance(content, Mapping) else None
     if not isinstance(parts, list) or not parts:
         raise ValueError("Gemini decisions response missing candidate parts")
     raw_t = [p.get("text") for p in parts if isinstance(p, Mapping) and not p.get("thought")]
     txt = "".join(t for t in raw_t if isinstance(t, str)).strip()
-    raw_parsed: object = json.loads(txt) if txt else None
-    if not isinstance(raw_parsed, Mapping):
+    parsed: object = json.loads(txt) if txt else None
+    if not isinstance(parsed, Mapping):
         raise ValueError("Gemini decisions candidate contained invalid JSON output")
     mv = body.get("modelVersion") if isinstance(body, Mapping) else None
-    return {str(k): v for k, v in raw_parsed.items()}, mv
+    return {str(k): v for k, v in parsed.items()}, mv
 
 
 class GeminiDecisionsAdapter:
@@ -553,7 +556,7 @@ class GeminiDecisionsAdapter:
         t0 = time.perf_counter()
         resp = await self._client.send(req, auth=None, follow_redirects=False, stream=True)
         try:
-            parsed, raw_m = await _read_gemini_output(resp)
+            parsed, raw_m = _parse_gemini_body(await _read_gemini_bytes(resp))
         finally:
             await resp.aclose()
         return parsed, raw_m, round(max(0.0, (time.perf_counter() - t0) * 1000.0), 3)

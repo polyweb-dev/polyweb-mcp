@@ -122,3 +122,24 @@ async def test_gemini_decisions_adapter_and_discovery_against_mock(mock_server: 
             json={"model": "gemini-2.5-flash", "messages": [{"role": "user", "content": "hi"}]},
         )
         assert r_c.status_code == 200 and r_c.json()["choices"][0]["message"]["content"] == "ok"
+        assert (
+            await client.get("/v1beta/models", headers={"Host": hdrs["Host"]})
+        ).status_code == 401
+        r_404 = await client.post(
+            "/v1beta/models/gemini-2.5-flash:unknown",
+            headers={"Host": hdrs["Host"], "x-goog-api-key": "k"},
+            json={},
+        )
+        assert r_404.status_code == 404
+        r_bad = await client.post(
+            "/v1beta/models/gemini-2.5-flash:generateContent",
+            headers={"Host": hdrs["Host"], "x-goog-api-key": "k"},
+            content=b"not-json",
+        )
+        assert r_bad.status_code == 400
+        r_emp = await client.post(
+            "/v1beta/models/gemini-2.5-flash:generateContent",
+            headers={"Host": hdrs["Host"], "x-goog-api-key": "k"},
+            json={},
+        )
+        assert r_emp.status_code == 400
