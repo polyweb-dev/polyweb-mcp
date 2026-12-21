@@ -47,7 +47,7 @@ export function SystemModelsPage() {
       />
       {renderStatus(ctrl)}
       {ctrl.view !== null && (
-        <div className="space-y-6 pb-24">
+        <div className="space-y-6 pb-4">
           <CapabilityTabs value={tab} drafts={ctrl.view.drafts} onChange={setTab}>
             <CapabilityPanel ctrl={ctrl} capability={tab} />
           </CapabilityTabs>

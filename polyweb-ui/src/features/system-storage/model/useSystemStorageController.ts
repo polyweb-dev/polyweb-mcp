@@ -87,6 +87,8 @@ export function useSystemStorageController() {
   const [touched, setTouched] = useState<TouchedMap>({})
   const [submitted, setSubmitted] = useState<SubmittedMap>({})
   const [status, setStatus] = useState(INIT_STATUS)
+  // Bumped on an explicit Refresh or a saved vector pillar only, so a SQL or OTel save never resets the composed cache policy draft.
+  const [cacheReloadToken, setCacheReloadToken] = useState(0)
   const mountedRef = useRef(true), reloadSeqRef = useRef(0)
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
 
@@ -118,6 +120,7 @@ export function useSystemStorageController() {
     const current = () => mountedRef.current && reloadSeqRef.current === seq
     void reloadResource().then(() => { if (current()) setSaved(null) }).finally(() => { if (current()) patchStatus({ refreshing: false }) })
   }, [patchStatus, reloadResource, resetDraft])
+  const refresh = () => { reload(); setCacheReloadToken((prev) => prev + 1) }
 
   const ifMounted = (fn: () => void) => { if (mountedRef.current) fn() }
   const save = async () => {
@@ -130,11 +133,11 @@ export function useSystemStorageController() {
     patchStatus({ saving: true, conflict: false, error: null, notice: null })
     try {
       const updated = await updateStorageConfig(update)
-      ifMounted(() => { setSaved(updated); resetDraft(); patchStatus({ notice: savedNotice(updated) }) })
+      ifMounted(() => { setSaved(updated); resetDraft(); patchStatus({ notice: savedNotice(updated) }); if (update.vector !== undefined) setCacheReloadToken((prev) => prev + 1) })
     } catch (err) { ifMounted(() => patchStatus(saveError(err))) } finally { ifMounted(() => patchStatus({ saving: false })) }
   }
   const discard = () => { resetDraft(); patchStatus({ conflict: false, error: null, notice: null }) }
 
-  return { resource, loaded, allowPrivateEndpoints, ...view, probes, ...status, busy, patch, touch, testConnection, reload, save: () => void save(), discard }
+  return { resource, loaded, allowPrivateEndpoints, ...view, probes, ...status, busy, cacheReloadToken, patch, touch, testConnection, reload, refresh, save: () => void save(), discard }
 }
 export type SystemStorageController = ReturnType<typeof useSystemStorageController>

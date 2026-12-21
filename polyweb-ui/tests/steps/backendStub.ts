@@ -3019,7 +3019,7 @@ export async function installBackendStub(page: Page): Promise<void> {
     vault_revision: 1, lookup_timeout_ms: 500, max_cache_bytes: 536_870_912, max_entries: 50_000, cleanup_interval_seconds: 300,
   }
   const sysCacheBody = () => ({
-    revision: sysCacheRev, config: sysCacheCfg, embedding_fingerprint: null, namespace_reset_notice: false,
+    revision: sysCacheRev, config: sysCacheCfg, embedding_fingerprint: null, namespace_reset_notice: false, allow_private_endpoints: false,
     secrets: { qdrant_configured: false, embedding_configured: false, rerank_configured: false, classifier_configured: false },
   })
   await page.route((url) => url.pathname.startsWith("/api/v1/system/cache/"), (route) => {
@@ -3043,6 +3043,29 @@ export async function installBackendStub(page: Page): Promise<void> {
       return json(route, { expired_removed: 0, evicted_removed: 0, purged_removed: 0, vector_removed: 0, freed_bytes: 0, remaining_entries: 0, remaining_bytes: 0, ran_at: FIXED_AT })
     }
     return route.fallback()
+  })
+
+  // System storage config (System > Storage page): read-only snapshot; the page edits nothing in BDD.
+  await page.route((url) => url.pathname === "/api/v1/system/storage/config", (route) => {
+    if (route.request().method() !== "GET") return route.fallback()
+    return json(route, {
+      revision: 1,
+      cache_revision: sysCacheRev,
+      allow_private_endpoints: false,
+      sql: {
+        engine: "sqlite", deployment_mode: "local", host: null, port: null, database: "polyweb.db", username: null, ssl_mode: "disable", pool_size: 10,
+        connect_timeout_seconds: 10, password_configured: false, active_engine: "sqlite", configured_engine: "sqlite", restart_required: false, redacted_dsn: "sqlite:///polyweb.db",
+      },
+      vector: {
+        engine: "sqlite", deployment_mode: "local", endpoint_url: null, collection_name: "polyweb_semantic_cache", tls_verify: true, timeout_seconds: 5,
+        embedding_fingerprint: null, effective_collection_name: null, api_key_configured: false,
+        available_engines: [{ engine: "sqlite", label: "Embedded SQLite", status: "supported", supports_local: true, supports_cloud: false, requires_endpoint: false, description: "Local SQLite vectors." }],
+      },
+      otel: {
+        mode: "local", deployment_mode: "local", endpoint_url: null, protocol: "otlp_http", sampling_ratio: 1, default_trace_capture: "full", retention_days: 30,
+        batch_export_interval_ms: 5000, api_key_configured: false, auth_headers_configured: false,
+      },
+    })
   })
 
   // System models stub (System > Models page and the project overrides' preset catalog).

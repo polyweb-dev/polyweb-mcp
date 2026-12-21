@@ -79,6 +79,26 @@ Then("project {word} cache settings show {string} and {string}", async ({ page }
   await expect(page.getByRole("spinbutton", { name: "Cache lifetime (seconds)", exact: true })).toHaveValue(ttl)
 })
 
+Then("the page explains that cache settings moved to Storage and Models", async ({ page }) => {
+  const notice = page.getByRole("status", { name: "Cache settings moved", exact: true })
+  await expect(notice).toContainText("retrieval policy, and capacity now live here in Storage")
+  await expect(notice.getByRole("link", { name: "Models", exact: true })).toHaveAttribute("href", "/system/models")
+  expect(new URL(page.url()).searchParams.get("migrated")).toBe("cache")
+})
+
+Then("the retrieval prerequisites show {string} and a disabled embedding model linked to Models", async ({ page }, vector: string) => {
+  const prerequisites = page.getByRole("list", { name: "Retrieval prerequisites", exact: true })
+  await expect(prerequisites.getByText(vector, { exact: true })).toBeVisible({ timeout: 15_000 })
+  await expect(prerequisites.getByRole("link", { name: "Embedding model: Disabled. Open Models", exact: true })).toHaveAttribute("href", "/system/models")
+})
+
+When("I save the cache policy", async ({ page }) => {
+  const pending = page.getByRole("region", { name: "Unsaved cache policy changes", exact: true })
+  await expect(pending).toContainText("1 unsaved change")
+  await pending.getByRole("button", { name: "Save cache policy", exact: true }).click()
+  await expect(pending).toHaveCount(0)
+})
+
 When("a non-admin member visits {string}", async ({ page }, path: string) => {
   setProjectStubAccount("member@example.com", [], USER_ID)
   setStubbedSystemPermissions([])
@@ -95,7 +115,8 @@ Then("the member is redirected away from {string} without system cache controls"
     expect(pathname).toMatch(/^\/(projects|p\/[0-9a-f-]+)$/)
   }).toPass({ timeout: 10_000 })
   await expect(page.getByRole("link", { name: "Cache", exact: true })).toHaveCount(0)
-  await expect(page.getByRole("region", { name: "Vector storage", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("link", { name: "Storage", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("region", { name: "Cache retrieval policy", exact: true })).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Save changes", exact: true })).toHaveCount(0)
   expect(systemCacheConfigGetCount()).toBe(0)
 })

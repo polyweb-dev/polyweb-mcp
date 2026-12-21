@@ -66,9 +66,10 @@ const GLOBAL_NAV_PATHS = new Set([
   "/system/quotas",
   "/system/models",
   "/system/storage",
-  "/system/cache",
   "/system/updates",
 ]);
+// System pages that hold the former Cache settings: retrieval policy and capacity in Storage, shared models in Models.
+const SYSTEM_CACHE_SURFACES = ["/system/storage", "/system/models"] as const;
 const SETTINGS_NAV = 'nav[aria-label="Settings"]';
 
 type AuthRouteState = "login-ready" | "login-pending" | "register" | "authenticated";
@@ -81,7 +82,7 @@ type NavConsistency = {
 type CacheNavState = {
   pathname: string;
   tab: string | null;
-  hasSystemCacheLink: boolean;
+  hasSystemCacheLinks: boolean;
   usageHref: string | null;
   settingsHref: string | null;
 };
@@ -208,14 +209,14 @@ function findProjectRoot(doc: Document, win: Window, pathname: string): string |
 function inspectCacheNav(doc: Document, win: Window): CacheNavState {
   const pathname = normalizePath(win.location.pathname);
   const tab = new URLSearchParams(win.location.search).get("tab");
-  const hasSystemCacheLink =
-    findVisibleNavLink(doc, win, `#primary-sidebar ${SETTINGS_NAV} a[href]`, "/system/cache") !==
+  const hasSystemCacheLinks =
+    findVisibleNavLink(doc, win, `#primary-sidebar ${SETTINGS_NAV} a[href]`, "/system/models") !==
     null;
   const projectRoot = findProjectRoot(doc, win, pathname);
   return {
     pathname,
     tab,
-    hasSystemCacheLink,
+    hasSystemCacheLinks,
     usageHref: projectRoot ? `${projectRoot}/usage` : null,
     settingsHref: projectRoot ? `${projectRoot}/settings` : null,
   };
@@ -385,17 +386,17 @@ const dismissOpenModal: ActionGenerator<ActionTemplate> = actions(() =>
   modalHealth.current.openDialogs > 0 ? [{ PressKey: { code: 27 } }] : [],
 );
 
-const openSystemCachePage = registerCustomAction(
-  "openSystemCachePage",
-  async (document, window) => {
-    const cacheSelector = `#primary-sidebar ${SETTINGS_NAV} a[href]`;
-    let link = findVisibleNavLink(document, window, cacheSelector, "/system/cache");
+const openSystemCacheSurface = registerCustomAction(
+  "openSystemCacheSurface",
+  async (document, window, path: string) => {
+    const settingsSelector = `#primary-sidebar ${SETTINGS_NAV} a[href]`;
+    let link = findVisibleNavLink(document, window, settingsSelector, path);
     if (!link) {
-      // Outside Settings the cache page sits behind the sidebar's Settings link.
+      // Outside Settings the system pages sit behind the sidebar's Settings link.
       const settings = findVisibleNavLink(document, window, "#primary-sidebar a[href]", "/account");
       if (settings) {
         settings.click();
-        link = await waitFor(() => findVisibleNavLink(document, window, cacheSelector, "/system/cache"));
+        link = await waitFor(() => findVisibleNavLink(document, window, settingsSelector, path));
       }
     }
     if (link) link.click();
@@ -431,8 +432,10 @@ const visitCachingSurfaces: ActionGenerator<ActionTemplate> = actions(() => {
   if (modalHealth.current.openDialogs > 0 || loadingActive.current) return [];
   const nav = cacheNav.current;
   const targets: ActionTemplate[] = [];
-  if (nav.hasSystemCacheLink && nav.pathname !== "/system/cache") {
-    targets.push(openSystemCachePage());
+  if (nav.hasSystemCacheLinks) {
+    for (const path of SYSTEM_CACHE_SURFACES) {
+      if (nav.pathname !== path) targets.push(openSystemCacheSurface(path));
+    }
   }
   if (nav.usageHref !== null && nav.pathname !== nav.usageHref) {
     targets.push(openProjectCachingTab(nav.usageHref, ""));

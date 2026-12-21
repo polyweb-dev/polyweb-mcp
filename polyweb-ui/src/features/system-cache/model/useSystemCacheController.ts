@@ -34,7 +34,7 @@ const saveError = (err: unknown): Partial<typeof INIT_STATUS> =>
     ? { conflict: true }
     : { error: isForbidden(err) ? "You do not have permission to change cache infrastructure" : humanizeCacheText(errorMessage(err, "Could not save cache infrastructure")) }
 
-const savedNotice = (reset: boolean): string => (reset ? "Cache infrastructure saved. A new vector namespace is active for the updated embedding model" : "Cache infrastructure saved")
+const savedNotice = (reset: boolean, savedMessage: string): string => (reset ? `${savedMessage}. A new vector namespace is active for the updated embedding model` : savedMessage)
 const resolveLoaded = (saved: CacheSystemConfigResponse | null, res: { status: string; data?: CacheSystemConfigResponse }) => saved ?? (res.status === "ready" ? (res.data ?? null) : null)
 function applyNumericText(prev: EditState, base: SystemCacheConfig, key: NumericFieldKey, text: string): EditState {
   const parsed = parseNumericField(key, text)
@@ -61,7 +61,7 @@ async function submitConfigSave(ctx: { loaded: CacheSystemConfigResponse | null;
   } catch (err) { if (ctx.mountedRef.current) ctx.patchStatus(saveError(err)) } finally { if (ctx.mountedRef.current) ctx.patchStatus({ saving: false }) }
 }
 
-export function useSystemCacheController() {
+export function useSystemCacheController(savedMessage = "Cache infrastructure saved") {
   const resource = useScopedResource({ scopeKey: "system:cache:config", load: getSystemCacheConfig })
   const { reload: reloadResource } = resource
   const [saved, setSaved] = useState<CacheSystemConfigResponse | null>(null)
@@ -100,7 +100,7 @@ export function useSystemCacheController() {
 
   const save = () => submitConfigSave({
     loaded, view, secrets: edit.secrets, busy, mountedRef, patchStatus,
-    onSaved: (updated) => { setSaved(updated); resetForm(); patchStatus({ notice: savedNotice(updated.namespace_reset_notice) }) },
+    onSaved: (updated) => { setSaved(updated); resetForm(); patchStatus({ notice: savedNotice(updated.namespace_reset_notice, savedMessage) }) },
   })
   return {
     resource, loaded, ...view, secrets: edit.secrets, generation, refreshGen, ...status, busy,

@@ -35,7 +35,7 @@ Select **See every call in Activity** (top right) to open the call list.
 
 ## Cache operations
 
-Scroll to the lower cache section (`/p/:id/usage?window=30d#usage-cache`; legacy `/p/:id/usage?tab=cache` links scroll here automatically) to inspect and manage [tiered caching](/concepts/caching/) for this project. Viewing cache analytics requires the `settings.read` project permission, and pinning, deleting, or clearing entries requires `settings.write` (available to project admins and system admins with project access; installation-wide cache infrastructure under **Settings → Administration → Cache** is restricted to system admins with `system.settings.write`).
+Scroll to the lower cache section (`/p/:id/usage?window=30d#usage-cache`; legacy `/p/:id/usage?tab=cache` links scroll here automatically) to inspect and manage [tiered caching](/concepts/caching/) for this project. Viewing cache analytics requires the `settings.read` project permission, and pinning, deleting, or clearing entries requires `settings.write` (available to project admins and system admins with project access; installation-wide cache models under **Settings → Administration → Models** and the retrieval policy and capacity under **Settings → Administration → Storage** are restricted to system admins with `system.settings.write`).
 
 ![Project cache analytics section with volatility categories and cached entries](../../../assets/dashboard-cache.png)
 

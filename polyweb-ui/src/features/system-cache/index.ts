@@ -1,1 +1,1 @@
-export { SystemCachePage } from "./ui/SystemCachePage"
+export { CacheRetrievalPolicySection } from "./ui/CacheRetrievalPolicySection"

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
+  LEGACY_GLOBAL_REDIRECTS,
   LEGACY_SECTION_PATHS,
   PROJECT_SECTIONS,
   SETTINGS_ROUTE_IDS,
@@ -101,11 +102,7 @@ describe("canAccessRoute", () => {
     expect(canAccessRoute("updates", systemAccessFixture(SETTINGS_READER_PERMISSIONS))).toBe(false)
     expect(isGatedRoute("updates")).toBe(true)
     expect(isInternalPath("/system/updates")).toBe(true)
-    expect(canAccessRoute("cache", systemAccessFixture(SYSTEM_ADMIN_PERMISSIONS))).toBe(true)
-    expect(canAccessRoute("cache", systemAccessFixture(SETTINGS_READER_PERMISSIONS))).toBe(false)
-    expect(canAccessRoute("cache", systemAccessFixture([]))).toBe(false)
-    expect(isGatedRoute("cache")).toBe(true)
-    expect(isInternalPath("/system/cache")).toBe(true)
+    expect(LEGACY_GLOBAL_REDIRECTS["/system/cache"]).toBe("/system/storage?migrated=cache")
     expect(canAccessRoute("models", systemAccessFixture(SYSTEM_ADMIN_PERMISSIONS))).toBe(true)
     expect(canAccessRoute("models", systemAccessFixture(SETTINGS_READER_PERMISSIONS))).toBe(false)
     expect(canAccessRoute("models", systemAccessFixture([]))).toBe(false)
@@ -113,7 +110,7 @@ describe("canAccessRoute", () => {
     expect(isInternalPath("/system/models")).toBe(true)
   })
 
-  it("opens System Storage only with system.settings.write and keeps Cache beside it", () => {
+  it("opens System Storage only with system.settings.write and retires Cache as a redirect", () => {
     expect(TAB_PATHS.storage).toBe("/system/storage")
     expect(canAccessRoute("storage", systemAccessFixture(SYSTEM_ADMIN_PERMISSIONS))).toBe(true)
     expect(canAccessRoute("storage", systemAccessFixture(["system.settings.write"]))).toBe(true)
@@ -122,8 +119,9 @@ describe("canAccessRoute", () => {
     expect(canAccessRoute("storage", undefined)).toBe(false)
     expect(isGatedRoute("storage")).toBe(true)
     expect(isInternalPath("/system/storage")).toBe(true)
-    expect(SETTINGS_ROUTE_IDS).toEqual(expect.arrayContaining(["storage", "cache"]))
-    expect(workspaceRoutes.map((route) => route.path)).toEqual(expect.arrayContaining(["/system/storage", "/system/cache"]))
+    expect(SETTINGS_ROUTE_IDS).toEqual(expect.arrayContaining(["models", "storage"]))
+    expect(workspaceRoutes.map((route) => route.path)).toEqual(expect.arrayContaining(["/system/models", "/system/storage"]))
+    expect(workspaceRoutes.map((route) => route.path)).not.toContain("/system/cache")
   })
 
   it("ignores project permissions that share a suffix with a system permission", () => {
@@ -320,7 +318,7 @@ describe("returnDestination", () => {
 })
 
 describe("isSettingsPath", () => {
-  it.each(["/account", "/account/keys", "/system/providers", "/system/quotas", "/system/models", "/system/storage", "/system/cache", "/system/updates", "/account/"])(
+  it.each(["/account", "/account/keys", "/system/providers", "/system/quotas", "/system/models", "/system/storage", "/system/updates", "/account/"])(
     "puts %s in the Settings area",
     (path) => {
       expect(isSettingsPath(path)).toBe(true)

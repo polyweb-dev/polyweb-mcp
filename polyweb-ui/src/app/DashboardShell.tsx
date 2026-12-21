@@ -8,7 +8,7 @@ import { ProjectWorkspace } from "./ProjectWorkspace"
 import { ProjectsPage } from "@/features/projects"
 import { QuotaAnalytics } from "@/features/quota"
 import { SettingsView } from "@/features/system-providers"
-import { SystemCachePage } from "@/features/system-cache"
+import { CacheRetrievalPolicySection } from "@/features/system-cache"
 import { SystemModelsPage } from "@/features/system-models"
 import { SystemStoragePage } from "@/features/system-storage"
 import { SystemUpdatesPage } from "@/features/system-updates"
@@ -35,8 +35,7 @@ function routeElements(accountId: string): Record<TabId, ReactNode> {
     quotas: <QuotaAnalytics />,
     settings: <SettingsView />,
     models: <SystemModelsPage />,
-    storage: <SystemStoragePage cachePath={TAB_PATHS.cache} />,
-    cache: <SystemCachePage />,
+    storage: <SystemStoragePage modelsPath={TAB_PATHS.models} renderCachePolicy={(reloadToken) => <CacheRetrievalPolicySection modelsPath={TAB_PATHS.models} reloadToken={reloadToken} />} />,
     updates: <SystemUpdatesPage />,
     projects: (
       <WorkspaceAccessGate>
