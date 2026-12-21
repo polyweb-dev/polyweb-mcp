@@ -1,0 +1,580 @@
+"""ScrapeCreators route descriptors for video and creator-social families (71 ops)."""
+
+from __future__ import annotations
+
+from typing import Final
+
+from polyweb.models.scrapecreators.descriptor import (
+    GOOGLE_DATE_POSTED_VALUES,
+    TIKTOK_SHOP_REGIONS,
+    TRANSCRIPT_DEADLINE,
+    CursorSpec,
+    FamilyBuilder,
+    OptionMultiplier,
+    PricingSpec,
+    ScrapeCreatorsRouteDescriptor,
+)
+
+_TT_HOSTS: Final[tuple[str, ...]] = (
+    "tiktok.com",
+    "www.tiktok.com",
+    "m.tiktok.com",
+    "vm.tiktok.com",
+    "vt.tiktok.com",
+    "shop.tiktok.com",
+    "library.tiktok.com",
+    "ads.tiktok.com",
+)
+_IG_HOSTS: Final[tuple[str, ...]] = (
+    "instagram.com",
+    "www.instagram.com",
+    "m.instagram.com",
+    "instagr.am",
+)
+_YT_HOSTS: Final[tuple[str, ...]] = (
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "youtu.be",
+    "music.youtube.com",
+)
+
+_TT = FamilyBuilder("tiktok", "tiktok", _TT_HOSTS)
+_TT_SHOP = FamilyBuilder("tiktok_shop", "tiktok", _TT_HOSTS)
+_TT_ADS = FamilyBuilder("tiktok_ad_library", "tiktok", _TT_HOSTS)
+_IG = FamilyBuilder("instagram", "instagram", _IG_HOSTS)
+_YT = FamilyBuilder("youtube", "youtube", _YT_HOSTS)
+_RM = FamilyBuilder("rumble", "rumble", ("rumble.com", "www.rumble.com"))
+
+_TT_DATE = ("yesterday", "this-week", "this-month", "last-3-months", "last-6-months", "all-time")
+_TT_SORT = ("relevance", "most-liked", "date-posted")
+_TT_AD_SORT = (
+    "last_shown_date,desc",
+    "last_shown_date,asc",
+    "create_time,desc",
+    "create_time,asc",
+    "impression,desc",
+    "impression,asc",
+)
+_DL_10 = PricingSpec(1, (OptionMultiplier("download_media", 10),))
+_AI_FB = PricingSpec(1, ai_mode="fallback_ai_long_paid", empty_free=True)
+_AI_ONLY = PricingSpec(1, ai_mode="ai_only_long_paid")
+_CUR_STR = CursorSpec("cursor")
+_CUR_INT = CursorSpec("cursor", wire_type="integer")
+_CUR_YT = CursorSpec("continuationToken")
+_PAGE_11 = CursorSpec(
+    "page", wire_type="integer", min_value=1, max_value=11, accepts_page_option=True
+)
+_PAGE_OPEN = CursorSpec("page", wire_type="integer", min_value=1, accepts_page_option=True)
+
+VIDEO_SOCIAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
+    # TikTok (21)
+    _TT.fetch(
+        "profile",
+        "/v1/tiktok/profile",
+        "/@{handle}",
+        wire="handle",
+        default=True,
+        opts="user_id",
+        vol="profile",
+        cache=True,
+    ),
+    _TT.fetch(
+        "profile_region", "/v1/tiktok/profile/region", "/@{handle}", wire="handle", vol="profile"
+    ),
+    _TT.fetch(
+        "audience",
+        "/v1/tiktok/user/audience",
+        "/@{handle}",
+        wire="handle",
+        pricing=PricingSpec(26),
+        vol="profile",
+    ),
+    _TT.fetch(
+        "collection_videos",
+        "/v1/tiktok/collection/videos",
+        "/@{handle}/collection/{slug}",
+        default=True,
+        cursor=_CUR_STR,
+        vol="feed",
+    ),
+    _TT.fetch(
+        "videos",
+        "/v3/tiktok/profile/videos",
+        "/@{handle}",
+        wire="handle",
+        opts="user_id,sort_by,region,include_pinned,trim",
+        enums=(("sort_by", ("latest", "popular")),),
+        cursor=CursorSpec("max_cursor"),
+        vol="feed",
+    ),
+    _TT.fetch(
+        "video",
+        "/v2/tiktok/video",
+        "/@{handle}/video/{id}",
+        default=True,
+        opts="region,get_transcript,trim,download_media",
+        pricing=_DL_10,
+        cache=True,
+    ),
+    _TT.fetch(
+        "transcript",
+        "/v1/tiktok/video/transcript",
+        "/@{handle}/video/{id}",
+        opts="language,allow_long_transcription,use_ai_as_fallback",
+        companions="allow_long_transcription:use_ai_as_fallback",
+        pricing=_AI_FB,
+        vol="transcript",
+        deadline=TRANSCRIPT_DEADLINE,
+    ),
+    _TT.fetch(
+        "user_live",
+        "/v1/tiktok/user/live",
+        "/@{handle}/live",
+        wire="handle",
+        default=True,
+        vol="realtime",
+    ),
+    _TT.fetch(
+        "live",
+        "/v1/tiktok/live",
+        "/live",
+        wire=None,
+        opts="room_id,user_id",
+        req="room_id,user_id",
+        vol="realtime",
+    ),
+    _TT.fetch(
+        "comments",
+        "/v1/tiktok/video/comments",
+        "/@{handle}/video/{id}",
+        opts="trim",
+        cursor=_CUR_INT,
+        pricing=PricingSpec(1, empty_free=True),
+        vol="comments",
+    ),
+    _TT.fetch(
+        "comment_replies",
+        "/v1/tiktok/video/comment/replies",
+        "/@{handle}/video/{id}",
+        opts="comment_id",
+        req="comment_id",
+        cursor=_CUR_INT,
+        vol="comments",
+    ),
+    _TT.fetch(
+        "following",
+        "/v1/tiktok/user/following",
+        "/@{handle}",
+        wire="handle",
+        opts="trim",
+        cursor=CursorSpec("min_time", wire_type="integer"),
+        vol="feed",
+    ),
+    _TT.fetch(
+        "followers",
+        "/v1/tiktok/user/followers",
+        "/@{handle}",
+        wire="handle",
+        opts="user_id,trim",
+        cursor=CursorSpec("min_time", wire_type="integer"),
+        vol="feed",
+    ),
+    _TT.search("users", "/v1/tiktok/search/users", opts="trim", cursor=_CUR_INT),
+    _TT.search("suggestions", "/v1/tiktok/search/suggestions", opts="region"),
+    _TT.search(
+        "hashtag", "/v1/tiktok/search/hashtag", query="hashtag", opts="region,trim", cursor=_CUR_INT
+    ),
+    _TT.search(
+        "keyword",
+        "/v1/tiktok/search/keyword",
+        default=True,
+        opts="date_posted,sort_by,region,trim",
+        enums=(("date_posted", _TT_DATE), ("sort_by", _TT_SORT)),
+        cursor=_CUR_STR,
+    ),
+    _TT.search(
+        "top",
+        "/v1/tiktok/search/top",
+        opts="date_posted->publish_time,sort_by,region,trim",
+        enums=(("date_posted", _TT_DATE), ("sort_by", _TT_SORT)),
+        cursor=_CUR_INT,
+    ),
+    _TT.fetch("song", "/v1/tiktok/song", "/music/{slug}-{clipId}", wire="clipId", default=True),
+    _TT.fetch(
+        "song_videos",
+        "/v1/tiktok/song/videos",
+        "/music/{slug}-{clipId}",
+        wire="clipId",
+        cursor=_CUR_INT,
+        vol="feed",
+    ),
+    _TT.fetch(
+        "trending",
+        "/v1/tiktok/get-trending-feed",
+        "/explore",
+        wire=None,
+        default=True,
+        opts="region,trim",
+        req="region",
+        vol="realtime",
+    ),
+    # TikTok Shop (5)
+    _TT_SHOP.search(
+        "shop",
+        "/v1/tiktok/shop/search",
+        opts="region",
+        enums=(("region", TIKTOK_SHOP_REGIONS),),
+        cursor=_PAGE_OPEN,
+    ),
+    _TT_SHOP.fetch(
+        "shop_products",
+        "/v1/tiktok/shop/products",
+        "/shop/store/{slug}",
+        default=True,
+        opts="sort_by,region",
+        enums=(("sort_by", ("top", "new_releases")), ("region", TIKTOK_SHOP_REGIONS)),
+        cursor=_CUR_STR,
+        vol="feed",
+        reason=(
+            "URL-anchored storefront (no query param); aligns with POLYWEBMCP-94 "
+            "parent 165 Fetch / 42 Search split."
+        ),
+    ),
+    _TT_SHOP.fetch(
+        "product", "/v1/tiktok/product", "/shop/pdp/{slug}/{id}", default=True, opts="region"
+    ),
+    _TT_SHOP.fetch(
+        "product_reviews",
+        "/v1/tiktok/shop/product/reviews",
+        "/shop/pdp/{slug}/{id}",
+        opts="product_id,region",
+        cursor=_PAGE_OPEN,
+        vol="comments",
+    ),
+    _TT_SHOP.fetch(
+        "showcase",
+        "/v1/tiktok/user/showcase",
+        "/@{handle}",
+        wire="handle",
+        opts="region",
+        cursor=_CUR_STR,
+        vol="feed",
+    ),
+    # TikTok Ad Library (2)
+    _TT_ADS.search(
+        "ad_library",
+        "/v1/tiktok/ad-library/search",
+        route_id="tiktok.ad_library.search",
+        opts="advertiser_name,adv_biz_ids,start_time,end_time,region,sort_by->sort,keyword_only,ad_type,ad_status,ages,ad_reach,gender",
+        enums=(
+            ("sort_by", _TT_AD_SORT),
+            ("ad_type", ("all", "video", "image", "text")),
+            ("ad_status", ("active", "inactive", "all")),
+            ("gender", ("all", "female", "male")),
+        ),
+        companions="adv_biz_ids:advertiser_name",
+        cursor=_CUR_STR,
+    ),
+    _TT_ADS.fetch("ad", "/v1/tiktok/ad-library/ad", "/ads/detail/", wire="ad_id", default=True),
+    # Instagram (20)
+    _IG.fetch(
+        "profile",
+        "/v1/instagram/profile",
+        "/{handle}/",
+        wire="handle",
+        default=True,
+        opts="region,trim",
+        vol="profile",
+        cache=True,
+    ),
+    _IG.fetch(
+        "basic_profile",
+        "/v1/instagram/basic-profile",
+        "/{handle}/",
+        wire=None,
+        opts="user_id->userId",
+        req="user_id",
+        vol="profile",
+        cache=True,
+    ),
+    _IG.fetch(
+        "posts",
+        "/v2/instagram/user/posts",
+        "/{handle}/",
+        wire="handle",
+        opts="region,require_play_counts,trim",
+        cursor=CursorSpec("next_max_id"),
+        vol="feed",
+    ),
+    _IG.fetch(
+        "tagged_posts",
+        "/v1/instagram/user/tagged-posts",
+        "/{handle}/tagged/",
+        wire=None,
+        opts="user_id",
+        req="user_id",
+        cursor=_CUR_STR,
+        vol="feed",
+    ),
+    _IG.fetch(
+        "reels",
+        "/v1/instagram/user/reels",
+        "/{handle}/reels/",
+        wire="handle",
+        opts="user_id,region,require_play_counts,trim",
+        cursor=CursorSpec("max_id"),
+        vol="feed",
+    ),
+    _IG.fetch(
+        "post",
+        "/v1/instagram/post",
+        "/p/{shortcode}/",
+        default=True,
+        opts="region,trim,download_media,include_play_count",
+        pricing=_DL_10,
+        cache=True,
+    ),
+    _IG.fetch(
+        "transcript",
+        "/v2/instagram/media/transcript",
+        "/reel/{shortcode}/",
+        opts="allow_long_transcription",
+        pricing=_AI_ONLY,
+        vol="transcript",
+        cache=True,
+        deadline=TRANSCRIPT_DEADLINE,
+    ),
+    _IG.search("search", "/v1/instagram/search", default=True),
+    _IG.search("popular", "/v1/instagram/search/popular", cursor=_CUR_STR),
+    _IG.search(
+        "hashtag",
+        "/v1/instagram/search/hashtag",
+        query="hashtag",
+        opts="language,region,date_posted,media_type",
+        enums=(("date_posted", GOOGLE_DATE_POSTED_VALUES), ("media_type", ("all", "reels"))),
+        cursor=CursorSpec("cursor", wire_type="integer", min_value=1, max_value=11),
+    ),
+    _IG.search("profiles", "/v1/instagram/search/profiles"),
+    _IG.search(
+        "reels",
+        "/v2/instagram/reels/search",
+        opts="language,region,date_posted,start_date,end_date",
+        enums=(("date_posted", ("last-week", "last-month", "last-year")),),
+        cursor=_PAGE_11,
+    ),
+    _IG.fetch(
+        "audio_reels",
+        "/v1/instagram/audio/reels",
+        "/reels/audio/{audio_id}/",
+        wire="audio_id",
+        default=True,
+        cursor=_CUR_STR,
+        vol="feed",
+    ),
+    _IG.fetch(
+        "trending",
+        "/v1/instagram/reels/trending",
+        "/reels/",
+        wire=None,
+        default=True,
+        vol="realtime",
+    ),
+    _IG.fetch(
+        "comments",
+        "/v2/instagram/post/comments",
+        "/p/{shortcode}/",
+        opts="include_replies",
+        cursor=_CUR_STR,
+        pricing=PricingSpec(1, (OptionMultiplier("include_replies", 15),), empty_free=True),
+        vol="comments",
+    ),
+    _IG.fetch(
+        "comment_replies",
+        "/v1/instagram/post/comment/replies",
+        "/p/{shortcode}/",
+        opts="comment_id",
+        req="comment_id",
+        cursor=_CUR_STR,
+        vol="comments",
+    ),
+    _IG.fetch(
+        "highlights",
+        "/v1/instagram/user/highlights",
+        "/{handle}/",
+        wire="handle",
+        opts="user_id",
+        vol="feed",
+    ),
+    _IG.fetch(
+        "highlight_detail",
+        "/v1/instagram/user/highlight/detail",
+        "/stories/highlights/{id}/",
+        wire="id",
+        default=True,
+        opts="item_id->id",
+    ),
+    _IG.fetch(
+        "post_count",
+        "/v1/instagram/profile/post-count",
+        "/{handle}/",
+        wire="handle",
+        opts="allow_estimated",
+        vol="profile",
+    ),
+    _IG.fetch(
+        "embed", "/v1/instagram/user/embed", "/{handle}/embed/", wire="handle", vol="profile"
+    ),
+    # YouTube (18)
+    _YT.fetch(
+        "channel",
+        "/v1/youtube/channel",
+        "/@{handle}",
+        default=True,
+        opts="channel_id->channelId,handle",
+        vol="profile",
+        cache=True,
+    ),
+    _YT.fetch(
+        "videos",
+        "/v1/youtube/channel-videos",
+        "/@{handle}/videos",
+        wire="handle",
+        opts="channel_id->channelId,sort_by->sort,include_extras->includeExtras",
+        enums=(("sort_by", ("latest", "popular")),),
+        cursor=_CUR_YT,
+        vol="feed",
+    ),
+    _YT.search(
+        "channel", "/v1/youtube/channel/search", opts="handle", req="handle", cursor=_CUR_YT
+    ),
+    _YT.fetch(
+        "playlists",
+        "/v1/youtube/channel/playlists",
+        "/@{handle}/playlists",
+        wire="handle",
+        opts="channel_id->channelId",
+        cursor=_CUR_YT,
+        vol="feed",
+    ),
+    _YT.fetch(
+        "lives",
+        "/v1/youtube/channel/lives",
+        "/@{handle}/streams",
+        wire="handle",
+        opts="channel_id->channelId",
+        cursor=_CUR_YT,
+        vol="feed",
+    ),
+    _YT.fetch(
+        "community_posts",
+        "/v1/youtube/channel/community-posts",
+        "/@{handle}/community",
+        wire="handle",
+        opts="channel_id->channelId",
+        cursor=_CUR_YT,
+        vol="feed",
+    ),
+    _YT.fetch(
+        "shorts",
+        "/v1/youtube/channel/shorts",
+        "/@{handle}/shorts",
+        wire="handle",
+        opts="channel_id->channelId,sort_by->sort",
+        enums=(("sort_by", ("newest", "popular")),),
+        cursor=_CUR_YT,
+        vol="feed",
+    ),
+    _YT.fetch(
+        "video", "/v1/youtube/video", "/watch?v={id}", default=True, opts="language", cache=True
+    ),
+    _YT.fetch(
+        "transcript",
+        "/v1/youtube/video/transcript",
+        "/watch?v={id}",
+        opts="language,original_audio",
+        pricing=PricingSpec(1, ai_mode="native_only"),
+        vol="transcript",
+        cache=True,
+        deadline=TRANSCRIPT_DEADLINE,
+    ),
+    _YT.fetch("sponsors", "/v1/youtube/video/sponsors", "/watch?v={id}", opts="language"),
+    _YT.search(
+        "search",
+        "/v1/youtube/search",
+        default=True,
+        opts="upload_date->uploadDate,sort_by->sortBy,result_type->type,duration,region,include_extras->includeExtras",
+        enums=(
+            ("upload_date", ("today", "this_week", "this_month", "this_year")),
+            ("sort_by", ("relevance", "popular")),
+            ("result_type", ("videos", "shorts", "channels", "playlists")),
+            ("duration", ("under_3_min", "between_3_and_20_min", "over_20_min")),
+        ),
+        cursor=_CUR_YT,
+    ),
+    _YT.search("typeahead", "/v1/youtube/search/typeahead"),
+    _YT.search(
+        "hashtag",
+        "/v1/youtube/search/hashtag",
+        query="hashtag",
+        opts="result_type->type",
+        enums=(("result_type", ("all", "shorts")),),
+        cursor=_CUR_YT,
+    ),
+    _YT.fetch(
+        "comments",
+        "/v1/youtube/video/comments",
+        "/watch?v={id}",
+        opts="sort_by->order",
+        enums=(("sort_by", ("top", "newest")),),
+        cursor=_CUR_YT,
+        vol="comments",
+    ),
+    _YT.fetch(
+        "comment_replies",
+        "/v1/youtube/video/comment/replies",
+        "/watch?v={id}",
+        wire=None,
+        cursor=CursorSpec("continuationToken", required=True),
+        vol="comments",
+    ),
+    _YT.fetch(
+        "trending",
+        "/v1/youtube/shorts/trending",
+        "/shorts",
+        wire=None,
+        default=True,
+        vol="realtime",
+    ),
+    _YT.fetch(
+        "playlist",
+        "/v1/youtube/playlist",
+        "/playlist?list={playlist_id}",
+        wire="playlist_id",
+        default=True,
+        cursor=_CUR_YT,
+        vol="feed",
+    ),
+    _YT.fetch("community_post", "/v1/youtube/community-post", "/post/{id}", default=True),
+    # Rumble (5)
+    _RM.search("search", "/v1/rumble/search", default=True, cursor=_CUR_STR),
+    _RM.fetch(
+        "videos",
+        "/v1/rumble/channel/videos",
+        "/c/{handle}",
+        default=True,
+        opts="handle",
+        cursor=_CUR_STR,
+        vol="feed",
+    ),
+    _RM.fetch("video", "/v1/rumble/video", "/v{id}-{slug}.html", default=True),
+    _RM.fetch(
+        "transcript",
+        "/v1/rumble/video/transcript",
+        "/v{id}-{slug}.html",
+        pricing=PricingSpec(1, ai_mode="native_only", empty_free=True),
+        vol="transcript",
+        deadline=TRANSCRIPT_DEADLINE,
+    ),
+    _RM.fetch("comments", "/v1/rumble/video/comments", "/v{id}-{slug}.html", vol="comments"),
+)

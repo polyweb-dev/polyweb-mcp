@@ -21,6 +21,7 @@ from polyweb.models.cache import CacheMode, ItemCacheInfo, ResponseCacheInfo
 from polyweb.models.provider_access import ALL_BITS
 from polyweb.models.provider_names import ProviderName
 from polyweb.models.provider_options import FetchProviderOptions, SearchProviderOptions
+from polyweb.models.scrapecreators.options import resolve_fetch_route
 
 
 def parse_decimal(value: object, *, allow_negative: bool = False) -> Decimal:
@@ -221,6 +222,8 @@ class FetchRequest(ContractModel):
         if unsupported:
             joined = ", ".join(unsupported)
             raise ValueError(f"provider {joined!r} does not support 'fetch'")
+        if self.provider_options is not None and self.provider_options.scrapecreators is not None:
+            resolve_fetch_route(str(self.url), self.provider_options.scrapecreators)
         return self
 
 
