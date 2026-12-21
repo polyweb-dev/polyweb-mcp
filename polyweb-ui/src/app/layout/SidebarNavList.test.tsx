@@ -15,7 +15,6 @@ const ADMIN_LABELS = [
   "Quotas",
   "Models",
   "Storage",
-  "Cache",
   "Updates",
 ]
 
@@ -26,7 +25,6 @@ const ADMIN_HREFS = [
   "/system/quotas",
   "/system/models",
   "/system/storage",
-  "/system/cache",
   "/system/updates",
 ]
 
@@ -108,10 +106,10 @@ describe("NavList permission filter", () => {
     expect(ariaLabels(navLinks())).toEqual(["Account"])
   })
 
-  it("shows Models, Storage, Cache and Updates, but no Accounts link, with system.settings.write alone", () => {
+  it("shows Models, Storage and Updates, but no Cache or Accounts link, with system.settings.write alone", () => {
     renderNav(["system.settings.write"])
 
-    expect(ariaLabels(navLinks())).toEqual(["Account", "Models", "Storage", "Cache", "Updates"])
+    expect(ariaLabels(navLinks())).toEqual(["Account", "Models", "Storage", "Updates"])
     expect(screen.getByRole("link", { name: "Storage" })).toHaveAttribute("href", "/system/storage")
   })
 

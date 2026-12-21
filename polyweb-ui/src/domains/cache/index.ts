@@ -4,7 +4,7 @@ export {
   listProjectCacheEntries, patchProjectCacheEntry, purgeProjectCache,
 } from "./api/cacheApi"
 export {
-  classifySystemCacheQuery, cleanupSystemCache, getSystemCacheConfig,
+  cleanupSystemCache, getSystemCacheConfig,
   updateSystemCacheConfig,
 } from "./api/systemCacheApi"
 export { categoryHint, formatBackendLabel, formatBytes, formatPercent, formatRetrievalModeLabel } from "./model/metrics"
@@ -17,8 +17,8 @@ export type {
 } from "./model/metrics"
 export type { CacheCleanupResult, CacheEntriesPage, CacheEntriesQuery, CacheEntryKind, CacheEntryRecord, CachePurgeFilter } from "./model/entries"
 export type {
-  CacheApiKeyFields, CacheClassifyResponse, CacheCleanupResult as SystemCacheCleanupResult,
+  CacheApiKeyFields, CacheCleanupResult as SystemCacheCleanupResult,
   CacheClearKeyFields, CacheSecretSlotsStatus,
-  CacheSystemConfigResponse, CacheSystemConfigUpdate, CacheVaultSlot, ClassifierBackendKind,
+  CacheSystemConfigResponse, CacheSystemConfigUpdate, CacheVaultSlot,
   SystemCacheConfig,
 } from "./model/systemCacheTypes"

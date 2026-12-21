@@ -3,26 +3,28 @@ title: System cache
 description: Configure system-wide vector storage, embedding, reranker, and volatility classifier models, test live connections, and manage cache capacity.
 ---
 
-System admins configure shared caching infrastructure under **Settings → Administration → Cache** (`/system/cache`, requires `system.settings.write`). Projects inherit these defaults and can override caching policies—plus reranker and volatility classifier models—in [Project settings and caching](/dashboard/project/#caching).
+System admins configure shared caching infrastructure under **Settings → Administration**: the vector store, cache retrieval policy, and capacity live in **Storage** (`/system/storage`), and the embedding, reranker, and classifier models live in **Models** (`/system/models`). Both require `system.settings.write`; the former `/system/cache` path redirects to Storage. Projects inherit these defaults and can override caching policies—plus reranker and volatility classifier models—in [Project settings and caching](/dashboard/project/#caching).
 
 For the full architecture behind exact, semantic, and URL caching, see [Caching and result replay](/concepts/caching/).
 
 ## Vector storage and retrieval
 
-Choose how semantic vectors are stored and queried:
+On **Storage**, the **Vector storage** tab chooses how semantic vectors are stored:
 
 - **SQLite** (`sqlite`): Embedded vector storage in the companion cache database (`<db-stem>-cache.db`). Requires no extra containers.
 - **Qdrant** (`qdrant`): External vector database (available in Docker Compose via `docker compose --profile qdrant up -d`). Configure the Qdrant URL, base collection name, and an optional API key stored in an encrypted vault slot.
 
-When Qdrant is selected, the page displays the **Active collection** (`<base_collection>_<embedding_fingerprint>`). Polyweb derives the 16-character fingerprint from the active embedding model and dimensions so switching models starts a fresh collection automatically without cross-model collisions.
+When Qdrant is selected, the **Collection name** hint previews the **Effective collection** (`<base_collection>_<embedding_fingerprint>`); until the server reports one, it explains that the name is suffixed automatically with the active embedding fingerprint. Polyweb derives the fingerprint from the active embedding model and dimensions so switching models starts a fresh collection automatically without cross-model collisions.
 
 Press **Test connection** to run an SSRF-safe live probe against the configured vector store.
 
-> **Local and Docker-internal endpoints**: Endpoints on `localhost`, private LANs, or Docker network hostnames (such as `http://qdrant:6333` or `http://embeddings:7997`) are blocked by default unless `POLYWEB_CACHE_ALLOW_PRIVATE_ENDPOINTS=true` is set in `.env`. See [Configuration](/setup/configuration/#caching-and-result-replay).
+Below the tabs, **Cache retrieval policy** sets the system-wide **Retrieval strategy** (Exact only, Keyword (BM25), Dense, or Hybrid). Chips show what it depends on: the vector store, and the embedding and reranker models (linked to **Models**). Dense and hybrid retrieval warn when no embedding model is configured. Save the policy with **Save cache policy**; a Storage **Refresh** or a saved vector store reloads it, while SQL and trace saves leave an unsaved policy edit alone.
+
+> **Local and Docker-internal endpoints**: Endpoints on `localhost`, private LANs, or Docker network hostnames (such as `http://qdrant:6333` or `http://embeddings:7997`) are blocked by default unless `POLYWEB_ALLOW_PRIVATE_ENDPOINTS=true` (or the legacy alias `POLYWEB_CACHE_ALLOW_PRIVATE_ENDPOINTS=true`) is set in `.env`. See [Configuration](/setup/configuration/#caching-and-result-replay).
 
 ## Embedding model
 
-Powers dense retrieval for L2 semantic search caching. Supported backends:
+Configured on **Models**. Powers dense retrieval for L2 semantic search caching. Supported backends:
 
 - **None** (exact and BM25 only)
 - **OpenAI-compatible** (`/v1/embeddings`, including MRL dimension truncation)
@@ -59,13 +61,13 @@ Decides whether a query is `realtime`, `dynamic`, `semi_static`, or `evergreen` 
 - **Heuristic**: Built-in zero-latency classifier (default).
 - **SystemOne HTTP**: External volatility classifier endpoint with built-in presets for OpenRouter (TypeSafe Jev 1.14 / Latest), Local SystemOne HTTP, and **Custom**. API key is optional.
 
-Use the **Classifier tester** panel on this page to send a sample search or fetch query to the active classifier and inspect the returned category, recommended TTL, confidence, and reason before saving.
+Use the **Test query volatility** tester on **Models** to send a sample search or fetch query to the active classifier and inspect the returned category, recommended TTL, confidence, and reason before saving.
 
 Individual projects can override the volatility classifier in **General → Caching**.
 
 ## Capacity, timeouts, and maintenance
 
-Expand **Capacity, timeouts & maintenance** to adjust global safety bounds:
+On **Storage**, expand **Capacity, timeouts & maintenance** below the retrieval policy to adjust global safety bounds:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |

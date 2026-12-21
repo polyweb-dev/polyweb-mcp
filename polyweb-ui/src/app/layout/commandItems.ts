@@ -30,8 +30,7 @@ const SETTINGS_ITEMS: { id: TabId; label: string; keywords: string }[] = [
   { id: "settings", label: "Provider catalog", keywords: "system providers failover" },
   { id: "quotas", label: "Quotas", keywords: "limits balance credits" },
   { id: "models", label: "Models", keywords: "embedding rerank reranker decisions systemone classifier llm provider" },
-  { id: "storage", label: "Storage", keywords: "database postgres sqlite vector qdrant telemetry otel traces logs" },
-  { id: "cache", label: "Cache", keywords: "cached results storage" },
+  { id: "storage", label: "Storage", keywords: "database postgres sqlite vector qdrant cache retrieval policy telemetry otel traces logs" },
   { id: "updates", label: "Updates", keywords: "upgrade version release" },
 ]
 

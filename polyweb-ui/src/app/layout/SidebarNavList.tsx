@@ -1,6 +1,6 @@
 import type { LucideIcon } from "lucide-react"
 import { NavLink } from "react-router"
-import { ArrowUpCircle, BrainCircuit, ChartPie, Database, HardDrive, KeyRound, Library, UserRound } from "lucide-react"
+import { ArrowUpCircle, BrainCircuit, ChartPie, HardDrive, KeyRound, Library, UserRound } from "lucide-react"
 import { useProjectsOptional } from "@/domains/projects"
 import { TAB_PATHS, canAccessRoute, type TabId } from "../routes"
 import { NAV_ICON_CLASS, navLinkClass } from "./navLinkClass"
@@ -36,7 +36,6 @@ const GROUPS: NavGroup[] = [
       { id: "quotas", label: "Quotas", icon: ChartPie },
       { id: "models", label: "Models", icon: BrainCircuit },
       { id: "storage", label: "Storage", icon: HardDrive },
-      { id: "cache", label: "Cache", icon: Database },
       { id: "updates", label: "Updates", icon: ArrowUpCircle },
     ],
   },
