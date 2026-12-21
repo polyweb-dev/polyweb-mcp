@@ -429,7 +429,7 @@ async def test_gemini_decisions_adapter_fail_closed_errors():
 
     bad_responses = [
         httpx.Response(302, headers={"location": "https://evil.example"}),
-        httpx.Response(200, headers={"content-encoding": "gzip"}, content=b"{}"),
+        httpx.Response(200, headers={"content-encoding": "gzip"}, stream=httpx.ByteStream(b"{}")),
         httpx.Response(200, content=b"{" + b" " * (300 * 1024) + b"}"),
         httpx.Response(200, json={"candidates": []}),
         httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "not-json"}]}}]}),

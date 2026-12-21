@@ -481,12 +481,18 @@ async def _read_gemini_output(resp: httpx.Response) -> tuple[dict[str, object], 
     cl = (resp.headers.get("content-length") or "").strip()
     if cl.isdigit() and int(cl) > _MAX_GEMINI_BODY_BYTES:
         raise ValueError("Gemini decisions response exceeded size limit")
-    buf = bytearray()
-    async for chunk in resp.aiter_raw():
-        if len(buf) + len(chunk) > _MAX_GEMINI_BODY_BYTES:
+    if resp.is_stream_consumed:
+        if len(resp.content) > _MAX_GEMINI_BODY_BYTES:
             raise ValueError("Gemini decisions response exceeded size limit")
-        buf.extend(chunk)
-    body: object = json.loads(buf.decode("utf-8"))
+        raw_bytes = resp.content
+    else:
+        buf = bytearray()
+        async for chunk in resp.aiter_raw():
+            if len(buf) + len(chunk) > _MAX_GEMINI_BODY_BYTES:
+                raise ValueError("Gemini decisions response exceeded size limit")
+            buf.extend(chunk)
+        raw_bytes = bytes(buf)
+    body: object = json.loads(raw_bytes.decode("utf-8"))
     cands = body.get("candidates") if isinstance(body, Mapping) else None
     c0 = cands[0] if isinstance(cands, list) and cands and isinstance(cands[0], Mapping) else None
     parts = c0["content"].get("parts") if c0 and isinstance(c0.get("content"), Mapping) else None
