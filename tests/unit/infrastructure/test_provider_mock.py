@@ -159,6 +159,25 @@ def test_host_set_covers_every_adapter_api_host() -> None:
         "api.fetch.tinyfish.ai",
         "google.serper.dev",
         "scrape.serper.dev",
+        "api.scrapecreators.com",
         "openrouter.ai",
         "generativelanguage.googleapis.com",
     } <= PROVIDER_API_HOSTS
+
+
+async def test_scrapecreators_host_reroutes_with_x_api_key_and_query(wire: _Wire) -> None:
+    install_provider_mock(_settings())
+
+    async with httpx.AsyncClient() as client:
+        response = await client.get(
+            "https://api.scrapecreators.com/v1/google/search?query=polyweb&page=1",
+            headers={"x-api-key": "sc_mock_testkey"},
+        )
+
+    sent = wire.requests[0]
+    assert str(sent.url) == "http://127.0.0.1:8212/v1/google/search?query=polyweb&page=1"
+    assert sent.headers["host"] == "api.scrapecreators.com"
+    assert sent.headers["x-api-key"] == "sc_mock_testkey"
+    assert str(response.request.url) == (
+        "https://api.scrapecreators.com/v1/google/search?query=polyweb&page=1"
+    )
