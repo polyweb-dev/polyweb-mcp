@@ -237,17 +237,21 @@ describe("Provider order section", () => {
       poolOperations: (provider) => (provider === "brave" ? ["fetch"] : ["search", "fetch"]),
     })} />)
     const table = await screen.findByRole("table", { name: "Search provider order" })
-    const active = within(table).getByText("Tavily").closest("tr")
+    const firstActive = within(table).getByText("Tavily").closest("tr")
+    const lastActive = within(table).getByText("Exa").closest("tr")
     const excluded = within(table).getByText("Brave Search").closest("tr")
-    if (!active || !excluded) throw new Error("Missing provider rows")
+    if (!firstActive || !lastActive || !excluded) throw new Error("Missing provider rows")
     // It lives in the table body, so its cells line up with every other row.
     expect(excluded.closest("table")).toBe(table)
     const cells = within(excluded).getAllByRole("cell")
-    expect(cells).toHaveLength(within(active).getAllByRole("cell").length)
-    // Active rows are not marked disabled; excluded rows are muted with a subtle top divider.
-    expect(active).not.toHaveAttribute("data-disabled")
+    expect(cells).toHaveLength(within(firstActive).getAllByRole("cell").length)
+    // Active rows are not marked disabled; the last active row carries the divider above muted rows.
+    expect(firstActive).not.toHaveAttribute("data-disabled")
+    expect(firstActive.className).not.toContain("border-b-[var(--border-subtle)]")
+    expect(lastActive).not.toHaveAttribute("data-disabled")
+    expect(lastActive.className).toContain("border-b-[var(--border-subtle)]")
     expect(excluded).toHaveAttribute("data-disabled", "true")
-    expect(excluded.className).toContain("border-t-[var(--border-subtle)]")
+    expect(excluded.className).not.toContain("border-b-[var(--border-subtle)]")
     expect(within(excluded).getByText("Brave Search").parentElement).toHaveClass("text-[var(--muted)]")
     expect(cells[2]).toHaveClass("text-[var(--muted)]")
     expect(cells[4]).toHaveClass("text-[var(--muted)]")

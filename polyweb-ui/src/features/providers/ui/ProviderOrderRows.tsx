@@ -50,7 +50,7 @@ export function ProviderOrderRows(props: {
               target={drag.targetId === item.provider} dragging={drag.draggingId === item.provider} canEditSystem={context.canEditSystem} pool={context.renderPool?.(item, operation)} menu={context.renderMenu?.(item)}
               poolOperations={context.poolOperations?.(item.provider)} isOwner={context.isOwner} showOperation={showOperation}
               inOrder={index < inOrderCount}
-              firstDisabled={enabled.length > 0 && index === enabled.length}
+              dividerAfter={enabled.length > 0 && displayed.length > enabled.length && index === enabled.length - 1}
               onToggle={(enabled) => context.changePoolOperation?.(item.provider, operation, enabled)}
               onMove={(direction) => { const target = enabled[index + (direction === "up" ? -1 : 1)]; if (target) void move(item.provider, target.provider) }}
               onDragStart={(event) => drag.startDrag(item.provider, event)} onDragEnd={drag.clearDrag}

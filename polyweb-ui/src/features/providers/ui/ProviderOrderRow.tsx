@@ -27,8 +27,8 @@ export interface ProviderOrderRowProps {
   showOperation?: boolean
   /** False for a provider this project holds but has not put in this order. */
   inOrder?: boolean
-  /** True on the first disabled row when ranked rows sit above it. */
-  firstDisabled?: boolean
+  /** True on the last ranked row when disabled rows sit below it. */
+  dividerAfter?: boolean
   onToggle: (enabled: boolean) => void
   onMove: (direction: "up" | "down") => void
   onDragStart: (event: DragEvent) => void
@@ -66,17 +66,16 @@ function orderCell(props: ProviderOrderRowProps) {
   )
 }
 
-function providerCell(props: ProviderOrderRowProps, enabled: boolean, opLabel: string) {
+function providerCell(props: ProviderOrderRowProps, enabled: boolean, disabled: boolean, opLabel: string) {
   const { item, provider } = props
-  const muted = !props.ranked || !enabled
   return (
     <td>
       <span className="flex items-center gap-2">
         <ProviderBadge
           providerId={providerIdentity(item.provider).id}
           name={providerIdentity(item.provider).name}
-          className={muted ? "text-[var(--muted)]" : undefined}
-          logoClassName={muted ? "size-4 opacity-60" : "size-4"}
+          className={disabled ? "text-[var(--muted)]" : undefined}
+          logoClassName={disabled ? "size-4 opacity-60" : "size-4"}
         />
         {item.keyless && <Tag>No key needed</Tag>}
         {provider?.killSwitch && <Tag tone="warning">Disabled by system</Tag>}
@@ -106,15 +105,17 @@ function operationEnabled(props: ProviderOrderRowProps): boolean {
   return props.poolOperations?.includes(props.operation) ?? false
 }
 
-function rowClassName(dragging: boolean | undefined, target: boolean, firstDisabled?: boolean): string {
+function rowClassName(dragging: boolean | undefined, target: boolean, dividerAfter?: boolean): string {
   const state = dragging ? "relative bg-[var(--raised)] shadow-lg" : target ? "shadow-[inset_0_2px_0_var(--signal)]" : ""
-  const divider = firstDisabled ? "[&>td]:border-t [&>td]:border-t-[var(--border-subtle)]" : ""
+  // Collapsed-border tables favor the upper cell's bottom border (CSS 2.1 §17.6.2.1),
+  // so the subtle group divider sits on the last ranked row rather than the first disabled row.
+  const divider = dividerAfter ? "[&>td]:border-b-[var(--border-subtle)]" : ""
   return ["h-[46px]", state, divider].filter(Boolean).join(" ")
 }
 
 function healthCell(provider: ProviderTypeView | undefined, disabled: boolean) {
   return (
-    <td className={disabled ? "text-[var(--muted)] [&_.rounded-full]:opacity-60" : undefined}>
+    <td className={disabled ? "text-[var(--muted)]" : undefined}>
       <HealthStatus health={provider?.healthStatus ?? null} checkedAt={provider?.healthCheckedAt ?? null} />
     </td>
   )
@@ -131,10 +132,10 @@ export function ProviderOrderRow(props: ProviderOrderRowProps) {
       data-disabled={disabled ? "true" : undefined}
       onDragOver={props.ranked ? props.onDragOver : undefined}
       onDrop={props.ranked ? props.onDrop : undefined}
-      className={rowClassName(dragging, target, props.firstDisabled)}
+      className={rowClassName(dragging, target, props.dividerAfter)}
     >
       {orderCell(props)}
-      {providerCell(props, enabled, opLabel)}
+      {providerCell(props, enabled, disabled, opLabel)}
       <td className={disabled ? "text-[var(--muted)]" : undefined}>{poolCell(props)}</td>
       <td className="tabular-nums text-[var(--muted)]">{providerCallCost(props.provider, operation, item.keyless)}</td>
       {healthCell(props.provider, disabled)}
