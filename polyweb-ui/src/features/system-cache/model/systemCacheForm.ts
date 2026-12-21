@@ -1,8 +1,8 @@
 /** Pure catalogs, validation, diff counting, and update builder for System > Cache. */
 import {
-  CACHE_TEST_TARGETS, CACHE_VAULT_SLOTS,
-  type CacheApiKeyFields, type CacheConnectionTestRequest, type CacheSystemConfigResponse,
-  type CacheSystemConfigUpdate, type CacheTestTarget, type CacheVaultSlot, type SystemCacheConfig,
+  CACHE_VAULT_SLOTS,
+  type CacheApiKeyFields, type CacheSystemConfigResponse,
+  type CacheSystemConfigUpdate, type CacheVaultSlot, type SystemCacheConfig,
 } from "@/domains/cache"
 import { ENDPOINT_URL_ERROR, isValidEndpointUrl } from "@/shared/lib/endpointUrl"
 import type { SelectOption } from "@/shared/ui/select"
@@ -24,21 +24,11 @@ export const NUMERIC_SPECS: Record<NumericFieldKey, NumericFieldSpec> = {
 const toOptions = (rows: ReadonlyArray<readonly [string, string, string?]>): SelectOption[] =>
   rows.map(([value, label, description]) => (description ? { value, label, description } : { value, label }))
 
-export const BACKEND_OPTIONS = toOptions([
-  ["sqlite", "SQLite", "Embedded local vector and keyword store"],
-  ["qdrant", "Qdrant", "External vector database over HTTP"],
-])
 export const RETRIEVAL_MODE_OPTIONS = toOptions([
   ["exact_only", "Exact only", "Hash and URL matching only"],
   ["bm25", "Keyword (BM25)", "Lexical FTS5 matching"],
   ["dense", "Dense", "Embedding similarity and rerank"],
   ["hybrid", "Hybrid", "Dense and keyword fused via RRF"],
-])
-export const EMBEDDING_BACKEND_OPTIONS = toOptions([
-  ["none", "Disabled"],
-  ["tei", "TEI", "Self-hosted Hugging Face /embed service"],
-  ["openai_compat", "OpenAI-compatible", "/v1/embeddings HTTP endpoint"],
-  ["fastembed", "FastEmbed", "Local in-process CPU runtime"],
 ])
 export interface SecretDrafts { values: Record<CacheVaultSlot, string>; clear: Record<CacheVaultSlot, boolean> }
 export const EMPTY_SECRET_DRAFTS: SecretDrafts = {
@@ -113,20 +103,4 @@ export function buildSystemConfigUpdate(loaded: CacheSystemConfigResponse, draft
   }
 }
 
-const TARGET_CONFIG_FIELDS: Record<CacheTestTarget, readonly (keyof SystemCacheConfig)[]> = {
-  vector_store: ["backend", "qdrant_url", "qdrant_collection"], rerank: ["rerank_backend", "rerank_base_url", "rerank_model"],
-  embedding: ["embedding_backend", "embedding_base_url", "embedding_model", "embedding_dimensions"], classifier: ["classifier_backend", "classifier_base_url", "classifier_model"],
-}
-export const targetProbeError = (target: CacheTestTarget, errors: Partial<Record<keyof SystemCacheConfig, string>>): string | null =>
-  TARGET_CONFIG_FIELDS[target].map((f) => errors[f]).find((e): e is string => Boolean(e)) ?? null
-export const probeTargetsForPatch = (patch: Partial<SystemCacheConfig>): CacheTestTarget[] =>
-  CACHE_TEST_TARGETS.filter((t) => TARGET_CONFIG_FIELDS[t].some((k) => k in patch))
 const isEmbedHttp = (c: SystemCacheConfig): boolean => c.embedding_backend === "tei" || c.embedding_backend === "openai_compat"
-const optKey = (s: SecretDrafts, slot: CacheVaultSlot): CacheApiKeyFields => (!s.clear[slot] && s.values[slot].trim() ? { [`${slot}_api_key`]: s.values[slot].trim() } : {})
-const PROBE_BUILDERS: Record<CacheTestTarget, (c: SystemCacheConfig, s: SecretDrafts) => CacheConnectionTestRequest> = {
-  vector_store: (c, s) => ({ target: "vector_store", backend: c.backend, qdrant_url: c.qdrant_url, qdrant_collection: c.qdrant_collection.trim() || null, ...optKey(s, "qdrant") }),
-  embedding: (c, s) => ({ target: "embedding", embedding_backend: c.embedding_backend, embedding_base_url: isEmbedHttp(c) ? c.embedding_base_url : null, embedding_model: c.embedding_model, embedding_dimensions: c.embedding_dimensions, ...(isEmbedHttp(c) ? optKey(s, "embedding") : {}) }),
-  rerank: (c, s) => ({ target: "rerank", rerank_backend: c.rerank_backend, rerank_base_url: c.rerank_base_url, rerank_model: c.rerank_model, ...optKey(s, "rerank") }),
-  classifier: (c, s) => ({ target: "classifier", classifier_backend: c.classifier_backend, classifier_base_url: c.classifier_backend === "systemone_http" ? c.classifier_base_url : null, classifier_model: c.classifier_backend === "systemone_http" ? c.classifier_model : null, ...(c.classifier_backend === "systemone_http" ? optKey(s, "classifier") : {}) }),
-}
-export const buildProbeRequest = (target: CacheTestTarget, config: SystemCacheConfig, secrets: SecretDrafts): CacheConnectionTestRequest => PROBE_BUILDERS[target](config, secrets)
