@@ -89,6 +89,28 @@ class _Harness:
     async def get_system_settings(self, _a: UserPrincipal) -> _Doc:
         return self.doc
 
+    async def read_system_settings_in_session(
+        self,
+        _s: AsyncSession,
+        actor: UserPrincipal,
+        *,
+        permission: pm.PermissionAction = pm.PermissionAction.SYSTEM_SETTINGS_READ,
+    ) -> _Doc:
+        if permission is pm.PermissionAction.SYSTEM_SETTINGS_WRITE and actor.id != _ADMIN.id:
+            raise _DENIED
+        return self.doc
+
+    async def apply_system_settings_in_session(
+        self,
+        _s: AsyncSession,
+        actor: UserPrincipal,
+        upd: sm.SystemSettingsUpdate,
+        **kw: object,
+    ) -> _Doc:
+        if actor.id != _ADMIN.id:
+            raise _DENIED
+        return await self.update_system_settings(actor, upd, **kw)
+
     async def _perm(self, *args: object, account_id: object) -> None:
         self.perms.append((args[3], account_id))
         if cast(UserPrincipal, args[2]).id != _ADMIN.id:
@@ -359,3 +381,79 @@ async def test_legacy_project_idna_origin_divergence_tombstones_and_blocks_probe
         is None
     )
     assert cm.cache_endpoint_origin("https://\uff45xample.com") is None
+
+
+@pytest.mark.asyncio
+async def test_vector_sync_in_session_enforces_rbac_cas_and_vault_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In-session vector sync enforces RBAC, dual-rev CAS, and SecretSlotService pre-encryption."""
+    v = _SessionVault()
+    h = _Harness(_DOC(revision=2, cache=_CFG()), v).install(monkeypatch)
+    tx_ses = cast(AsyncSession, ({}, set()))
+    assert (await svc.read_system_cache_in_session(h.repo, tx_ses, _ADMIN)) == _CFG()
+
+    with pytest.raises(AuthorizationDenied):
+        await svc.sync_system_cache_vector_in_session(
+            h.repo,
+            tx_ses,
+            v,
+            _RO,
+            expected_revision=2,
+            backend=cm.CacheBackendKind.QDRANT,
+            qdrant_url=_Q,
+            qdrant_collection="col_a",
+        )
+
+    # Stale expected_revision triggers 409 SettingsRevisionConflict.
+    with pytest.raises(ss.SettingsRevisionConflict):
+        await svc.sync_system_cache_vector_in_session(
+            h.repo,
+            tx_ses,
+            v,
+            _ADMIN,
+            expected_revision=1,
+            backend=cm.CacheBackendKind.QDRANT,
+            qdrant_url=_Q,
+            qdrant_collection="col_a",
+        )
+
+    prep = await svc.prepare_system_cache_vector_vault_plan(
+        v,
+        _CFG(),
+        backend=cm.CacheBackendKind.QDRANT,
+        qdrant_url=f"{_Q}/",
+        qdrant_collection="col_a",
+        qdrant_api_key=_S("sk-vec-1"),
+    )
+    assert prep is not None
+    saved = await svc.sync_system_cache_vector_in_session(
+        h.repo,
+        tx_ses,
+        v,
+        _ADMIN,
+        expected_revision=2,
+        backend=cm.CacheBackendKind.QDRANT,
+        qdrant_url=f"{_Q}/",
+        qdrant_collection="col_a",
+        qdrant_api_key=_S("sk-vec-1"),
+        prepared=prep,
+    )
+    assert saved.cache.backend is cm.CacheBackendKind.QDRANT and saved.cache.vault_revision == 1
+    assert saved.cache.qdrant_url == _Q and await v.get("cache.qdrant.r1") == "sk-vec-1"
+
+    resp = await svc.get_system_cache_config(h.repo, v, _ADMIN, allow_private_endpoints=True)
+    assert resp.allow_private_endpoints is True and resp.secrets.qdrant_configured is True
+
+    with pytest.raises(ss.SettingsValidationError):
+        await svc.sync_system_cache_vector_in_session(
+            h.repo,
+            tx_ses,
+            v,
+            _ADMIN,
+            expected_revision=3,
+            backend=cm.CacheBackendKind.QDRANT,
+            qdrant_url="http://127.0.0.1:6333",
+            qdrant_collection="col_a",
+            allow_private_endpoints=False,
+        )

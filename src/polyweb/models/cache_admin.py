@@ -281,6 +281,7 @@ class CacheSystemConfigResponse(AdminBaseModel):
     effective_qdrant_collection: _QdrantCollection | None = None
     secrets: CacheSecretSlotsStatus = Field(default_factory=CacheSecretSlotsStatus)
     namespace_reset_notice: StrictBool = False
+    allow_private_endpoints: StrictBool = False
 
 
 class CacheSystemConfigUpdate(_SecretApiKeysMixin):

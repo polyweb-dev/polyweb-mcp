@@ -214,6 +214,7 @@
         ],
         "src/polyweb/services/cache_admin.py": [
           "update_system_cache_config",
+          "sync_system_cache_vector_in_session",
           "resolve_probe_secret"
         ]
       }
@@ -418,6 +419,12 @@
         {
           "path": "src/polyweb/services/model_registry.py",
           "caller": "ModelRegistryService.update_system_models._tx",
+          "status": "modeled",
+          "model": "VaultCAS"
+        },
+        {
+          "path": "src/polyweb/services/cache_admin.py",
+          "caller": "sync_system_cache_vector_in_session",
           "status": "modeled",
           "model": "VaultCAS"
         }
