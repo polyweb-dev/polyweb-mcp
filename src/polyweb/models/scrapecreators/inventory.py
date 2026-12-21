@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from polyweb.models.scrapecreators.descriptor import (
+    SCRAPECREATORS_CACHE_MAX_AGE_VALUES,
     SCRAPECREATORS_OPENAPI_SHA256,
     ScrapeCreatorsHttpMethod,
     ScrapeCreatorsRouteDescriptor,
@@ -89,7 +90,6 @@ def _build_indexes(
             raise ValueError(f"Duplicate ScrapeCreators route_id: {route.route_id!r}")
         by_method_path[key] = route
         by_id[route.route_id] = route
-
         if route.is_post_fallback:
             post_fallbacks[route.path] = route
         elif route.primitive == "search":
@@ -156,6 +156,7 @@ def _extract_body_params(
     op: Mapping[str, Any],
     names: set[str],
     enums: dict[str, tuple[str, ...]],
+    required: set[str],
 ) -> None:
     request_body = op.get("requestBody")
     if not isinstance(request_body, Mapping):
@@ -163,7 +164,12 @@ def _extract_body_params(
     content = request_body.get("content")
     app_json = content.get("application/json") if isinstance(content, Mapping) else None
     schema = app_json.get("schema") if isinstance(app_json, Mapping) else None
-    props = schema.get("properties") if isinstance(schema, Mapping) else None
+    if not isinstance(schema, Mapping):
+        return
+    raw_req = schema.get("required")
+    if isinstance(raw_req, list):
+        required.update(str(item) for item in raw_req if isinstance(item, str))
+    props = schema.get("properties")
     if not isinstance(props, Mapping):
         return
     for prop_name, prop_schema in props.items():
@@ -174,17 +180,20 @@ def _extract_body_params(
 
 def _extract_openapi_op_params(
     op: Mapping[str, Any],
-) -> tuple[set[str], dict[str, tuple[str, ...]]]:
-    """Extract wire parameter names and declared string enums from one OpenAPI operation."""
+) -> tuple[set[str], dict[str, tuple[str, ...]], set[str]]:
+    """Extract wire parameter names, string enums, and required flags from an OpenAPI op."""
     names: set[str] = set()
     enums: dict[str, tuple[str, ...]] = {}
+    required: set[str] = set()
     for param in op.get("parameters", ()):
         if isinstance(param, Mapping) and isinstance(param.get("name"), str):
             name = str(param["name"])
             names.add(name)
+            if param.get("required") is True:
+                required.add(name)
             _record_schema_enum(enums, name, param.get("schema"))
-    _extract_body_params(op, names, enums)
-    return names, enums
+    _extract_body_params(op, names, enums, required)
+    return names, enums, required
 
 
 def _compare_operation_enums(
@@ -197,6 +206,12 @@ def _compare_operation_enums(
     checked_wires: set[str] = set()
     if descriptor.freshness.supports_cache_max_age:
         checked_wires.add("cache_max_age")
+        actual_cache = op_enums.get("cache_max_age")
+        if actual_cache != SCRAPECREATORS_CACHE_MAX_AGE_VALUES:
+            findings.append(
+                f"{method} {path} param 'cache_max_age': enum drift "
+                f"(openapi={actual_cache!r}, descriptor={SCRAPECREATORS_CACHE_MAX_AGE_VALUES!r})"
+            )
     for opt_name, expected_vals in descriptor.enum_constraints:
         wire_name = descriptor.wire_param_for(opt_name)
         if wire_name is None:
@@ -221,9 +236,9 @@ def _compare_operation_params(
     descriptor: ScrapeCreatorsRouteDescriptor,
     op: Mapping[str, Any],
 ) -> list[str]:
-    """Compare one OpenAPI operation's parameters, cache flag, and enums against its descriptor."""
+    """Compare one OpenAPI operation's params, required flags, cache flag, and enums."""
     findings: list[str] = []
-    op_params, op_enums = _extract_openapi_op_params(op)
+    op_params, op_enums, op_required = _extract_openapi_op_params(op)
     expected = set(descriptor.all_openapi_wire_params)
     missing = sorted(expected - op_params)
     extra = sorted(op_params - expected)
@@ -231,6 +246,9 @@ def _compare_operation_params(
         findings.append(f"{method} {path}: descriptor expects removed OpenAPI params {missing}")
     if extra:
         findings.append(f"{method} {path}: OpenAPI added unreviewed params {extra}")
+    unexpected_req = sorted(op_required - descriptor.allowed_openapi_required_params)
+    if unexpected_req:
+        findings.append(f"{method} {path}: OpenAPI newly required params {unexpected_req}")
     has_cache = "cache_max_age" in op_params
     if has_cache != descriptor.freshness.supports_cache_max_age:
         findings.append(
@@ -261,9 +279,8 @@ def verify_openapi_snapshot(
     """Verify a ScrapeCreators OpenAPI document against the pinned inventory.
 
     Returns an empty tuple when the snapshot matches the pinned SHA-256 (when
-    ``raw_bytes`` is supplied), operation set, ``cache_max_age`` flags,
-    parameter names, and declared enums. Any finding represents unreviewed
-    upstream drift and must fail closed pending inventory review.
+    ``raw_bytes`` is supplied), operation set, ``cache_max_age`` flags and
+    enum buckets, parameter names, required flags, and declared enums.
     """
     findings: list[str] = []
     if raw_bytes is not None:

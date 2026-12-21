@@ -1,6 +1,7 @@
 """Pure ScrapeCreators endpoint inventory, strict options, and route resolution."""
 
 from polyweb.models.scrapecreators.descriptor import (
+    APPLE_MUSIC_SEARCH_TYPES,
     DEFERRED_DEADLINE,
     GOOGLE_DATE_POSTED_VALUES,
     INTERNAL_DEADLINE,
@@ -13,7 +14,10 @@ from polyweb.models.scrapecreators.descriptor import (
     SCRAPECREATORS_OPENAPI_TAG_COUNT,
     SCRAPECREATORS_POST_FALLBACK_THRESHOLD_BYTES,
     STANDARD_DEADLINE,
+    TIKTOK_AD_LIBRARY_AGES,
     TIKTOK_AD_LIBRARY_EU_REGIONS,
+    TIKTOK_AD_LIBRARY_MAX_SAFE_INT,
+    TIKTOK_AD_LIBRARY_REACH,
     TIKTOK_SHOP_REGIONS,
     TRANSCRIPT_DEADLINE,
     CursorSpec,
@@ -66,10 +70,12 @@ from polyweb.models.scrapecreators.resolver import (
     resolve_fetch_platform_for_url,
     resolve_search_descriptor,
     validate_options_for_descriptor,
+    validate_raw_fetch_url,
 )
 
 __all__ = [
     "ALL_ROUTES",
+    "APPLE_MUSIC_SEARCH_TYPES",
     "CACHEABLE_ROUTES",
     "DEFAULT_SEARCH_RESOURCE_BY_PLATFORM",
     "DEFERRED_DEADLINE",
@@ -94,7 +100,10 @@ __all__ = [
     "SCRAPECREATORS_POST_FALLBACK_THRESHOLD_BYTES",
     "SEARCH_ROUTES",
     "STANDARD_DEADLINE",
+    "TIKTOK_AD_LIBRARY_AGES",
     "TIKTOK_AD_LIBRARY_EU_REGIONS",
+    "TIKTOK_AD_LIBRARY_MAX_SAFE_INT",
+    "TIKTOK_AD_LIBRARY_REACH",
     "TIKTOK_SHOP_REGIONS",
     "TRANSCRIPT_DEADLINE",
     "CursorSpec",
@@ -127,5 +136,6 @@ __all__ = [
     "resolve_search_route",
     "should_use_post_fallback",
     "validate_options_for_descriptor",
+    "validate_raw_fetch_url",
     "verify_openapi_snapshot",
 ]

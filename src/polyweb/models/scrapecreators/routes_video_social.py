@@ -15,35 +15,29 @@ from polyweb.models.scrapecreators.descriptor import (
     ScrapeCreatorsRouteDescriptor,
 )
 
-_TT_HOSTS: Final[tuple[str, ...]] = (
-    "tiktok.com",
-    "www.tiktok.com",
-    "m.tiktok.com",
-    "vm.tiktok.com",
-    "vt.tiktok.com",
-    "shop.tiktok.com",
-    "library.tiktok.com",
-    "ads.tiktok.com",
-)
+_TT_MAIN_HOSTS: Final[tuple[str, ...]] = ("tiktok.com", "www.tiktok.com", "m.tiktok.com")
+_TT_VIDEO_HOSTS: Final[tuple[str, ...]] = (*_TT_MAIN_HOSTS, "vm.tiktok.com", "vt.tiktok.com")
+_TT_SHOP_HOSTS: Final[tuple[str, ...]] = ("shop.tiktok.com", *_TT_MAIN_HOSTS)
+_TT_AD_HOSTS: Final[tuple[str, ...]] = ("library.tiktok.com", "ads.tiktok.com")
 _IG_HOSTS: Final[tuple[str, ...]] = (
     "instagram.com",
     "www.instagram.com",
     "m.instagram.com",
     "instagr.am",
 )
-_YT_HOSTS: Final[tuple[str, ...]] = (
+_YT_MAIN_HOSTS: Final[tuple[str, ...]] = (
     "youtube.com",
     "www.youtube.com",
     "m.youtube.com",
-    "youtu.be",
     "music.youtube.com",
 )
+_YT_VIDEO_HOSTS: Final[tuple[str, ...]] = (*_YT_MAIN_HOSTS, "youtu.be")
 
-_TT = FamilyBuilder("tiktok", "tiktok", _TT_HOSTS)
-_TT_SHOP = FamilyBuilder("tiktok_shop", "tiktok", _TT_HOSTS)
-_TT_ADS = FamilyBuilder("tiktok_ad_library", "tiktok", _TT_HOSTS)
+_TT = FamilyBuilder("tiktok", "tiktok", _TT_MAIN_HOSTS)
+_TT_SHOP = FamilyBuilder("tiktok_shop", "tiktok", _TT_SHOP_HOSTS)
+_TT_ADS = FamilyBuilder("tiktok_ad_library", "tiktok", _TT_AD_HOSTS)
 _IG = FamilyBuilder("instagram", "instagram", _IG_HOSTS)
-_YT = FamilyBuilder("youtube", "youtube", _YT_HOSTS)
+_YT = FamilyBuilder("youtube", "youtube", _YT_MAIN_HOSTS)
 _RM = FamilyBuilder("rumble", "rumble", ("rumble.com", "www.rumble.com"))
 
 _TT_DATE = ("yesterday", "this-week", "this-month", "last-3-months", "last-6-months", "all-time")
@@ -58,7 +52,7 @@ _TT_AD_SORT = (
 )
 _DL_10 = PricingSpec(1, (OptionMultiplier("download_media", 10),))
 _AI_FB = PricingSpec(1, ai_mode="fallback_ai_long_paid", empty_free=True)
-_AI_ONLY = PricingSpec(1, ai_mode="ai_only_long_paid")
+_AI_ONLY = PricingSpec(1, ai_mode="ai_only_long_paid", empty_free=True)
 _CUR_STR = CursorSpec("cursor")
 _CUR_INT = CursorSpec("cursor", wire_type="integer")
 _CUR_YT = CursorSpec("continuationToken")
@@ -112,6 +106,7 @@ VIDEO_SOCIAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "video",
         "/v2/tiktok/video",
         "/@{handle}/video/{id}",
+        hosts=_TT_VIDEO_HOSTS,
         default=True,
         opts="region,get_transcript,trim,download_media",
         pricing=_DL_10,
@@ -121,6 +116,7 @@ VIDEO_SOCIAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "transcript",
         "/v1/tiktok/video/transcript",
         "/@{handle}/video/{id}",
+        hosts=_TT_VIDEO_HOSTS,
         opts="language,allow_long_transcription,use_ai_as_fallback",
         companions="allow_long_transcription:use_ai_as_fallback",
         pricing=_AI_FB,
@@ -148,6 +144,7 @@ VIDEO_SOCIAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "comments",
         "/v1/tiktok/video/comments",
         "/@{handle}/video/{id}",
+        hosts=_TT_VIDEO_HOSTS,
         opts="trim",
         cursor=_CUR_INT,
         pricing=PricingSpec(1, empty_free=True),
@@ -157,6 +154,7 @@ VIDEO_SOCIAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "comment_replies",
         "/v1/tiktok/video/comment/replies",
         "/@{handle}/video/{id}",
+        hosts=_TT_VIDEO_HOSTS,
         opts="comment_id",
         req="comment_id",
         cursor=_CUR_INT,
@@ -256,6 +254,7 @@ VIDEO_SOCIAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "showcase",
         "/v1/tiktok/user/showcase",
         "/@{handle}",
+        hosts=_TT_MAIN_HOSTS,
         wire="handle",
         opts="region",
         cursor=_CUR_STR,
@@ -274,6 +273,8 @@ VIDEO_SOCIAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
             ("gender", ("all", "female", "male")),
         ),
         companions="adv_biz_ids:advertiser_name",
+        paired="start_time+end_time",
+        exclusive="keyword_only!advertiser_name",
         cursor=_CUR_STR,
     ),
     _TT_ADS.fetch("ad", "/v1/tiktok/ad-library/ad", "/ads/detail/", wire="ad_id", default=True),
@@ -361,6 +362,8 @@ VIDEO_SOCIAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "/v2/instagram/reels/search",
         opts="language,region,date_posted,start_date,end_date",
         enums=(("date_posted", ("last-week", "last-month", "last-year")),),
+        paired="start_date+end_date",
+        exclusive="date_posted!start_date,date_posted!end_date",
         cursor=_PAGE_11,
     ),
     _IG.fetch(
@@ -486,19 +489,32 @@ VIDEO_SOCIAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         vol="feed",
     ),
     _YT.fetch(
-        "video", "/v1/youtube/video", "/watch?v={id}", default=True, opts="language", cache=True
+        "video",
+        "/v1/youtube/video",
+        "/watch?v={id}",
+        hosts=_YT_VIDEO_HOSTS,
+        default=True,
+        opts="language",
+        cache=True,
     ),
     _YT.fetch(
         "transcript",
         "/v1/youtube/video/transcript",
         "/watch?v={id}",
+        hosts=_YT_VIDEO_HOSTS,
         opts="language,original_audio",
-        pricing=PricingSpec(1, ai_mode="native_only"),
+        pricing=PricingSpec(1, ai_mode="native_only", empty_free=True),
         vol="transcript",
         cache=True,
         deadline=TRANSCRIPT_DEADLINE,
     ),
-    _YT.fetch("sponsors", "/v1/youtube/video/sponsors", "/watch?v={id}", opts="language"),
+    _YT.fetch(
+        "sponsors",
+        "/v1/youtube/video/sponsors",
+        "/watch?v={id}",
+        hosts=_YT_VIDEO_HOSTS,
+        opts="language",
+    ),
     _YT.search(
         "search",
         "/v1/youtube/search",
@@ -525,6 +541,7 @@ VIDEO_SOCIAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "comments",
         "/v1/youtube/video/comments",
         "/watch?v={id}",
+        hosts=_YT_VIDEO_HOSTS,
         opts="sort_by->order",
         enums=(("sort_by", ("top", "newest")),),
         cursor=_CUR_YT,
@@ -534,6 +551,7 @@ VIDEO_SOCIAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "comment_replies",
         "/v1/youtube/video/comment/replies",
         "/watch?v={id}",
+        hosts=_YT_VIDEO_HOSTS,
         wire=None,
         cursor=CursorSpec("continuationToken", required=True),
         vol="comments",

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 from polyweb.models.scrapecreators.descriptor import (
+    APPLE_MUSIC_SEARCH_TYPES,
     TRANSCRIPT_DEADLINE,
     CursorSpec,
     FamilyBuilder,
@@ -14,9 +15,9 @@ from polyweb.models.scrapecreators.descriptor import (
     internal_route,
 )
 
-_TW = FamilyBuilder(
-    "twitch", "twitch", ("twitch.tv", "www.twitch.tv", "m.twitch.tv", "clips.twitch.tv")
-)
+_TW_MAIN_HOSTS: Final[tuple[str, ...]] = ("twitch.tv", "www.twitch.tv", "m.twitch.tv")
+_TW_CLIP_HOSTS: Final[tuple[str, ...]] = (*_TW_MAIN_HOSTS, "clips.twitch.tv")
+_TW = FamilyBuilder("twitch", "twitch", _TW_MAIN_HOSTS)
 _KK = FamilyBuilder("kick", "kick", ("kick.com", "www.kick.com"))
 _AM = FamilyBuilder("apple_music", "apple_music", ("music.apple.com",))
 _SP = FamilyBuilder("spotify", "spotify", ("open.spotify.com",))
@@ -24,12 +25,13 @@ _SC = FamilyBuilder(
     "soundcloud", "soundcloud", ("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com")
 )
 _KW = FamilyBuilder("kwai", "kwai", ("kwai.com", "www.kwai.com", "m.kwai.com", "k.kwai.com"))
-_FL = FamilyBuilder("flickr", "flickr", ("flickr.com", "www.flickr.com", "flic.kr"))
-_SN = FamilyBuilder(
-    "snapchat",
-    "snapchat",
-    ("snapchat.com", "www.snapchat.com", "story.snapchat.com", "t.snapchat.com"),
-)
+_FL_MAIN_HOSTS: Final[tuple[str, ...]] = ("flickr.com", "www.flickr.com")
+_FL_POST_HOSTS: Final[tuple[str, ...]] = (*_FL_MAIN_HOSTS, "flic.kr")
+_FL = FamilyBuilder("flickr", "flickr", _FL_MAIN_HOSTS)
+_SN_MAIN_HOSTS: Final[tuple[str, ...]] = ("snapchat.com", "www.snapchat.com")
+_SN_PROFILE_HOSTS: Final[tuple[str, ...]] = (*_SN_MAIN_HOSTS, "story.snapchat.com")
+_SN_SPOT_HOSTS: Final[tuple[str, ...]] = (*_SN_MAIN_HOSTS, "t.snapchat.com")
+_SN = FamilyBuilder("snapchat", "snapchat", _SN_MAIN_HOSTS)
 _TG = FamilyBuilder("telegram", "telegram", ("t.me", "telegram.me"))
 _CS = FamilyBuilder("cosmos", "cosmos", ("cosmos.so", "www.cosmos.so"))
 _AZ = FamilyBuilder(
@@ -78,13 +80,21 @@ CREATOR_MEDIA_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "transcript",
         "/v1/twitch/clip/transcript",
         "/{handle}/clip/{slug}",
+        hosts=_TW_CLIP_HOSTS,
         opts="allow_long_transcription,use_ai_as_fallback",
         companions="allow_long_transcription:use_ai_as_fallback",
         pricing=_AI_FB,
         vol="transcript",
         deadline=TRANSCRIPT_DEADLINE,
     ),
-    _TW.fetch("clip", "/v1/twitch/clip", "/{handle}/clip/{slug}", default=True, cache=True),
+    _TW.fetch(
+        "clip",
+        "/v1/twitch/clip",
+        "/{handle}/clip/{slug}",
+        hosts=_TW_CLIP_HOSTS,
+        default=True,
+        cache=True,
+    ),
     # Kick (5)
     _KK.fetch(
         "follower_count",
@@ -129,7 +139,13 @@ CREATOR_MEDIA_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         default=True,
         opts="item_id->id",
     ),
-    _AM.search("search", "/v1/apple-music/search", default=True, opts="result_type->type"),
+    _AM.search(
+        "search",
+        "/v1/apple-music/search",
+        default=True,
+        opts="result_type->type",
+        doc_values=(("result_type", APPLE_MUSIC_SEARCH_TYPES),),
+    ),
     # Spotify (8)
     _SP.fetch("profile", "/v1/spotify/profile", "/user/{id}", default=True, vol="profile"),
     _SP.fetch(
@@ -196,7 +212,13 @@ CREATOR_MEDIA_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
     _KW.fetch("post", "/v1/kwai/post", "/@{handle}/video/{id}", default=True),
     # Flickr (4)
     _FL.search("search", "/v1/flickr/search", default=True, cursor=_CUR_STR),
-    _FL.fetch("post", "/v1/flickr/post", "/photos/{handle}/{id}", default=True),
+    _FL.fetch(
+        "post",
+        "/v1/flickr/post",
+        "/photos/{handle}/{id}",
+        hosts=_FL_POST_HOSTS,
+        default=True,
+    ),
     _FL.fetch("profile", "/v1/flickr/profile", "/people/{handle}", default=True, vol="profile"),
     _FL.fetch("posts", "/v1/flickr/user/posts", "/photos/{handle}", cursor=_CUR_STR, vol="feed"),
     # Snapchat (3)
@@ -204,15 +226,23 @@ CREATOR_MEDIA_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "profile",
         "/v1/snapchat/profile",
         "/add/{handle}",
+        hosts=_SN_PROFILE_HOSTS,
         wire="handle",
         default=True,
         vol="profile",
     ),
-    _SN.fetch("spotlight", "/v1/snapchat/spotlight", "/spotlight/{id}", default=True),
+    _SN.fetch(
+        "spotlight",
+        "/v1/snapchat/spotlight",
+        "/spotlight/{id}",
+        hosts=_SN_SPOT_HOSTS,
+        default=True,
+    ),
     _SN.fetch(
         "comments",
         "/v1/snapchat/spotlight/comments",
         "/spotlight/{id}",
+        hosts=_SN_SPOT_HOSTS,
         cursor=_CUR_STR,
         vol="comments",
     ),

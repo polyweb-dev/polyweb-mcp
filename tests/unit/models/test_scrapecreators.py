@@ -170,12 +170,20 @@ def test_openapi_drift_verifier_detects_all_drift_modes() -> None:
     for param in drifted["paths"]["/v1/linkedin/search/jobs"]["get"]["parameters"]:
         if param["name"] == "date_posted":
             param["schema"]["enum"] = ["last-24-hours"]
+    for param in drifted["paths"]["/v1/instagram/profile"]["get"]["parameters"]:
+        if param["name"] == "cache_max_age":
+            param["schema"]["enum"] = ["1d", "999d"]
+    for param in drifted["paths"]["/v1/google/search"]["get"]["parameters"]:
+        if param["name"] == "region":
+            param["required"] = True
     findings = verify_openapi_snapshot(drifted)
     assert any("Unreviewed OpenAPI operation added: GET /v1/unreviewed/new" in f for f in findings)
     assert any("Pinned OpenAPI operation removed: GET /v1/linkme" in f for f in findings)
     assert any("unreviewed params ['surprise']" in f for f in findings)
     assert any("unreviewed enum params ['surprise']" in f for f in findings)
     assert any("cache_max_age mismatch" in f for f in findings)
+    assert any("param 'cache_max_age': enum drift" in f for f in findings)
+    assert any("OpenAPI newly required params ['region']" in f for f in findings)
     assert any("enum drift" in f for f in findings)
     assert hashlib.sha256(b"x").hexdigest() != SCRAPECREATORS_OPENAPI_SHA256
 
@@ -194,7 +202,25 @@ def test_openapi_drift_verifier_detects_all_drift_modes() -> None:
             "linkedin.search.jobs",
         ),
         ({"platform": "linkedin", "resource": "posts", "cursor": "11"}, "linkedin.search.posts"),
-        ({"platform": "linkedin", "resource": "ads", "countries": "US"}, "linkedin.search.ads"),
+        (
+            {
+                "platform": "linkedin",
+                "resource": "ads",
+                "countries": "US",
+                "start_date": "2026-01-01",
+                "end_date": "2026-01-31",
+            },
+            "linkedin.search.ads",
+        ),
+        (
+            {
+                "platform": "instagram",
+                "resource": "reels",
+                "start_date": "2026-01-01",
+                "end_date": "2026-01-31",
+            },
+            "instagram.search.reels",
+        ),
         (
             {
                 "platform": "tiktok",
@@ -202,6 +228,8 @@ def test_openapi_drift_verifier_detects_all_drift_modes() -> None:
                 "region": "DE,FR",
                 "advertiser_name": "Acme",
                 "adv_biz_ids": "123",
+                "ages": "18-24,25-34",
+                "ad_reach": "0-10k,100k+",
             },
             "tiktok.ad_library.search",
         ),
@@ -212,6 +240,7 @@ def test_openapi_drift_verifier_detects_all_drift_modes() -> None:
                 "region": "all",
                 "start_time": 100,
                 "end_time": 200,
+                "keyword_only": True,
             },
             "tiktok.ad_library.search",
         ),
@@ -235,10 +264,13 @@ def test_openapi_drift_verifier_detects_all_drift_modes() -> None:
                 "platform": "google",
                 "resource": "company_ads",
                 "domain": "example.com",
+                "topic": "political",
+                "region": "US",
                 "get_ad_details": True,
             },
             "google.search.company_ads",
         ),
+        ({"platform": "apple_music", "result_type": "song"}, "apple_music.search.search"),
         (
             {"platform": "youtube", "resource": "channel", "handle": "acme"},
             "youtube.search.channel",
@@ -303,7 +335,79 @@ def test_search_options_valid_cases(payload: dict[str, Any], expected_route_id: 
             {"platform": "tiktok", "resource": "ad_library", "adv_biz_ids": "123"},
             r"requires 'advertiser_name'",
         ),
-        ({"platform": "tiktok", "resource": "ad_library", "region": "US"}, r"EU/EEA/UK"),
+        (
+            {"platform": "tiktok", "resource": "ad_library", "region": "US"},
+            r"invalid value for 'region'",
+        ),
+        (
+            {"platform": "tiktok", "resource": "ad_library", "start_time": 100},
+            r"must be provided together",
+        ),
+        (
+            {"platform": "tiktok", "resource": "ad_library", "start_time": 0, "end_time": 100},
+            r"greater than or equal to 1",
+        ),
+        (
+            {
+                "platform": "tiktok",
+                "resource": "ad_library",
+                "start_time": 100,
+                "end_time": 9_007_199_254_740_992,
+            },
+            r"less than or equal to",
+        ),
+        (
+            {"platform": "tiktok", "resource": "ad_library", "ages": "18-24,18-24"},
+            r"invalid value for 'ages'",
+        ),
+        (
+            {"platform": "tiktok", "resource": "ad_library", "ages": "all,18-24"},
+            r"invalid value for 'ages'",
+        ),
+        (
+            {"platform": "tiktok", "resource": "ad_library", "ad_reach": "10k-100k,10K-100K"},
+            r"invalid value for 'ad_reach'",
+        ),
+        (
+            {
+                "platform": "tiktok",
+                "resource": "ad_library",
+                "keyword_only": True,
+                "advertiser_name": "Acme",
+            },
+            r"cannot be combined",
+        ),
+        (
+            {"platform": "instagram", "resource": "reels", "start_date": "2026-01-01"},
+            r"must be provided together",
+        ),
+        (
+            {
+                "platform": "instagram",
+                "resource": "reels",
+                "date_posted": "last-week",
+                "start_date": "2026-01-01",
+                "end_date": "2026-01-31",
+            },
+            r"cannot be combined",
+        ),
+        (
+            {"platform": "linkedin", "resource": "ads", "start_date": "2026-01-01"},
+            r"must be provided together",
+        ),
+        (
+            {
+                "platform": "google",
+                "resource": "company_ads",
+                "domain": "example.com",
+                "topic": "political",
+            },
+            r"requires 'region'",
+        ),
+        (
+            {"platform": "apple_music", "result_type": "SECRET_SENTINEL_VAL"},
+            r"invalid value for 'result_type'",
+        ),
         (
             {"platform": "tiktok", "resource": "ad_library", "start_time": 200, "end_time": 100},
             r"start_time",
@@ -314,10 +418,15 @@ def test_search_options_valid_cases(payload: dict[str, Any], expected_route_id: 
 def test_search_options_rejects_invalid_and_ambiguous_inputs(
     payload: dict[str, Any], match: str
 ) -> None:
-    with pytest.raises(ValidationError, match=match):
+    with pytest.raises(ValidationError, match=match) as exc_info:
         SearchRequest.model_validate(
             {"query": "test", "providerOptions": {"scrapecreators": payload}}
         )
+    assert all("SECRET_SENTINEL_VAL" not in err["msg"] for err in exc_info.value.errors())
+    if payload.get("result_type") == "SECRET_SENTINEL_VAL":
+        with pytest.raises(ValidationError, match=match) as sc_exc:
+            ScrapeCreatorsSearchOptions.model_validate(payload)
+        assert "SECRET_SENTINEL_VAL" not in str(sc_exc.value)
 
 
 @pytest.mark.parametrize(
@@ -342,6 +451,8 @@ def test_search_options_rejects_invalid_and_ambiguous_inputs(
             {"resource": "basic_profile", "user_id": "42", "cache_max_age": "7d"},
             "instagram.basic_profile",
         ),
+        ("https://www.instagram.com/acme/p/EXAMPLE/", {}, "instagram.post"),
+        ("https://www.instagram.com/acme/reel/EXAMPLE/", {}, "instagram.post"),
         ("https://www.instagram.com/reels/", {}, "instagram.trending"),
         ("https://www.instagram.com/reels/audio/123/", {}, "instagram.audio_reels"),
         ("https://www.instagram.com/stories/highlights/123/", {}, "instagram.highlight_detail"),
@@ -357,6 +468,7 @@ def test_search_options_rejects_invalid_and_ambiguous_inputs(
         ("https://vm.tiktok.com/ZM123/", {}, "tiktok.video"),
         ("https://www.youtube.com/watch?v=abc", {}, "youtube.video"),
         ("https://youtu.be/abc", {}, "youtube.video"),
+        ("https://www.youtube.com/live/abc", {}, "youtube.video"),
         ("https://www.youtube.com/@acme", {}, "youtube.channel"),
         ("https://www.youtube.com/shorts", {}, "youtube.trending"),
         ("https://www.youtube.com/playlist?list=PL1", {}, "youtube.playlist"),
@@ -365,6 +477,11 @@ def test_search_options_rejects_invalid_and_ambiguous_inputs(
             "https://www.youtube.com/watch?v=abc",
             {"resource": "comment_replies", "cursor": "tok1"},
             "youtube.comment_replies",
+        ),
+        (
+            "https://www.linkedin.com/company/acme",
+            {"resource": "company_posts", "page": 7},
+            "linkedin.company_posts",
         ),
         ("https://www.facebook.com/acme", {}, "facebook.profile"),
         ("https://fb.watch/abc/", {}, "facebook.post"),
@@ -430,11 +547,16 @@ def test_search_options_rejects_invalid_and_ambiguous_inputs(
         ("https://www.flickr.com/people/alice", {}, "flickr.profile"),
         ("https://www.flickr.com/photos/alice", {}, "flickr.profile"),
         ("https://www.flickr.com/photos/alice/123", {}, "flickr.post"),
+        ("https://flic.kr/p/2pAbCdE", {}, "flickr.post"),
         ("https://www.snapchat.com/add/alice", {}, "snapchat.profile"),
+        ("https://www.snapchat.com/@alice", {}, "snapchat.profile"),
+        ("https://story.snapchat.com/s/alice", {}, "snapchat.profile"),
         ("https://www.snapchat.com/spotlight/123", {}, "snapchat.spotlight"),
+        ("https://t.snapchat.com/abc123", {}, "snapchat.spotlight"),
         ("https://t.me/channelname", {}, "telegram.channel"),
         ("https://t.me/s/channelname", {}, "telegram.channel"),
         ("https://t.me/channelname/42", {}, "telegram.post"),
+        ("https://t.me/s/channelname/42", {}, "telegram.post"),
         ("https://www.cosmos.so/alice", {}, "cosmos.profile"),
         ("https://www.cosmos.so/e/123", {}, "cosmos.post"),
         ("https://www.cosmos.so/alice/design", {}, "cosmos.cluster"),
@@ -467,13 +589,60 @@ def test_fetch_route_resolution_covers_all_30_platforms(
         ("https://x.com/example", {"extra_field": 1}, r"extra_forbidden|Extra inputs"),
         ("http://x.com/example", {}, r"HTTPS"),
         ("https://user:pass@x.com/example", {}, r"credentials"),
+        ("https://@x.com/alice", {}, r"credentials|'@'"),
         ("https://x.com:8443/example", {}, r"non-standard ports"),
-        ("https://x.com/a%2fb", {}, r"separators"),
+        ("https://x.com/a%2fb", {}, r"encoded separators"),
+        ("https://www.instagram.com/p\\ABC/", {}, r"backslashes"),
+        ("https://x.com/a/../alice", {}, r"dot path segments"),
+        ("https://x.com/%2e%2e/b", {}, r"encoded separators or dots"),
+        ("https://www.instagram.com/p/ABC%252fDEF/", {}, r"encoded separators"),
         ("https://x.com.evil.example/a", {}, r"documented ScrapeCreators Fetch host"),
         ("https://example.com/article", {}, r"documented ScrapeCreators Fetch host"),
         ("https://x.com/example", {"platform": "instagram"}, r"conflicts with URL platform"),
         ("https://x.com/example", {"resource": "comments"}, r"not supported"),
         ("https://www.instagram.com/", {}, r"cannot infer default"),
+        ("https://www.instagram.com/", {"resource": "post"}, r"missing required target anchor"),
+        (
+            "https://www.instagram.com/?foo=bar",
+            {"resource": "comments"},
+            r"missing required target anchor",
+        ),
+        ("https://x.com/", {"resource": "profile"}, r"missing required target anchor"),
+        (
+            "https://library.tiktok.com/ads/detail/?ad_id=1",
+            {"resource": "profile"},
+            r"is not supported by route 'tiktok.profile'",
+        ),
+        ("https://www.amazon.com/dp/B0123", {}, r"cannot infer default"),
+        (
+            "https://www.amazon.com/dp/B0123",
+            {"resource": "shop"},
+            r"does not match canonical target",
+        ),
+        ("https://adstransparency.google.com/foo", {}, r"cannot infer default"),
+        (
+            "https://adstransparency.google.com/foo",
+            {"resource": "ad"},
+            r"does not match canonical target",
+        ),
+        ("https://library.tiktok.com/", {}, r"cannot infer default"),
+        ("https://library.tiktok.com/", {"resource": "ad"}, r"missing required target anchor"),
+        ("https://www.twitch.tv/videos/12345", {}, r"cannot infer default"),
+        (
+            "https://www.twitch.tv/videos/12345",
+            {"resource": "profile"},
+            r"does not match canonical target",
+        ),
+        (
+            "https://flic.kr/p/2pAbCdE",
+            {"resource": "profile"},
+            r"is not supported by route 'flickr.profile'",
+        ),
+        (
+            "https://www.linkedin.com/company/acme",
+            {"resource": "company_posts", "page": 8},
+            r"page must be <= 7",
+        ),
         ("https://github.com/octocat", {"cache_max_age": "7d"}, r"not supported by route"),
         (
             "https://www.youtube.com/watch?v=abc",
@@ -572,6 +741,36 @@ def test_pricing_ceilings_paid_ai_formula_and_post_fallback_threshold() -> None:
         assert should_use_post_fallback(route, threshold + 1) is allowed
     assert PricingSpec(1).base_credits == 1
     assert ROUTE_BY_METHOD_PATH[("POST", "/v1/reddit/post/comments")].is_post_fallback is True
+    # Transcript routes charge 0 on empty/no-transcript responses per OpenAPI.
+    for rid in (
+        "facebook.transcript",
+        "facebook.ad_transcript",
+        "instagram.transcript",
+        "youtube.transcript",
+    ):
+        assert ROUTE_BY_ID[rid].pricing.empty_free is True
+    # Direct wire_param_for checks (renamed wire param, cache_max_age, cursor/page, absent).
+    rd_sub = ROUTE_BY_ID["reddit.subreddit"]
+    assert rd_sub.wire_param_for("sort_by") == "sort"
+    assert rd_sub.wire_param_for("cache_max_age") == "cache_max_age"
+    assert rd_sub.wire_param_for("cursor") == "after"
+    assert rd_sub.wire_param_for("nonexistent") is None
+    assert ROUTE_BY_ID["google.search.search"].wire_param_for("page") == "page"
+    # ZDR is rejected fail-closed with ScrapeCreators, while existing providers stay unaffected.
+    with pytest.raises(ValidationError, match="zero_data_retention"):
+        FetchRequest.model_validate(
+            {
+                "url": "https://x.com/example",
+                "zero_data_retention": True,
+                "providerOptions": {
+                    "scrapecreators": {"resource": "profile", "cache_max_age": "7d"}
+                },
+            }
+        )
+    assert (
+        FetchRequest(url="https://example.com/a", zero_data_retention=True).zero_data_retention
+        is True
+    )
 
 
 def test_rest_and_mcp_schema_parity_compactness_and_existing_provider_invariance() -> None:

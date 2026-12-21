@@ -13,6 +13,7 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polyweb.models.scrapecreators.descriptor import (
+    TIKTOK_AD_LIBRARY_MAX_SAFE_INT,
     ScrapeCreatorsCacheMaxAge,
     ScrapeCreatorsRouteDescriptor,
 )
@@ -219,8 +220,8 @@ class ScrapeCreatorsSearchOptions(_ScrapeCreatorsOptionBase):
     upload_date: str | None = Field(default=None, min_length=1, max_length=32)
     start_date: str | None = Field(default=None, min_length=1, max_length=32)
     end_date: str | None = Field(default=None, min_length=1, max_length=32)
-    start_time: int | None = Field(default=None, ge=0)
-    end_time: int | None = Field(default=None, ge=0)
+    start_time: int | None = Field(default=None, ge=1, le=TIKTOK_AD_LIBRARY_MAX_SAFE_INT)
+    end_time: int | None = Field(default=None, ge=1, le=TIKTOK_AD_LIBRARY_MAX_SAFE_INT)
     sort_by: str | None = Field(default=None, min_length=1, max_length=48)
     timeframe: str | None = Field(default=None, min_length=1, max_length=16)
     trim: bool | None = None

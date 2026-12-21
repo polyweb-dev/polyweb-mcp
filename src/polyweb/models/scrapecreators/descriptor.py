@@ -24,6 +24,7 @@ SCRAPECREATORS_OPENAPI_GROUP_COUNT: Final[int] = 34
 SCRAPECREATORS_OPENAPI_TAG_COUNT: Final[int] = 39
 SCRAPECREATORS_CACHE_MAX_AGE_VALUES: Final[tuple[str, ...]] = ("1d", "3d", "7d", "14d", "30d")
 SCRAPECREATORS_POST_FALLBACK_THRESHOLD_BYTES: Final[int] = 8_192
+TIKTOK_AD_LIBRARY_MAX_SAFE_INT: Final[int] = 9_007_199_254_740_991
 
 # Public TikTok Ads Library covers EU/EEA + UK codes (plus "all").
 TIKTOK_AD_LIBRARY_EU_REGIONS: Final[frozenset[str]] = frozenset(
@@ -61,6 +62,20 @@ TIKTOK_AD_LIBRARY_EU_REGIONS: Final[frozenset[str]] = frozenset(
         "SK",
         "UK",
     }
+)
+TIKTOK_AD_LIBRARY_AGES: Final[frozenset[str]] = frozenset(
+    {"13-17", "18-24", "25-34", "35-44", "45-54", "55+"}
+)
+TIKTOK_AD_LIBRARY_REACH: Final[frozenset[str]] = frozenset({"0-10K", "10K-100K", "100K+"})
+APPLE_MUSIC_SEARCH_TYPES: Final[tuple[str, ...]] = (
+    "all",
+    "song",
+    "album",
+    "artist",
+    "playlist",
+    "station",
+    "music_video",
+    "radio_episode",
 )
 
 TIKTOK_SHOP_REGIONS: Final[tuple[str, ...]] = (
@@ -196,9 +211,13 @@ class ScrapeCreatorsRouteDescriptor:
     matcher: HostPathMatcher
     wire_params: tuple[tuple[str, str], ...] = ()
     enum_constraints: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    documented_value_constraints: tuple[tuple[str, tuple[str, ...]], ...] = ()
     required_options: tuple[str, ...] = ()
     any_of_options: tuple[tuple[str, ...], ...] = ()
     companion_options: tuple[tuple[str, str], ...] = ()
+    paired_options: tuple[tuple[str, str], ...] = ()
+    mutually_exclusive_options: tuple[tuple[str, str], ...] = ()
+    conditional_required_options: tuple[tuple[str, str, str], ...] = ()
     cursor: CursorSpec | None = None
     normalizer: str = ""
     pricing: PricingSpec = PricingSpec()
@@ -239,6 +258,20 @@ class ScrapeCreatorsRouteDescriptor:
             names.add("cache_max_age")
         return frozenset(names)
 
+    @property
+    def allowed_openapi_required_params(self) -> frozenset[str]:
+        """Wire parameters permitted to be marked ``required: true`` in OpenAPI."""
+        names = {wire for opt in self.required_options if (wire := self.wire_param_for(opt))}
+        if self.matcher.url_wire_param:
+            names.add(self.matcher.url_wire_param)
+        if self.query_wire_param:
+            names.add(self.query_wire_param)
+        if self.cursor is not None and self.cursor.required:
+            names.add(self.cursor.wire_param)
+        if self.exposure != "enabled":
+            names.update(self.extra_wire_params)
+        return frozenset(names)
+
     def wire_param_for(self, option: str) -> str | None:
         """Return the vendor wire parameter name for one caller option."""
         for opt_name, wire_name in self.wire_params:
@@ -251,8 +284,8 @@ class ScrapeCreatorsRouteDescriptor:
         return None
 
     def allowed_values(self, option: str) -> tuple[str, ...] | None:
-        """Return allowed enum strings for one option on this route, if constrained."""
-        for opt_name, values in self.enum_constraints:
+        """Return allowed enum or documented strings for one option on this route."""
+        for opt_name, values in (*self.enum_constraints, *self.documented_value_constraints):
             if opt_name == option:
                 return values
         if option == "cache_max_age" and self.freshness.supports_cache_max_age:
@@ -275,11 +308,11 @@ def _parse_opts(raw: str) -> tuple[tuple[str, str], ...]:
     return tuple(parsed)
 
 
-def _parse_companions(raw: str) -> tuple[tuple[str, str], ...]:
+def _parse_pairs(raw: str, sep: str) -> tuple[tuple[str, str], ...]:
     pairs: list[tuple[str, str]] = []
     for item in _split_csv(raw):
-        opt, req = item.split(":", 1)
-        pairs.append((opt.strip(), req.strip()))
+        left, right = item.split(sep, 1)
+        pairs.append((left.strip(), right.strip()))
     return tuple(pairs)
 
 
@@ -298,10 +331,12 @@ class FamilyBuilder:
         path_pattern: str = "",
         *,
         route_id: str | None = None,
+        hosts: tuple[str, ...] | None = None,
         wire: str | None = "url",
         default: bool = False,
         opts: str = "",
         enums: tuple[tuple[str, tuple[str, ...]], ...] = (),
+        doc_values: tuple[tuple[str, tuple[str, ...]], ...] = (),
         req: str = "",
         companions: str = "",
         cursor: CursorSpec | None = None,
@@ -313,6 +348,7 @@ class FamilyBuilder:
         reason: str | None = None,
     ) -> ScrapeCreatorsRouteDescriptor:
         rid = route_id or f"{self.platform}.{resource}"
+        route_hosts = self.hosts if hosts is None else hosts
         return ScrapeCreatorsRouteDescriptor(
             route_id=rid,
             primitive="fetch",
@@ -322,11 +358,12 @@ class FamilyBuilder:
             resource=resource,
             method="GET",
             path=path,
-            matcher=HostPathMatcher(self.hosts, path_pattern, wire, default),
+            matcher=HostPathMatcher(route_hosts, path_pattern, wire, default),
             wire_params=_parse_opts(opts),
             enum_constraints=enums,
+            documented_value_constraints=doc_values,
             required_options=_split_csv(req),
-            companion_options=_parse_companions(companions),
+            companion_options=_parse_pairs(companions, ":"),
             cursor=cursor,
             normalizer=rid,
             pricing=pricing if pricing is not None else PricingSpec(),
@@ -346,9 +383,13 @@ class FamilyBuilder:
         default: bool = False,
         opts: str = "",
         enums: tuple[tuple[str, tuple[str, ...]], ...] = (),
+        doc_values: tuple[tuple[str, tuple[str, ...]], ...] = (),
         req: str = "",
         any_of: tuple[tuple[str, ...], ...] = (),
         companions: str = "",
+        paired: str = "",
+        exclusive: str = "",
+        when_eq_req: tuple[tuple[str, str, str], ...] = (),
         cursor: CursorSpec | None = None,
         pricing: PricingSpec | None = None,
         post_fallback: bool = False,
@@ -366,9 +407,13 @@ class FamilyBuilder:
             matcher=HostPathMatcher(),
             wire_params=_parse_opts(opts),
             enum_constraints=enums,
+            documented_value_constraints=doc_values,
             required_options=_split_csv(req),
             any_of_options=any_of,
-            companion_options=_parse_companions(companions),
+            companion_options=_parse_pairs(companions, ":"),
+            paired_options=_parse_pairs(paired, "+"),
+            mutually_exclusive_options=_parse_pairs(exclusive, "!"),
+            conditional_required_options=when_eq_req,
             cursor=cursor,
             normalizer=rid,
             pricing=pricing if pricing is not None else PricingSpec(),
@@ -394,9 +439,13 @@ def post_fallback_route(get_route: ScrapeCreatorsRouteDescriptor) -> ScrapeCreat
         matcher=get_route.matcher,
         wire_params=get_route.wire_params,
         enum_constraints=get_route.enum_constraints,
+        documented_value_constraints=get_route.documented_value_constraints,
         required_options=get_route.required_options,
         any_of_options=get_route.any_of_options,
         companion_options=get_route.companion_options,
+        paired_options=get_route.paired_options,
+        mutually_exclusive_options=get_route.mutually_exclusive_options,
+        conditional_required_options=get_route.conditional_required_options,
         cursor=get_route.cursor,
         normalizer=get_route.normalizer,
         pricing=get_route.pricing,

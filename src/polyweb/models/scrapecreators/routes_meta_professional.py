@@ -14,24 +14,24 @@ from polyweb.models.scrapecreators.descriptor import (
     post_fallback_route,
 )
 
-_FB_HOSTS: Final[tuple[str, ...]] = (
+_FB_MAIN_HOSTS: Final[tuple[str, ...]] = (
     "facebook.com",
     "www.facebook.com",
     "m.facebook.com",
     "mbasic.facebook.com",
     "web.facebook.com",
     "fb.com",
-    "fb.watch",
 )
+_FB_POST_HOSTS: Final[tuple[str, ...]] = (*_FB_MAIN_HOSTS, "fb.watch")
 _LI_HOSTS: Final[tuple[str, ...]] = ("linkedin.com", "www.linkedin.com", "m.linkedin.com")
 _GH_HOSTS: Final[tuple[str, ...]] = ("github.com", "www.github.com")
 
 _LI = FamilyBuilder("linkedin", "linkedin", _LI_HOSTS)
 _LI_ADS = FamilyBuilder("linkedin_ad_library", "linkedin", _LI_HOSTS)
-_FB = FamilyBuilder("facebook", "facebook", _FB_HOSTS)
-_FB_MKT = FamilyBuilder("facebook_marketplace", "facebook", _FB_HOSTS)
-_FB_EVT = FamilyBuilder("facebook_events", "facebook", _FB_HOSTS)
-_FB_ADS = FamilyBuilder("facebook_ad_library", "facebook", _FB_HOSTS)
+_FB = FamilyBuilder("facebook", "facebook", _FB_MAIN_HOSTS)
+_FB_MKT = FamilyBuilder("facebook_marketplace", "facebook", _FB_MAIN_HOSTS)
+_FB_EVT = FamilyBuilder("facebook_events", "facebook", _FB_MAIN_HOSTS)
+_FB_ADS = FamilyBuilder("facebook_ad_library", "facebook", _FB_MAIN_HOSTS)
 _GH = FamilyBuilder("github", "github", _GH_HOSTS)
 
 _CUR_STR = CursorSpec("cursor")
@@ -39,6 +39,7 @@ _CUR_INT = CursorSpec("cursor", wire_type="integer")
 _CUR_POST = CursorSpec("cursor", post_overflow=True)
 _CUR_FB_NEXT = CursorSpec("cursor", alias_wire_params=("next_page_id",))
 _SHORT_AI = PricingSpec(1, ai_mode="short_free_long_paid")
+_SHORT_AI_EMPTY_FREE = PricingSpec(1, ai_mode="short_free_long_paid", empty_free=True)
 
 _FB_AD_SORT = ("total_impressions", "relevancy_monthly_grouped")
 _FB_AD_STATUS = ("ALL", "ACTIVE", "INACTIVE")
@@ -78,7 +79,9 @@ META_PROFESSIONAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "company_posts",
         "/v1/linkedin/company/posts",
         "/company/{slug}/posts/",
-        cursor=CursorSpec("page", wire_type="integer", min_value=1, accepts_page_option=True),
+        cursor=CursorSpec(
+            "page", wire_type="integer", min_value=1, max_value=7, accepts_page_option=True
+        ),
         vol="feed",
     ),
     _LI.search(
@@ -110,6 +113,7 @@ META_PROFESSIONAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "/v1/linkedin/ads/search",
         query="keyword",
         opts="company,company_id->companyId,countries,start_date->startDate,end_date->endDate",
+        paired="start_date+end_date",
         cursor=CursorSpec("paginationToken"),
     ),
     _LI_ADS.fetch("ad", "/v1/linkedin/ad", "/ad-library/detail/{id}", default=True),
@@ -152,6 +156,7 @@ META_PROFESSIONAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "post",
         "/v1/facebook/post",
         "/{page}/posts/{id}",
+        hosts=_FB_POST_HOSTS,
         default=True,
         opts="allow_long_transcription,get_transcript",
         companions="allow_long_transcription:get_transcript",
@@ -162,8 +167,9 @@ META_PROFESSIONAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "transcript",
         "/v1/facebook/post/transcript",
         "/{page}/posts/{id}",
+        hosts=_FB_POST_HOSTS,
         opts="allow_long_transcription",
-        pricing=_SHORT_AI,
+        pricing=_SHORT_AI_EMPTY_FREE,
         vol="transcript",
         cache=True,
         deadline=TRANSCRIPT_DEADLINE,
@@ -172,6 +178,7 @@ META_PROFESSIONAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "comments",
         "/v1/facebook/post/comments",
         "/{page}/posts/{id}",
+        hosts=_FB_POST_HOSTS,
         opts="feedback_id,sort_by->sort",
         enums=(("sort_by", ("most_relevant", "all")),),
         cursor=_CUR_STR,
@@ -181,6 +188,7 @@ META_PROFESSIONAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "comment_replies",
         "/v1/facebook/post/comment/replies",
         "/{page}/posts/{id}",
+        hosts=_FB_POST_HOSTS,
         wire=None,
         opts="feedback_id,expansion_token",
         req="feedback_id,expansion_token",
@@ -275,7 +283,7 @@ META_PROFESSIONAL_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "/v1/facebook/adLibrary/ad/transcript",
         "/ads/library/?id={id}",
         opts="item_id->id,allow_long_transcription",
-        pricing=_SHORT_AI,
+        pricing=_SHORT_AI_EMPTY_FREE,
         vol="transcript",
         cache=True,
         deadline=TRANSCRIPT_DEADLINE,

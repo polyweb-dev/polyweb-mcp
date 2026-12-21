@@ -22,17 +22,23 @@ _X = FamilyBuilder(
     "twitter",
     ("x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"),
 )
-_RD = FamilyBuilder(
-    "reddit",
-    "reddit",
-    ("reddit.com", "www.reddit.com", "old.reddit.com", "m.reddit.com", "redd.it", "v.redd.it"),
+_RD_MAIN_HOSTS: Final[tuple[str, ...]] = (
+    "reddit.com",
+    "www.reddit.com",
+    "old.reddit.com",
+    "m.reddit.com",
 )
+_RD_POST_HOSTS: Final[tuple[str, ...]] = (*_RD_MAIN_HOSTS, "redd.it")
+_RD_VIDEO_HOSTS: Final[tuple[str, ...]] = (*_RD_POST_HOSTS, "v.redd.it")
+_RD = FamilyBuilder("reddit", "reddit", _RD_MAIN_HOSTS)
 _TS = FamilyBuilder("truthsocial", "truthsocial", ("truthsocial.com", "www.truthsocial.com"))
 _TH = FamilyBuilder(
     "threads", "threads", ("threads.net", "www.threads.net", "threads.com", "www.threads.com")
 )
 _BS = FamilyBuilder("bluesky", "bluesky", ("bsky.app",))
-_PI = FamilyBuilder("pinterest", "pinterest", ("pinterest.com", "www.pinterest.com", "pin.it"))
+_PI_MAIN_HOSTS: Final[tuple[str, ...]] = ("pinterest.com", "www.pinterest.com")
+_PI_PIN_HOSTS: Final[tuple[str, ...]] = (*_PI_MAIN_HOSTS, "pin.it")
+_PI = FamilyBuilder("pinterest", "pinterest", _PI_MAIN_HOSTS)
 
 _CUR_STR = CursorSpec("cursor")
 _RD_TF = ("all", "day", "week", "month", "year")
@@ -41,6 +47,7 @@ _REDDIT_COMMENTS = _RD.fetch(
     "comments",
     "/v1/reddit/post/comments",
     "/r/{subreddit}/comments/{id}/{slug}/",
+    hosts=_RD_POST_HOSTS,
     opts="sort_by->sort,trim",
     enums=(("sort_by", ("confidence", "top", "new", "old", "controversial", "qa")),),
     cursor=CursorSpec("cursor", post_overflow=True),
@@ -74,6 +81,7 @@ MICROBLOG_SEARCH_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
             ),
             ("format", ("text", "image", "video")),
         ),
+        when_eq_req=(("topic", "political", "region"),),
         cursor=_CUR_STR,
         pricing=PricingSpec(1, (OptionMultiplier("get_ad_details", 25),)),
     ),
@@ -154,13 +162,20 @@ MICROBLOG_SEARCH_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         ),
         cursor=_CUR_STR,
     ),
-    _RD.fetch("post", "/v1/reddit/post", "/r/{subreddit}/comments/{id}/{slug}/", default=True),
+    _RD.fetch(
+        "post",
+        "/v1/reddit/post",
+        "/r/{subreddit}/comments/{id}/{slug}/",
+        hosts=_RD_VIDEO_HOSTS,
+        default=True,
+    ),
     _REDDIT_COMMENTS,
     post_fallback_route(_REDDIT_COMMENTS),
     _RD.fetch(
         "transcript",
         "/v1/reddit/post/transcript",
         "/r/{subreddit}/comments/{id}/{slug}/",
+        hosts=_RD_VIDEO_HOSTS,
         opts="language",
         pricing=PricingSpec(1, ai_mode="native_only", empty_free=True),
         vol="transcript",
@@ -243,7 +258,15 @@ MICROBLOG_SEARCH_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
     _BS.fetch("post", "/v1/bluesky/post", "/profile/{handle}/post/{id}", default=True),
     # Pinterest (7)
     _PI.search("search", "/v1/pinterest/search", default=True, opts="trim", cursor=_CUR_STR),
-    _PI.fetch("pin", "/v1/pinterest/pin", "/pin/{id}/", default=True, opts="trim", cache=True),
+    _PI.fetch(
+        "pin",
+        "/v1/pinterest/pin",
+        "/pin/{id}/",
+        hosts=_PI_PIN_HOSTS,
+        default=True,
+        opts="trim",
+        cache=True,
+    ),
     _PI.fetch(
         "pins",
         "/v1/pinterest/user/pins",
