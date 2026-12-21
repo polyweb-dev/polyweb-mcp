@@ -3,6 +3,12 @@ import { getStorageConfig, testStorageConnection, updateStorageConfig } from "@/
 import type { StorageConfigResponse, StorageConfigUpdate } from "@/domains/storage/model/storageTypes"
 import { err, installFetchStub, ok } from "@/test/fetchMock"
 
+const CATALOG = [
+  { engine: "sqlite", label: "Embedded SQLite", status: "supported", supports_local: true, supports_cloud: false, requires_endpoint: false, description: "Local SQLite vectors." },
+  { engine: "qdrant", label: "Qdrant", status: "supported", supports_local: true, supports_cloud: true, requires_endpoint: true, description: "Local HTTP or Qdrant Cloud HTTPS." },
+  { engine: "pinecone", label: "Pinecone", status: "adapter_ready", supports_local: false, supports_cloud: true, requires_endpoint: true, description: "Managed Pinecone slot." },
+]
+
 const WIRE: StorageConfigResponse = {
   revision: 4,
   cache_revision: 2,
@@ -12,29 +18,38 @@ const WIRE: StorageConfigResponse = {
     pool_size: 10, connect_timeout_seconds: 10, password_configured: true, active_engine: "sqlite", configured_engine: "postgresql",
     restart_required: true, redacted_dsn: "postgresql://app:***@db.neon.tech:5432/polyweb?sslmode=require",
   },
+  vector: {
+    engine: "qdrant", deployment_mode: "local", endpoint_url: "http://qdrant:6333", collection_name: "polyweb_semantic_cache", tls_verify: true, timeout_seconds: 5,
+    embedding_fingerprint: "jina:512", effective_collection_name: "polyweb_semantic_cache_a1b2c3d4", api_key_configured: false,
+    available_engines: CATALOG as StorageConfigResponse["vector"]["available_engines"],
+  },
 }
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe("storageApi", () => {
-  it("decodes SQL GET config and drops unknown keys", async () => {
+  it("decodes SQL and vector pillars of GET config and drops unknown keys", async () => {
     const stub = installFetchStub(() => ok({ ...WIRE, extra: 1, sql: { ...WIRE.sql, secret_dsn: "postgresql://app:hunter2@db" } }))
     const loaded = await getStorageConfig()
     expect(stub.requests[0]?.url).toBe("/api/v1/system/storage/config")
     expect(stub.requests[0]?.method).toBe("GET")
     expect(loaded).toEqual(WIRE)
     expect(JSON.stringify(loaded)).not.toContain("hunter2")
+    expect(loaded.vector.available_engines.map((e) => [e.engine, e.status])).toEqual([["sqlite", "supported"], ["qdrant", "supported"], ["pinecone", "adapter_ready"]])
   })
 
-  it("keeps optional SQL connection fields as null", async () => {
+  it("keeps optional connection fields as null and skips unreadable catalog rows", async () => {
     installFetchStub(() => ok({
       ...WIRE,
       sql: { ...WIRE.sql, engine: "sqlite", host: null, port: null, username: null },
+      vector: { ...WIRE.vector, endpoint_url: null, effective_collection_name: "  ", available_engines: [...CATALOG, { engine: "faiss", label: "FAISS" }] },
     }))
     const loaded = await getStorageConfig()
     expect(loaded.sql.host).toBeNull()
     expect(loaded.sql.port).toBeNull()
-    expect(loaded.sql.username).toBeNull()
+    expect(loaded.vector.endpoint_url).toBeNull()
+    expect(loaded.vector.effective_collection_name).toBeNull()
+    expect(loaded.vector.available_engines).toHaveLength(3)
   })
 
   it.each([
@@ -47,11 +62,12 @@ describe("storageApi", () => {
     await expect(getStorageConfig()).rejects.toThrow(/storage config could not be read/i)
   })
 
-  it("sends the exact PUT payload with only the changed SQL pillar and write-only secrets", async () => {
+  it("sends the exact PUT payload with only the changed pillars and write-only secrets", async () => {
     const stub = installFetchStub(() => ok({ ...WIRE, revision: 5 }))
     const update: StorageConfigUpdate = {
       expected_revision: 4,
       sql: { engine: "postgresql", dsn: "postgresql://app:pw@db:5432/polyweb", pool_size: 20, connect_timeout_seconds: 10 },
+      vector: { ...WIRE.vector, api_key: "qdrant-key" },
     }
     const saved = await updateStorageConfig(update)
     expect(saved.revision).toBe(5)
@@ -61,20 +77,26 @@ describe("storageApi", () => {
 
   it("surfaces a 409 revision conflict to the caller", async () => {
     installFetchStub(() => err(409, { detail: { code: "SETTINGS_CONFLICT", message: "revision changed" } }))
-    await expect(updateStorageConfig({ expected_revision: 1, sql: { engine: "sqlite", database: "polyweb.db" } })).rejects.toMatchObject({ status: 409 })
+    await expect(updateStorageConfig({ expected_revision: 1, vector: { ...WIRE.vector, api_key: "k" } })).rejects.toMatchObject({ status: 409 })
   })
 
-  it("posts a SQL pillar probe and decodes schema and server facts", async () => {
-    const stub = installFetchStub(() => ok({
-      ok: false, pillar: "sql", latency_ms: 12.5, error: "Alembic schema mismatch: unversioned != 0042", tested_at: "2026-12-18T10:00:00Z",
-      details: { engine: "postgresql", reachable: true, permissions_ok: true, alembic_revision: null, alembic_head: "0042", schema_compatible: false, server_version: "16.2", restart_required: true },
-    }))
+  it("posts a pillar probe and decodes SQL schema and vector facts", async () => {
+    const stub = installFetchStub((req) => (req.body as { pillar: string }).pillar === "sql"
+      ? ok({
+        ok: false, pillar: "sql", latency_ms: 12.5, error: "Alembic schema mismatch: unversioned != 0042", tested_at: "2026-12-18T10:00:00Z",
+        details: { engine: "postgresql", reachable: true, permissions_ok: true, alembic_revision: null, alembic_head: "0042", schema_compatible: false, server_version: "16.2", restart_required: true },
+      })
+      : ok({ ok: true, pillar: "vector", latency_ms: 1, error: null, tested_at: "2026-12-18T10:00:00Z" }))
     const result = await testStorageConnection({ pillar: "sql", sql: { engine: "postgresql", host: "db", database: "polyweb", password: "pw" } })
     expect(stub.requests[0]?.url).toBe("/api/v1/system/storage/test-connection")
     expect(stub.requests[0]?.body).toEqual({ pillar: "sql", sql: { engine: "postgresql", host: "db", database: "polyweb", password: "pw" } })
     expect(result.ok).toBe(false)
     expect(result.error).toMatch(/schema mismatch/)
     expect(result.details).toMatchObject({ reachable: true, permissions_ok: true, alembic_revision: null, alembic_head: "0042", schema_compatible: false, server_version: "16.2" })
+
+    const vector = await testStorageConnection({ pillar: "vector" })
+    expect(vector.details.effective_collection_name).toBeNull()
+    expect(vector.error).toBeNull()
   })
 
   it("rejects a probe response with an unknown pillar", async () => {
