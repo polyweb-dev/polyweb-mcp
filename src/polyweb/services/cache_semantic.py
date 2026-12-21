@@ -23,6 +23,7 @@ from polyweb.models.contracts import SearchRequest, SearchResponse
 from polyweb.persistence import cache as pc
 from polyweb.services import cache_runtime as rt
 from polyweb.services import cache_semantic_core as core
+from polyweb.services import model_registry_bridge as mr_br
 from polyweb.services.cache_policy import normalize_query, resolve_qdrant_collection_name
 
 type _Pol = cm.EffectiveCachePolicy
@@ -179,6 +180,9 @@ class SemanticCacheEngine:
     async def _secret(self, slot: str, rev: int) -> str | None:
         return await self._secret_slot(core.vault_slot_name(slot, rev))
 
+    def _eff_private(self, pol: _Pol) -> bool:
+        return self._allow_private and pol.allow_private_endpoints
+
     async def _build_vec(self, pol: _Pol) -> pc.SemanticCacheStore | None:
         if self._vec_ov is not None:
             return self._vec_ov
@@ -192,7 +196,7 @@ class SemanticCacheEngine:
                 url,
                 collection=resolve_qdrant_collection_name(pol.qdrant_collection, fp),
                 api_key=await self._secret("qdrant", pol.vault_revision),
-                allow_private=self._allow_private,
+                allow_private=self._eff_private(pol),
                 client=self._http,
             )
         if isinstance(self._store, pc.SQLiteCacheStore):
@@ -202,28 +206,27 @@ class SemanticCacheEngine:
     async def _build_emb(self, pol: _Pol) -> ce.EmbeddingAdapter | None:
         if self._emb_ov is not None or pol.embedding_backend is _Emb.NONE:
             return self._emb_ov
-        dims = pol.embedding_dimensions
+        eff_priv = self._eff_private(pol)
         if pol.embedding_backend is _Emb.FASTEMBED:
-            model = pol.embedding_model or ce.DEFAULT_FASTEMBED_MODEL
-            return _safe_build("embedding", ce.FastEmbedAdapter, model=model, dimensions=dims)
-        if not (url := pol.embedding_base_url) or core.effective_cache_fingerprint(pol) is None:
-            return None
+            return _safe_build(
+                "embedding",
+                lambda: mr_br.build_embedder_from_binding(
+                    mr_br.binding_from_cache_policy(pol, "embedding"), None, eff_priv
+                ),
+            )
+        key = await self._secret("embedding", pol.vault_revision)
         return _safe_build(
             "embedding",
-            ce.OpenAICompatibleEmbeddingAdapter,
-            url,
-            model=pol.embedding_model,
-            api_key=await self._secret("embedding", pol.vault_revision),
-            dimensions=dims,
-            backend=pol.embedding_backend,
-            allow_private=self._allow_private,
-            client=self._http,
+            lambda: mr_br.build_embedder_from_binding(
+                mr_br.binding_from_cache_policy(pol, "embedding"), key, eff_priv, True, self._http
+            ),
         )
 
     async def _build_aux(
         self, pol: _Pol, owned: list[_Closable]
     ) -> tuple[cr.RerankerAdapter | None, cc.QueryClassifierAdapter | None]:
         rr, clf = self._rr_ov, self._clf_ov
+        eff_priv = self._eff_private(pol)
         if rr is None and pol.rerank_backend is not _Rerank.NONE and pol.rerank_base_url:
             rs = pol.rerank_vault_slot
             r_k = await self._secret_slot(
@@ -231,13 +234,9 @@ class SemanticCacheEngine:
             )
             rr = _safe_build(
                 "rerank",
-                cr.build_reranker_adapter,
-                backend=pol.rerank_backend,
-                base_url=pol.rerank_base_url,
-                model=pol.rerank_model,
-                api_key=r_k,
-                allow_private_endpoints=self._allow_private,
-                client=self._http,
+                lambda: mr_br.build_reranker_from_binding(
+                    mr_br.binding_from_cache_policy(pol, "rerank"), r_k, eff_priv, self._http
+                ),
             )
             if rr is not None:
                 owned.append(rr)
@@ -248,13 +247,9 @@ class SemanticCacheEngine:
             )
             clf = _safe_build(
                 "classifier",
-                cc.build_query_classifier,
-                backend=pol.classifier_backend,
-                base_url=pol.classifier_base_url,
-                model=pol.classifier_model,
-                api_key=c_k,
-                allow_private_endpoints=self._allow_private,
-                client=self._http,
+                lambda: mr_br.build_decisions_classifier_from_binding(
+                    mr_br.binding_from_cache_policy(pol, "decisions"), c_k, eff_priv, self._http
+                ),
             )
             if clf is not None:
                 owned.append(clf)

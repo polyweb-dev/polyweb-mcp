@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, cast
@@ -21,8 +23,13 @@ from polyweb.models import model_registry as mr
 from polyweb.models import projects as pm
 from polyweb.models import settings as sm
 from polyweb.models.users import UserPrincipal
+from polyweb.persistence import cache as pc
+from polyweb.persistence import fast_reads
 from polyweb.persistence import settings as ps
 from polyweb.persistence.storage import SQLiteRepository
+from polyweb.services import cache_semantic as sem
+from polyweb.services import cache_semantic_core as sem_core
+from polyweb.services import execution_scope as exec_scope
 from polyweb.services import model_registry as svc
 from polyweb.services import settings as ss
 from polyweb.services.authorization import AuthorizationDenied
@@ -748,6 +755,227 @@ async def test_capability_resolution_and_cache_runtime_wiring(
     assert mock_b.vault_origin is None
     for res in (emb_sys, rr_sys, clf_sys, rr_inh, emb_p):
         await res.aclose()
+
+
+async def test_semantic_cache_engine_propagates_models_policy_ssrf_and_timeouts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Models-namespace allow_private_endpoints and per-slot timeouts reach SemanticCacheEngine."""
+    sys_settings = ps.StoredSettings(
+        namespace=sm.SETTINGS_NAMESPACE,
+        schema_version=sm.SETTINGS_SCHEMA_VERSION,
+        document=sm.SystemSettingsDocument(
+            cache=sm.SystemCacheDefaults(
+                embedding_backend=cm.EmbeddingBackendKind.OPENAI_COMPAT,
+                embedding_base_url="http://localhost:11434/v1",
+                embedding_model="nomic-embed-text",
+                rerank_backend=cm.RerankBackendKind.TEI,
+                rerank_base_url="http://localhost:8080",
+                classifier_backend=cm.ClassifierBackendKind.SYSTEMONE_HTTP,
+                classifier_base_url="http://localhost:8090",
+            )
+        ).model_dump(mode="json", exclude={"revision"}),
+        revision=1,
+    )
+    proj_settings = ps.StoredSettings(
+        namespace=sm.SETTINGS_NAMESPACE,
+        schema_version=sm.SETTINGS_SCHEMA_VERSION,
+        document=pm.ProjectSettingsDocument(
+            cache_models=pm.ProjectCacheModelOverrides(
+                rerank_backend=cm.RerankBackendKind.TEI,
+                rerank_base_url="http://localhost:8081",
+            )
+        ).model_dump(mode="json", exclude={"revision"}),
+        revision=1,
+    )
+    sys_models = ps.StoredSettings(
+        namespace=svc.MODELS_NAMESPACE,
+        schema_version=svc.MODELS_SCHEMA_VERSION,
+        document={
+            "allow_private_endpoints": False,
+            "slots": {
+                "embedding": {"timeout_ms": 9000},
+                "rerank": {"timeout_ms": 4200},
+                "decisions": {"timeout_ms": 2100},
+            },
+            "legacy_snapshot": {
+                "embedding": [
+                    "openai_compat",
+                    "http://localhost:11434/v1",
+                    "nomic-embed-text",
+                    512,
+                    None,
+                ],
+                "rerank": ["tei", "http://localhost:8080", None, None, None],
+                "decisions": ["systemone_http", "http://localhost:8090", None, None, None],
+            },
+        },
+        revision=1,
+    )
+    proj_models = ps.StoredSettings(
+        namespace=svc.MODELS_NAMESPACE,
+        schema_version=svc.MODELS_SCHEMA_VERSION,
+        document={
+            "slots": {"rerank": {"timeout_ms": 7700}},
+            "legacy_snapshot": {"rerank": ["tei", "http://localhost:8081", None, None, None]},
+        },
+        revision=1,
+    )
+    pol = ss.project_cache_policy_from_stored(
+        proj_settings,
+        sys_settings,
+        project_id=_PID,
+        system_models_stored=sys_models,
+        project_models_stored=proj_models,
+    )
+    assert pol.allow_private_endpoints is False
+    assert pol.embedding_timeout_ms == 9000
+    assert pol.rerank_timeout_ms == 7700
+    assert pol.classifier_timeout_ms == 2100
+    assert svc.binding_from_cache_policy(pol, "embedding").timeout_ms == 9000
+    assert svc.binding_from_cache_policy(pol, "rerank").timeout_ms == 7700
+    assert svc.binding_from_cache_policy(pol, "decisions").timeout_ms == 2100
+
+    # Cleared project override does not leak stale project timeout onto inherited system reranker.
+    pol_cleared = ss.project_cache_policy_from_stored(
+        None,
+        sys_settings,
+        project_id=_PID,
+        system_models_stored=sys_models,
+        project_models_stored=proj_models,
+    )
+    assert pol_cleared.rerank_timeout_ms == 4200
+
+    # Stale system legacy_snapshot drops stale timeout_ms while preserving allow_private_endpoints.
+    stale_sys_models = ps.StoredSettings(
+        namespace=svc.MODELS_NAMESPACE,
+        schema_version=svc.MODELS_SCHEMA_VERSION,
+        document={
+            **sys_models.document,
+            "legacy_snapshot": {
+                **sys_models.document["legacy_snapshot"],
+                "embedding": ["tei", "http://old.local", None, 512, None],
+            },
+        },
+        revision=1,
+    )
+    pol_stale = ss.project_cache_policy_from_stored(
+        None, sys_settings, project_id=_PID, system_models_stored=stale_sys_models
+    )
+    assert pol_stale.allow_private_endpoints is False
+    assert pol_stale.embedding_timeout_ms == 5000
+
+    # Fast-read SQL single hop and execution_scope fast/session paths propagate models policy.
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(
+            "CREATE TABLE project_settings "
+            "(project_id TEXT, namespace TEXT, schema_version INT, overrides TEXT, revision INT)"
+        )
+        conn.execute(
+            "CREATE TABLE system_settings "
+            "(namespace TEXT, schema_version INT, document TEXT, revision INT)"
+        )
+        for st in (proj_settings, proj_models):
+            conn.execute(
+                "INSERT INTO project_settings VALUES (?, ?, ?, ?, ?)",
+                (str(_PID), st.namespace, st.schema_version, json.dumps(st.document), st.revision),
+            )
+        for st in (sys_settings, sys_models):
+            conn.execute(
+                "INSERT INTO system_settings VALUES (?, ?, ?, ?)",
+                (st.namespace, st.schema_version, json.dumps(st.document), st.revision),
+            )
+        p_s, s_s, p_m, s_m, failed = fast_reads._read_trace_settings_sync(
+            conn, project_id=_PID, namespace=sm.SETTINGS_NAMESPACE
+        )
+    finally:
+        conn.close()
+    assert not failed
+    ctx = pm.ProjectContext(
+        account_id=pm.DEFAULT_INSTALLATION_ACCOUNT_ID,
+        project_id=_PID,
+        principal=pm.HumanPrincipal(user_id=_UID, session_id=_UID),
+        effective_permissions=frozenset(),
+        policy_revision=1,
+    )
+    fast_pol = exec_scope._cache_policy_from_boundary(
+        fast_reads.FastBoundaryRead(ctx, pm.ProjectStatus.ACTIVE, None, p_s, s_s, False, p_m, s_m)
+    )
+    assert fast_pol.allow_private_endpoints is False
+    assert (fast_pol.embedding_timeout_ms, fast_pol.rerank_timeout_ms) == (9000, 7700)
+    assert fast_pol.classifier_timeout_ms == 2100
+
+    class _FakeScopedRepo:
+        def __init__(self, _session: object, *, context: object) -> None:
+            _ = context
+
+        def settings(self, ns: str) -> object:
+            val = proj_models if ns == svc.MODELS_NAMESPACE else proj_settings
+
+            class _Reader:
+                async def read(self) -> ps.StoredSettings:
+                    return val
+
+            return _Reader()
+
+    class _FakeSysRepo:
+        def __init__(self, _session: object) -> None:
+            pass
+
+        async def get(self, ns: str) -> ps.StoredSettings:
+            return sys_models if ns == svc.MODELS_NAMESPACE else sys_settings
+
+    monkeypatch.setattr(exec_scope, "ProjectScopedRepository", _FakeScopedRepo)
+    monkeypatch.setattr(exec_scope, "SystemSettingsRepository", _FakeSysRepo)
+    _trace_pol, sess_pol = await exec_scope._policies_in_session(cast(AsyncSession, object()), ctx)
+    assert sess_pol.allow_private_endpoints is False
+    assert (sess_pol.embedding_timeout_ms, sess_pol.rerank_timeout_ms) == (9000, 7700)
+    assert sess_pol.classifier_timeout_ms == 2100
+
+    # Runtime keys change when models-namespace allow_private_endpoints or timeout_ms changes.
+    pol_open = pol.model_copy(update={"allow_private_endpoints": True})
+    assert sem_core.compute_core_runtime_key(pol) != sem_core.compute_core_runtime_key(pol_open)
+    assert sem_core.compute_aux_runtime_key(pol) != sem_core.compute_aux_runtime_key(pol_open)
+    assert sem_core.compute_core_runtime_key(pol_open) != sem_core.compute_core_runtime_key(
+        pol_open.model_copy(update={"embedding_timeout_ms": 12000})
+    )
+    assert sem_core.compute_aux_runtime_key(pol_open) != sem_core.compute_aux_runtime_key(
+        pol_open.model_copy(update={"rerank_timeout_ms": 12000})
+    )
+
+    # SemanticCacheEngine rejects private adapters when models-namespace allow_private is False,
+    # and constructs them with propagated timeouts when allow_private is True.
+    engine = sem.SemanticCacheEngine(
+        cast(pc.ExactDocumentCacheStore, object()), allow_private_endpoints=True
+    )
+    try:
+        async with engine._runtime_lease(pol) as blocked:
+            assert blocked is not None
+            assert blocked.embedder is None
+            assert blocked.reranker is None
+            assert blocked.classifier is None
+        async with engine._runtime_lease(pol_open) as active:
+            assert active is not None
+            assert isinstance(active.embedder, ce.OpenAICompatibleEmbeddingAdapter)
+            assert isinstance(active.reranker, cr.HttpRerankerAdapter)
+            assert isinstance(active.classifier, cc.OpenRouterJevClassifierAdapter)
+            assert active.embedder._timeout.read == 9.0
+            assert active.reranker._timeout.read == 7.7
+            assert active.classifier._timeout.read == 2.1
+        pol_off = cm.EffectiveCachePolicy(
+            embedding_backend=cm.EmbeddingBackendKind.NONE,
+            rerank_backend=cm.RerankBackendKind.NONE,
+            classifier_backend=cm.ClassifierBackendKind.HEURISTIC,
+        )
+        async with engine._runtime_lease(pol_off) as disabled:
+            assert disabled is not None
+            assert disabled.embedder is None
+            assert disabled.reranker is None
+            assert disabled.classifier is None
+    finally:
+        await engine.aclose()
 
 
 async def test_keyless_updates_and_legacy_project_reset_tombstone(

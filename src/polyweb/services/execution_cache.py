@@ -21,6 +21,7 @@ from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.models import contracts as ct
 from polyweb.models.cache import CacheMode, EffectiveCachePolicy
 from polyweb.models.execution_failures import ExecutionRequestInvalid
+from polyweb.models.model_registry import MODELS_NAMESPACE
 from polyweb.models.observability import ExecutionAttribution
 from polyweb.models.projects import ProjectContext
 from polyweb.models.settings import SETTINGS_NAMESPACE
@@ -107,8 +108,15 @@ async def _resolve_sweep_policy(
 ) -> EffectiveCachePolicy:
     async with repository.session() as session:
         await begin_read_snapshot(session)
-        system_stored = await SystemSettingsRepository(session).get(SETTINGS_NAMESPACE)
-    return project_cache_policy_from_stored(None, system_stored, runtime_settings=runtime_settings)
+        sys_repo = SystemSettingsRepository(session)
+        system_stored = await sys_repo.get(SETTINGS_NAMESPACE)
+        system_models = await sys_repo.get(MODELS_NAMESPACE)
+    return project_cache_policy_from_stored(
+        None,
+        system_stored,
+        runtime_settings=runtime_settings,
+        system_models_stored=system_models,
+    )
 
 
 def build_execution_cache(
@@ -142,7 +150,9 @@ def build_execution_cache(
             store,
             secret_store=secret_store,
             policy_loader=load_policy,
-            allow_private_endpoints=cfg.cache_allow_private_endpoints,
+            allow_private_endpoints=(
+                cfg.allow_private_endpoints or cfg.cache_allow_private_endpoints
+            ),
         )
         return CacheService(
             store,
