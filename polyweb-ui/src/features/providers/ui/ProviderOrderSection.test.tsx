@@ -231,18 +231,35 @@ describe("Provider order section", () => {
     expect(screen.queryByRole("columnheader", { name: "On" })).toBeNull()
   })
 
-  it("repro #278: an excluded provider is a row of the table, not a loose list below it", async () => {
-    render(<ProviderOrderSection context={context()} />)
+  it("repro #278/#362: an excluded provider stays in the table as a muted unranked row with aligned switch", async () => {
+    render(<ProviderOrderSection context={context({
+      isOwner: true,
+      poolOperations: (provider) => (provider === "brave" ? ["fetch"] : ["search", "fetch"]),
+    })} />)
     const table = await screen.findByRole("table", { name: "Search provider order" })
+    const firstActive = within(table).getByText("Tavily").closest("tr")
+    const lastActive = within(table).getByText("Exa").closest("tr")
     const excluded = within(table).getByText("Brave Search").closest("tr")
-    if (!excluded) throw new Error("Missing Brave Search row")
+    if (!firstActive || !lastActive || !excluded) throw new Error("Missing provider rows")
     // It lives in the table body, so its cells line up with every other row.
     expect(excluded.closest("table")).toBe(table)
     const cells = within(excluded).getAllByRole("cell")
-    expect(cells).toHaveLength(within(table).getAllByRole("row")[1]!.querySelectorAll("td").length)
-    // No rank, and it cannot be dragged into one.
-    expect(within(excluded).getByLabelText("Not in dispatch order")).toBeInTheDocument()
+    expect(cells).toHaveLength(within(firstActive).getAllByRole("cell").length)
+    // Active rows are not marked disabled; the last active row carries the divider above muted rows.
+    expect(firstActive).not.toHaveAttribute("data-disabled")
+    expect(firstActive.className).not.toContain("border-b-[var(--border-subtle)]")
+    expect(lastActive).not.toHaveAttribute("data-disabled")
+    expect(lastActive.className).toContain("border-b-[var(--border-subtle)]")
+    expect(excluded).toHaveAttribute("data-disabled", "true")
+    expect(excluded.className).not.toContain("border-b-[var(--border-subtle)]")
+    expect(within(excluded).getByText("Brave Search").parentElement).toHaveClass("text-[var(--muted)]")
+    expect(cells[2]).toHaveClass("text-[var(--muted)]")
+    expect(cells[4]).toHaveClass("text-[var(--muted)]")
+    // No rank or reorder controls, while the On switch stays aligned in the On column.
+    expect(within(excluded).getByLabelText("Not in dispatch order")).toHaveTextContent("—")
     expect(within(excluded).queryByLabelText(/Drag .* priority/)).toBeNull()
+    expect(within(excluded).queryByRole("button", { name: /priority/ })).toBeNull()
+    expect(within(cells[5]!).getByRole("switch", { name: "Use Brave Search for Search" })).not.toBeChecked()
     // The old loose block is gone.
     expect(screen.queryByText("Not in this order:")).not.toBeInTheDocument()
     expect(screen.queryByText(/Not in this list/)).not.toBeInTheDocument()

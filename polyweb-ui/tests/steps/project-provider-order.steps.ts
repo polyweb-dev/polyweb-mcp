@@ -61,9 +61,16 @@ When("I reload the Providers page", async ({ page }) => {
 
 Then("Tavily serves Fetch but not Search", async ({ page }) => {
   const search = page.getByRole("table", { name: "Search provider order" })
-  await expect(search.getByRole("row", { name: /Tavily/ })).toHaveCount(0)
+  const tavilySearchRow = search.getByRole("row", { name: /Tavily/ })
+  await expect(tavilySearchRow).toBeVisible()
+  await expect(tavilySearchRow).toHaveAttribute("data-disabled", "true")
+  await expect(tavilySearchRow.getByLabel("Not in dispatch order")).toHaveText("—")
+  await expect(tavilySearchRow.getByRole("switch", { name: "Use Tavily for Search" })).not.toBeChecked()
+  await expect(page.getByText("Not in this order:")).toHaveCount(0)
   await page.getByRole("tab", { name: /^Fetch/ }).click()
   await expect(page.getByRole("tabpanel")).toHaveCount(1)
   const fetchPanel = page.getByRole("tabpanel", { name: /^Fetch/ })
-  await expect(fetchPanel.getByRole("table", { name: "Fetch provider order" }).getByRole("row", { name: /Tavily/ })).toBeVisible()
+  const tavilyFetchRow = fetchPanel.getByRole("table", { name: "Fetch provider order" }).getByRole("row", { name: /Tavily/ })
+  await expect(tavilyFetchRow).toBeVisible()
+  await expect(tavilyFetchRow.getByRole("switch", { name: "Use Tavily for Fetch" })).toBeChecked()
 })
