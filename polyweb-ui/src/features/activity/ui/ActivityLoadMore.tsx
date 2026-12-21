@@ -1,13 +1,13 @@
 import { Button } from "@/shared/ui/button"
 import type { ActivityController } from "../model/useActivityController"
 
-/** "Showing 50 traces · more available" when the cursor has another page. */
+/** "Showing 50 requests · more available" when the cursor has another page. */
 function countText(count: number, hasMore: boolean): string {
-  const noun = count === 1 ? "trace" : "traces"
+  const noun = count === 1 ? "request" : "requests"
   return `Showing ${count.toLocaleString("en-US")} ${noun}${hasMore ? " · more available" : ""}`
 }
 
-/** Footer of the Activity list: how many traces are loaded, and "Load more" when the cursor has more. */
+/** Footer of the Activity list: how many requests are loaded, and "Load more" when the cursor has more. */
 export function ActivityLoadMore({ controller }: { controller: ActivityController }) {
   return (
     <div className="flex flex-col items-center gap-2">
@@ -16,7 +16,7 @@ export function ActivityLoadMore({ controller }: { controller: ActivityControlle
       </p>
       {controller.moreStatus === "error" && (
         <p role="alert" className="text-[13px]" style={{ color: "var(--status-danger)" }}>
-          Couldn't load more traces: {controller.moreError}
+          Couldn't load more requests: {controller.moreError}
         </p>
       )}
       {controller.hasMore && (

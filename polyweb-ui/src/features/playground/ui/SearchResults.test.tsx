@@ -226,7 +226,7 @@ describe("SearchResults View details", () => {
     expect(sourceValue).not.toHaveClass("text-[11px]")
     expect(within(cardFor(/^Result one/)).queryByText(/Hybrid|Cached/)).toBeNull()
     const html = container.innerHTML
-    expect(html.indexOf("Snippet summary")).toBeLessThan(html.indexOf("TTL left"))
+    expect(html.indexOf("Snippet summary")).toBeLessThan(html.indexOf("Expires in"))
     expect(screen.getByText("Semi-static")).toBeInTheDocument()
     expect(screen.queryByText("semi_static")).toBeNull()
     expect(screen.getByText("Matched query").closest("dl")).not.toBeNull()
@@ -245,12 +245,12 @@ describe("SearchResults View details", () => {
       cache: { cached: true, tier: "hybrid", similarity: 1.5, matchedQuery: "leaked query", ttlRemainingSeconds: 180, cachedItemCount: 1, liveItemCount: 1 },
     }
     render(<SearchResults controller={{ ...controller(), selectedResultForPreview: cachedHit } as never} renderTraceDetails={renderTraceDetails} result={mixed} />)
-    const cardExactBadge = within(cardFor(/^Cached hit/)).getByText("Exact")
+    const cardExactBadge = within(cardFor(/^Cached hit/)).getByText("Exact match")
     expect(cardExactBadge).toHaveClass("border", "text-[11px]")
     const cardLiveBadge = within(cardFor(/^Live hit/)).getByText("Live")
     expect(cardLiveBadge).toHaveClass("border", "text-[11px]")
     expect(screen.queryByText("leaked query")).toBeNull()
-    expect(screen.queryByText("TTL left")).toBeNull()
+    expect(screen.queryByText("Expires in")).toBeNull()
     expect(screen.queryByText(/NaN%|150%/)).toBeNull()
   })
 })

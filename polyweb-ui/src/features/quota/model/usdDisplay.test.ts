@@ -146,7 +146,7 @@ describe("providerUsdModel", () => {
     })
     expect(model.sharedPoolId).toBe("pool-synth-1")
     expect(model.sharedNote).toBe(
-      "Shared pool pool-synth-1: the two views read the same funds and do not add up.",
+      "Search and fetch share one pool: the two views read the same funds and do not add up.",
     )
   })
 

@@ -34,7 +34,7 @@ function cacheDetailRows(cache: ResponseCacheInfo): ReactNode[] {
   const hasAge = cache.ageSeconds !== undefined || cache.cachedAt !== undefined
   return [
     hasAge ? factRow("Age", <span className="text-[var(--text-strong)] tnum" title={cache.cachedAt}>{formatCacheAge(cache.ageSeconds, cache.cachedAt)}</span>) : null,
-    cache.ttlRemainingSeconds !== undefined ? factRow("TTL left", <span className="text-[var(--text-strong)] tnum">{formatCacheDuration(cache.ttlRemainingSeconds)}</span>) : null,
+    cache.ttlRemainingSeconds !== undefined ? factRow("Expires in", <span className="text-[var(--text-strong)] tnum">{formatCacheDuration(cache.ttlRemainingSeconds)}</span>) : null,
     categoryRow(cache),
     (cache.estimatedSavingsUsd ?? 0) > 0 ? factRow("Saved", <span className="text-[var(--accent-seafoam)] font-medium tnum">{formatCacheSavingsUsd(cache.estimatedSavingsUsd)}</span>) : null,
   ].filter(Boolean)

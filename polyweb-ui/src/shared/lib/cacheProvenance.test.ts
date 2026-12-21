@@ -14,7 +14,7 @@ import {
 
 describe("cacheProvenance formatters", () => {
   it("formats tiers, volatility labels, compact durations, savings, similarity, and bypass reasons cleanly", () => {
-    expect(formatCacheTierLabel("exact")).toBe("Exact")
+    expect(formatCacheTierLabel("exact")).toBe("Exact match")
     expect(formatCacheTierLabel("semantic")).toBe("Semantic")
     expect(formatCacheTierLabel("hybrid")).toBe("Hybrid")
     expect(formatCacheTierLabel("url")).toBe("URL")

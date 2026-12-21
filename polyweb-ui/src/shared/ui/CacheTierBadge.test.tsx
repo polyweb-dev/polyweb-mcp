@@ -12,7 +12,7 @@ describe("CacheTierBadge", () => {
       </div>
     )
 
-    const pill = screen.getByText("Exact")
+    const pill = screen.getByText("Exact match")
     expect(pill).toHaveClass("border", "text-[11px]", "text-[var(--accent-seafoam)]")
 
     const hitValue = screen.getByText("Hybrid 95%")

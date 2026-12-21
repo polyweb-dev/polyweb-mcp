@@ -131,7 +131,9 @@ function providerCell(options: TraceRowOptions, isCached: boolean): ReactNode {
 function statusCell(summary: TraceSummary): ReactNode {
   const display = summary.error && summary.error.type !== "cache_only_miss" ? formatTraceErrorDisplay(summary.error) : null
   if (display === null) return <TraceStatusPill outcome={summary.outcome} />
-  const title = display.code === null ? display.message : `${display.message} (${display.code})`
+  // The message is truncated on screen, so the tooltip carries it in
+  // full, with the hint after it rather than in place of it.
+  const title = display.hint === null ? display.message : `${display.message} — ${display.hint}`
   return (
     <span className="flex min-w-0 max-w-[180px] flex-col leading-4 xl:max-w-[310px]">
       <TraceStatusPill outcome={summary.outcome} />
