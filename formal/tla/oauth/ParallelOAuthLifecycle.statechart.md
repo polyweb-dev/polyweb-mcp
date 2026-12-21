@@ -77,3 +77,7 @@ stateDiagram-v2
 - **Bounds:** `Polls = {"p1", "p2", "p3"}`, `Refreshes = {"rf1", "rf2"}`, `POLL_INTERVAL = 1`, `MAX_TIME = 2`, `MAX_GEN = 8`.
 - **Assumptions:** SQLite write transactions serialize `begin_connect`, `_claim_poll`, `record_tokens`, `mark_refresh_failed`, `disconnect`, and `end_unauthorized_oauth_flows`; vendor HTTP calls execute outside database transactions.
 - **Non-goals:** Encrypted secret-slot AES/Fernet cryptography, `DeviceSlowDown` interval backoff arithmetic, and `VaultOAuthService.disconnect` pre-commit `revoke_token_required` HTTP error handling are not modeled here.
+
+## Expiry boundary
+
+The flow deadline is modeled at MAX_TIME. ClaimPoll admits vendor calls only before that deadline. ExpireFlow ends a pending generation only when no lease is live. Python rechecks lease liveness inside the disconnect write transaction, including after a backward clock adjustment. The updated state graph requires a fresh formal-tla CI run.

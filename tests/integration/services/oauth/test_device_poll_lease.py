@@ -151,3 +151,28 @@ async def test_vendor_deadline_releases_the_lease(oauth_case, monkeypatch):
     case.clock[0] += timedelta(seconds=start.interval)
     assert (await case.poll()).status is OAuthGrantStatus.CONNECTED
     assert vendor_calls == 2
+
+
+async def test_expiry_preserves_live_poll(oauth_case, monkeypatch):
+    case = oauth_case
+    case.stub.poll_script = ["success"]
+    vendor = _GatedVendor(monkeypatch)
+    start = await case.start()
+    case.clock[0] += timedelta(seconds=start.expires_in - 1)
+    first = asyncio.create_task(case.poll())
+    await vendor.entered.wait()
+    try:
+        case.clock[0] += timedelta(seconds=1)
+        assert (await case.poll()).status is OAuthGrantStatus.PENDING
+        assert vendor.calls == 1
+    finally:
+        vendor.release.set()
+    assert (await first).status is OAuthGrantStatus.CONNECTED
+    assert case.stub.revoke_calls == 0
+
+
+async def test_expiry_without_live_poll_ends_flow(oauth_case):
+    start = await oauth_case.start()
+    oauth_case.clock[0] += timedelta(seconds=start.expires_in)
+    assert (await oauth_case.poll()).status is OAuthGrantStatus.DISCONNECTED
+    assert oauth_case.stub.revoke_calls == 0

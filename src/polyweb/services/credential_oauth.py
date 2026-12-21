@@ -18,7 +18,7 @@ Fences, all enforced in serialized write transactions:
   a concurrent poll answers ``pending`` without calling the vendor, so it can
   never spend the single-use device code and end a flow that was just
   approved (POLYWEBMCP-76). The vendor call is bounded by a deadline shorter
-  than the lease, so an expired lease always means the holder gave up.
+  than the lease. A holder may still be completing after its lease expires.
   Before storing tokens it re-checks, in the write transaction, the caller's
   and the initiator's live permission, the credential's status and the grant's
   token generation (compare-and-set). If any check fails the tokens are
@@ -141,7 +141,7 @@ _MAX_INTERVAL_SECONDS: Final[int] = 60
 #: Hard deadline for one vendor token poll, whatever the HTTP client's timeouts.
 _POLL_VENDOR_DEADLINE_SECONDS: Final[float] = 30.0
 #: How long one poll's lease blocks other polls. Longer than the vendor
-#: deadline, so a lease only lapses once its holder can no longer get tokens.
+#: deadline. Completion can still follow lease expiry.
 _POLL_LEASE_SECONDS: Final[int] = 40
 _TARGET_TYPE: Final[str] = "credential"
 
@@ -380,9 +380,9 @@ class CredentialOAuthService:
             return state
         if isinstance(state, StoredOAuthGrant):
             # The pending flow lost its device code: end it as expired.
-            return await self._end_flow(credential_id, target, state, FLOW_EXPIRED, actor)
-        if state.flow.expires_at <= self._clock():
-            return await self._end_flow(credential_id, target, state.grant, FLOW_EXPIRED, actor)
+            return await self._end_flow(
+                credential_id, target, state, FLOW_EXPIRED, actor, respect_live_lease=True
+            )
         async with self._vendor() as vendor:
             try:
                 async with asyncio.timeout(_POLL_VENDOR_DEADLINE_SECONDS):
@@ -526,19 +526,21 @@ class CredentialOAuthService:
         credential_id: UUID,
     ) -> _PollState | StoredOAuthGrant | CredentialOAuthStatusRead:
         state = await self._poll_state(session, actor, target, credential_id)
-        if not isinstance(state, _PollState) or state.flow.expires_at <= self._clock():
+        if not isinstance(state, _PollState):
             return state
         key = _poll_timing_key(credential_id, state.grant.token_generation)
         row = await session.get(RuntimeSettingRow, key)
         timing = _poll_timing(row, state.flow.interval)
         now = self._clock()
-        if timing.leased_at(now):
+        lease_until = timing.lease_until
+        if lease_until is not None and lease_until > now:
             # Another poll is at the vendor with this device code. Calling the
             # vendor now could only spend the code it is about to redeem.
-            assert timing.lease_until is not None
-            remaining = (timing.lease_until - now).total_seconds()
+            remaining = (lease_until - now).total_seconds()
             wait = min(max(ceil(remaining), 1), timing.interval)
             return _status_read(credential_id, state.grant, interval=wait)
+        if state.flow.expires_at <= now:
+            return state.grant
         if timing.last_poll_at is not None:
             due = timing.last_poll_at + timedelta(seconds=timing.interval)
             remaining = (due - now).total_seconds()
@@ -722,6 +724,7 @@ class CredentialOAuthService:
         actor: UserPrincipal,
         *,
         require_lease: str | None = None,
+        respect_live_lease: bool = False,
     ) -> CredentialOAuthStatusRead:
         """End a device flow at its generation: no active flow, no stored tokens.
 
@@ -738,10 +741,13 @@ class CredentialOAuthService:
 
         async def operation(session: AsyncSession) -> StoredOAuthGrant | None:
             grants = CredentialOAuthGrantRepository(session)
-            if require_lease is not None:
+            if require_lease is not None or respect_live_lease:
                 key = _poll_timing_key(credential_id, grant.token_generation)
                 row = await session.get(RuntimeSettingRow, key)
-                if _poll_timing(row, 0).lease_id != require_lease:
+                timing = _poll_timing(row, 0)
+                if respect_live_lease and timing.leased_at(self._clock()):
+                    return await self._target_grant(session, target, credential_id)
+                if require_lease is not None and timing.lease_id != require_lease:
                     return await self._target_grant(session, target, credential_id)
             await self._tombstone_generation(session, credential_id, grant.token_generation)
             changed = await grants.disconnect(

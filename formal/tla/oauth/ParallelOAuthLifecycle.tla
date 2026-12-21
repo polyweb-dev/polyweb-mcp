@@ -171,6 +171,7 @@ StartFlow ==
 LeaseLive == leaseOwner # "none" /\ now < leaseUntil
 
 ClaimPoll(p) ==
+    /\ now < MAX_TIME
     /\ pollPhase[p] = "idle"
     /\ grantStatus = "pending"
     /\ (lastPollAt = -1 \/ now >= lastPollAt + POLL_INTERVAL)
@@ -412,6 +413,20 @@ Disconnect ==
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
                    expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
 
+\* Flow expiry is terminal only after any live poll lease has ended.
+ExpireFlow ==
+    /\ grantStatus = "pending"
+    /\ now = MAX_TIME
+    /\ ~LeaseLive
+    /\ tokenGen < MAX_GEN
+    /\ grantStatus' = "disconnected"
+    /\ tokenGen' = tokenGen + 1
+    /\ UNCHANGED <<leaseOwner, leaseUntil, leaseLapsed, pollSawLapse>>
+    /\ UNCHANGED <<now, accessExpiresAt, lastPollAt, vendorCodeConsumed,
+                   initiatorPermitted, pollPhase, pollGen, rfPhase, rfGen, disconnectedByPoll,
+                   genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+                   expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
 \* CredentialService._load_material (credentials.py:600-612)
 \* Refuses non-connected or expired (access_expires_at <= now) grants.
 LoadMaterialCheck ==
@@ -451,6 +466,7 @@ Next ==
     \/ \E rf \in Refreshes : RefreshMarkFailed(rf)
     \/ \E rf \in Refreshes : RefreshStoreTokens(rf)
     \/ Disconnect
+    \/ ExpireFlow
     \/ LoadMaterialCheck
     \/ TickClock
     \/ Done
@@ -483,7 +499,7 @@ RevokedInitiatorCannotConnect ==
 RefreshFailedNeverResurrected ==
     ~resurrectedRefreshFail
 
-\* INV-6 (REAL BUG FOUND in credential_oauth.py:318-350, 451-474, 603-636!):
+\* INV-6 (FIXED RACE FOUND in credential_oauth.py:318-350, 451-474, 603-636!):
 \* A user-approved device flow whose vendor token exchange succeeded must not be
 \* disconnected and have its fresh tokens revoked by a concurrent poll racing on the
 \* same single-use RFC 8628 device code.
