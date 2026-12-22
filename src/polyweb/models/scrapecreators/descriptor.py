@@ -539,10 +539,17 @@ def estimate_route_max_credits(
         raise ValueError(
             "allow_long_transcription=true has no enforceable upstream duration cap and is blocked"
         )
+    active_multipliers = [
+        rule for rule in descriptor.pricing.multipliers if opts.get(rule.option) is True
+    ]
+    if len(active_multipliers) > 1:
+        names = ", ".join(rule.option for rule in active_multipliers)
+        raise ValueError(
+            f"combined credit multiplier options ({names}) on {descriptor.route_id!r} are unpriced"
+        )
     charge = descriptor.pricing.base_credits
-    for rule in descriptor.pricing.multipliers:
-        if opts.get(rule.option) is True and rule.credits > charge:
-            charge = rule.credits
+    if active_multipliers and active_multipliers[0].credits > charge:
+        charge = active_multipliers[0].credits
     return charge
 
 

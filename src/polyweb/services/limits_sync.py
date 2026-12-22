@@ -58,6 +58,78 @@ TAVILY_LEASE_SECONDS = 90
 MAX_BACKOFF_SECONDS = 600
 # Tavily's usage endpoint is capped at ten requests per ten minutes.
 _THROTTLED_PROVIDERS: dict[str, int] = {"tavily": TAVILY_MIN_SECONDS}
+# In-flight per-pool sync tasks keyed by ``(id(repository), pool_id)`` so
+# concurrent refreshes targeting the same team pool coalesce onto one request.
+_INFLIGHT_POOL_SYNCS: dict[tuple[int, str], asyncio.Task[SyncResult]] = {}
+# Credential-scoped failures where trying a sibling key on the same team can recover.
+_CREDENTIAL_FALLBACK_ERRORS: frozenset[str] = frozenset(
+    {"invalid_api_key", "api_key_credit_limit_exceeded", "adapter_unavailable", "forbidden"}
+)
+
+
+def combined_sync_result(results: Sequence[SyncResult]) -> SyncResult:
+    """Fold per-credential syncs into the provider result: synced wins, then failed."""
+
+    for status in ("synced", "failed"):
+        matching = [result for result in results if result.status == status]
+        if matching:
+            return matching[0].model_copy(
+                update={"changed": any(result.changed for result in matching)}
+            )
+    return results[0]
+
+
+def visible_scoped_pool(
+    pool: NativePool | None,
+    scope: ProviderObservationScope,
+    identities: dict[str, tuple[str, set[int]]],
+) -> NativePool | None:
+    """Return ``pool`` iff its recorded generation belongs to an active key of ``scope``."""
+
+    if pool is None:
+        return None
+    scope_key = (
+        f"pool:{scope.upstream_pool_id}"
+        if scope.upstream_pool_id is not None
+        else f"cred:{scope.credential_id}"
+    )
+    active_gens = identities.get(scope_key, ("", {scope.credential_generation}))[1]
+    return pool if pool.credential_generation in active_gens else None
+
+
+async def sync_credentials_coalesced[CredT](
+    credentials: Sequence[CredT],
+    *,
+    resolve_pool_id: Callable[[CredT], Awaitable[Any]],
+    credential_id_of: Callable[[CredT], Any],
+    sync_one: Callable[[CredT], Awaitable[SyncResult]],
+) -> list[SyncResult]:
+    """Run at most one authoritative refresh per explicit team pool.
+
+    Credentials explicitly linked to the same upstream team pool share one
+    balance, so a system-wide refresh polls one active representative per team
+    (falling back to a sibling key only on a credential-scoped failure).
+    Unpooled credentials keep independent keys and are never grouped by balance.
+    """
+
+    groups: dict[tuple[str, str], list[CredT]] = {}
+    for item in credentials:
+        pool_id = await resolve_pool_id(item)
+        key = (
+            ("pool", str(pool_id)) if pool_id is not None else ("cred", str(credential_id_of(item)))
+        )
+        groups.setdefault(key, []).append(item)
+
+    results: list[SyncResult] = []
+    for members in groups.values():
+        last: SyncResult | None = None
+        for member in members:
+            last = await sync_one(member)
+            if last.status != "failed" or last.error_code not in _CREDENTIAL_FALLBACK_ERRORS:
+                break
+        if last is not None:
+            results.append(last)
+    return results
 
 
 async def add_vault_key_auth_status(
@@ -224,6 +296,33 @@ class LimitSyncService:
             self._claim_pool_id = await self._prepare_scoped_pool(provider, adapter)
             if self._claim_pool_id is None:
                 return _skipped(provider, now, "no_native_pool")
+            return await self._sync_coalesced_pool(provider, adapter, now, lease_floor)
+        return await self._claim_and_sync(provider, adapter, now, lease_floor)
+
+    async def _sync_coalesced_pool(
+        self, provider: str, adapter: ProviderAdapter, now: datetime, lease_floor: int
+    ) -> SyncResult:
+        """Coalesce concurrent in-flight refreshes targeting the same team/credential pool."""
+
+        assert self._repository is not None and self._claim_pool_id is not None
+        key = (id(self._repository), self._claim_pool_id)
+        existing = _INFLIGHT_POOL_SYNCS.get(key)
+        if existing is not None and not existing.done():
+            return await asyncio.shield(existing)
+        task = asyncio.create_task(self._claim_and_sync(provider, adapter, now, lease_floor))
+        _INFLIGHT_POOL_SYNCS[key] = task
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if _INFLIGHT_POOL_SYNCS.get(key) is task:
+                _INFLIGHT_POOL_SYNCS.pop(key, None)
+
+    async def _claim_and_sync(
+        self, provider: str, adapter: ProviderAdapter, now: datetime, lease_floor: int
+    ) -> SyncResult:
+        """Acquire the durable claim lease for one pool and execute its usage poll."""
+
+        assert self._repository is not None
         claim = SyncClaim(
             pool_id=self._claim_pool_id,
             provider=provider,

@@ -244,7 +244,12 @@ from polyweb.services.execution_legs import (
     _provider_response_event as _provider_response_event,
 )
 from polyweb.services.execution_scope import execution_attribution
-from polyweb.services.limits_sync import LimitSyncService
+from polyweb.services.limits_sync import (
+    LimitSyncService,
+    combined_sync_result,
+    sync_credentials_coalesced,
+    visible_scoped_pool,
+)
 from polyweb.services.monitoring import (
     ProviderTiming,
     _adapter_auth_mode,
@@ -285,18 +290,7 @@ from polyweb.services.provider_runtime import (
 
 logger = logging.getLogger(__name__)
 _DEFAULT_EFFECTIVE_CONFIG_FOR_NAME = effective_config_for_name
-
-
-def _combined_sync_result(results: Sequence[SyncResult]) -> SyncResult:
-    """Fold per-credential syncs into the provider result: synced wins, then failed."""
-
-    for status in ("synced", "failed"):
-        matching = [result for result in results if result.status == status]
-        if matching:
-            return matching[0].model_copy(
-                update={"changed": any(result.changed for result in matching)}
-            )
-    return results[0]
+_combined_sync_result = combined_sync_result
 
 
 def _limit_operation(operation: UsageOperation) -> LimitOperation:
@@ -481,7 +475,12 @@ class ExecutionService:
             return _sync_skipped(provider, now, "credential_store_unavailable")
         if not credentials:
             return _sync_skipped(provider, now, "no_credential")
-        results = [await self._sync_credential_limits(item, now) for item in credentials]
+        results = await sync_credentials_coalesced(
+            credentials,
+            resolve_pool_id=lambda item: self._observation_upstream_pool(item.credential_id),
+            credential_id_of=lambda item: item.credential_id,
+            sync_one=lambda item: self._sync_credential_limits(item, now),
+        )
         return _combined_sync_result(results)
 
     async def _sync_credential_limits(
@@ -563,6 +562,7 @@ class ExecutionService:
             for item in await self._vault_usage_credentials(provider)
             if item.owner_user_id == owner_id
         ]
+        identities = await self._repository.limits.observation_identities(provider)
         results = []
         for item in credentials:
             credential = item.credential
@@ -572,13 +572,13 @@ class ExecutionService:
                 upstream_pool_id=await self._observation_upstream_pool(credential.id),
                 credential_generation=credential.generation,
             )
-            pool = (
+            pool = visible_scoped_pool(
                 await self._repository.limits.get_pool(scope.native_pool_id(base))
                 if base is not None
-                else None
+                else None,
+                scope,
+                identities,
             )
-            if pool is not None and pool.credential_generation != credential.generation:
-                pool = None
             results.append(
                 VaultKeyUsage(
                     key_id=credential.id,

@@ -62,11 +62,14 @@ from polyweb.persistence.credentials import ProviderCredentialRow
 from polyweb.persistence.limit_ledger import (
     _MIN_UTC,
     _WINDOW_SECONDS,
+    SCRAPECREATORS_PROVIDER,
+    VENDOR_INLINE_SOURCE,
     _admission_values,
     _apply_pool_debit,
     _attribution_values,
-    _debited,
+    _before_cursor,
     _decimal,
+    _decode_cursor,
     _event_from_row,
     _insert_attempt_units,
     _insert_event,
@@ -77,17 +80,23 @@ from polyweb.persistence.limit_ledger import (
     _optional_uuid,
     _pool_from_row,
     _pool_remaining,
+    _pool_sync_generation,
     _pool_values,
     _preserve_known_values,
     _record_from_row,
     _record_values,
+    _remaining_after,
     _require_actor,
     _require_record_row,
+    _scrapecreators_debits_started_after,
+    _stamp_sync_generation,
     _text,
     _update_values,
+    _usage_totals,
     _write_pool,
     is_expired_keenable_402,
     is_parallel_estimated_overage_pool,
+    reconcile_pool_debit,
     safe_window_cutoff,
     safe_window_expires_at,
 )
@@ -174,7 +183,9 @@ _TAVILY_VENDOR_API_SOURCE = "vendor_api"
 # confidence.
 _LOCAL_ESTIMATE_SOURCES = frozenset({"local_ledger"})
 _MANUAL_ANCHOR_SOURCE = "manual_anchor"
-_TRUSTED_SOURCES = frozenset({"vendor_api", "vendor_402", "vendor_headers", _MANUAL_ANCHOR_SOURCE})
+_TRUSTED_SOURCES = frozenset(
+    {"vendor_api", "vendor_402", "vendor_headers", VENDOR_INLINE_SOURCE, _MANUAL_ANCHOR_SOURCE}
+)
 _TERMINAL_BASELINE = "terminal_baseline"
 # The source of the incoming observation. A bounded local estimate is stored
 # under the trusted source of the row it lowers, so the event source alone
@@ -468,6 +479,17 @@ class LimitRepository:
                     "remaining": _text(report.remaining if report is not None else None),
                     "allowance": _text(report.allowance if report is not None else None),
                 }
+            if effective.provider == SCRAPECREATORS_PROVIDER and (
+                (
+                    effective.source == _TAVILY_VENDOR_API_SOURCE
+                    and effective.error_code is None
+                    and effective.remaining is not None
+                )
+                or effective.error_code == "credential_changed"
+            ):
+                detail["sync_generation"] = (
+                    await _pool_sync_generation(session, effective.pool_id) + 1
+                )
             await _write_pool(session, row, effective, manual_anchor=manual_anchor)
             await _insert_event(
                 session,
@@ -728,6 +750,7 @@ class LimitRepository:
                     return stored
                 if record is not None:
                     await self._recheck_native(session, admission, record)
+                admission = await _stamp_sync_generation(session, admission)
                 await session.execute(
                     sqlite_insert(LimitAdmissionRow).values(
                         **await _budget_admission_values(session, admission)
@@ -789,9 +812,21 @@ class LimitRepository:
                 payload["outcome"] = "uncertain"
                 row.rate_reservations_json = _strict_payload_json(payload)
             old_native = await _pool_remaining(session, row.pool_id)
-            new_native, overspend = _debited(old_native, debit)
+            pool_sync_gen = (
+                await _pool_sync_generation(session, row.pool_id)
+                if debit.provider == SCRAPECREATORS_PROVIDER
+                else 0
+            )
+            new_native, overspend, used_inline, stale_inline = reconcile_pool_debit(
+                provider=debit.provider,
+                old_native=old_native,
+                debit=debit,
+                pool_sync_generation=pool_sync_gen,
+            )
             if row.pool_id is not None:
-                await _apply_pool_debit(session, row.pool_id, new_native, debit)
+                await _apply_pool_debit(
+                    session, row.pool_id, new_native, debit, used_inline=used_inline
+                )
             await _adjust_grant(
                 session,
                 debit.provider,
@@ -806,6 +841,15 @@ class LimitRepository:
                 .where(LimitAdmissionRow.attempt_id == debit.attempt_id)
                 .values(state="finalized")
             )
+            detail: dict[str, Any] = {
+                "outcome": debit.outcome,
+                "charged_document": debit.charged_document,
+                "clamped": overspend is not None,
+                "overspend": _text(overspend),
+            }
+            if debit.provider == SCRAPECREATORS_PROVIDER:
+                detail["used_inline_remaining"] = used_inline
+                detail["stale_inline_discarded"] = stale_inline
             await _insert_event(
                 session,
                 LimitAuditEvent(
@@ -824,12 +868,7 @@ class LimitRepository:
                     actual_usd=debit.actual_usd,
                     confidence=Confidence.OBSERVED,
                     local_attempt_id=debit.attempt_id,
-                    detail={
-                        "outcome": debit.outcome,
-                        "charged_document": debit.charged_document,
-                        "clamped": overspend is not None,
-                        "overspend": _text(overspend),
-                    },
+                    detail=detail,
                 ),
             )
             await session.commit()
@@ -999,6 +1038,8 @@ class LimitRepository:
                     )
                 if record is not None:
                     await self._recheck_native(session, core, record)
+                if admission is not None:
+                    core = await _stamp_sync_generation(session, core)
                 await self._insert_attempt_rows(
                     session,
                     attempt_id=attempt_id,
@@ -2159,55 +2200,6 @@ def _retime_admission(admission: LimitAdmission, created: datetime) -> LimitAdmi
     )
 
 
-def _remaining_after(remaining: Decimal | None, used: Decimal) -> Decimal | None:
-    """Return a stored remaining count minus local use, floored at zero."""
-
-    if remaining is None:
-        return None
-    value = remaining - used
-    return value if value > 0 else Decimal("0")
-
-
-def _decode_cursor(cursor: str | None) -> tuple[str, str] | None:
-    """Decode the opaque history cursor into its instant and event ID."""
-
-    if not cursor or "|" not in cursor:
-        return None
-    observed_at, _, event_id = cursor.partition("|")
-    return (observed_at, event_id)
-
-
-def _before_cursor(cursor: tuple[str, str]) -> Any:
-    """Return the stable keyset predicate for one history page."""
-
-    observed_at, event_id = cursor
-    return (LimitEventRow.observed_at < observed_at) | (
-        (LimitEventRow.observed_at == observed_at) & (LimitEventRow.event_id < event_id)
-    )
-
-
-def _usage_totals(rows: Sequence[Any]) -> list[CRDUsageTotal]:
-    """Aggregate audit rows into credit-unit cost and operation volume."""
-
-    totals: dict[tuple[str, LimitOperation], CRDUsageTotal] = {}
-    attempts: dict[tuple[str, LimitOperation], int] = {}
-    for row in rows:
-        operation = LimitOperation(row.operation) if row.operation else LimitOperation.SEARCH
-        key = (str(row.provider), operation)
-        current = totals.get(key)
-        debit = _decimal(row.crd_debit_text) or Decimal("0")
-        attempts[key] = attempts.get(key, 0) + 1
-        totals[key] = CRDUsageTotal(
-            provider=key[0],
-            operation=operation,
-            normalized_crd=(current.normalized_crd if current else Decimal("0")) + debit,
-            attempt_count=attempts[key],
-            volume_count=(current.volume_count if current else 0)
-            + (1 if row.reason == _SUCCESS_REASON else 0),
-        )
-    return [totals[key] for key in sorted(totals, key=lambda item: (item[0], item[1].value))]
-
-
 async def _budget_rows(
     session: AsyncSession, provider: str, auth_mode: AuthMode, *, now: datetime
 ) -> tuple[Sequence[CRDGrantRow], BudgetPeriod]:
@@ -2695,7 +2687,11 @@ async def _write_stamp(
     if row_observed is None or row_observed <= snapshot.observed_at:
         return snapshot.observed_at
     operator = manual_anchor and snapshot.source == _MANUAL_ANCHOR_SOURCE
-    if snapshot.source != _TAVILY_VENDOR_402_SOURCE and not operator:
+    sc_authoritative = (
+        snapshot.provider == SCRAPECREATORS_PROVIDER
+        and snapshot.source == _TAVILY_VENDOR_API_SOURCE
+    )
+    if snapshot.source != _TAVILY_VENDOR_402_SOURCE and not operator and not sc_authoritative:
         return None
     if await _newer_trusted_fact(session, snapshot):
         return None
@@ -2742,9 +2738,17 @@ async def _effective_observation(
     if effective is None:
         return None
     if snapshot.source == _TAVILY_VENDOR_API_SOURCE and (
-        _is_tavily_credits_pool(snapshot) or "#" in snapshot.pool_id
+        snapshot.provider == SCRAPECREATORS_PROVIDER
+        or _is_tavily_credits_pool(snapshot)
+        or "#" in snapshot.pool_id
     ):
-        debits = await _native_debits_after(session, snapshot.pool_id, snapshot.observed_at)
+        debits = (
+            await _scrapecreators_debits_started_after(
+                session, snapshot.pool_id, snapshot.observed_at
+            )
+            if snapshot.provider == SCRAPECREATORS_PROVIDER
+            else await _native_debits_after(session, snapshot.pool_id, snapshot.observed_at)
+        )
         adjusted = _remaining_after(snapshot.remaining, debits)
         if adjusted is not None and adjusted != effective.remaining:
             effective = effective.model_copy(update={"remaining": adjusted})

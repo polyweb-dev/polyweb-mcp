@@ -437,7 +437,11 @@ def parse_scrapecreators_credit_balance(
     parsed = parse_scrapecreators_response(response, now=now)
     if parsed.error is not None:
         raise parsed.error
-    if not isinstance(parsed.payload, Mapping) or parsed.payload.get("success") is False:
+    if (
+        not isinstance(parsed.payload, Mapping)
+        or parsed.payload.get("success") is False
+        or (isinstance(parsed.payload.get("error"), str) and parsed.payload["error"].strip())
+    ):
         raise scrapecreators_error(
             "invalid_response",
             "ScrapeCreators credit-balance payload is invalid",

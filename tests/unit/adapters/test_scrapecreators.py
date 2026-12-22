@@ -379,75 +379,280 @@ async def test_malformed_or_missing_credits_charged_emits_usage_gap() -> None:
         await client.aclose()
 
 
-# ----------------------------------------- estimate_cost & usage_snapshot stub
+# ----------------------------------------- estimate_cost & usage_snapshot
 
 
-async def test_estimate_cost_matches_route_schedule_and_usage_snapshot_is_noop() -> None:
-    calls = 0
+async def test_estimate_cost_matches_pure_reservation_and_usage_snapshot_reads_credit_balance() -> (
+    None
+):
+    from polyweb.adapters.scrapecreators import scrapecreators_request_credits
+    from polyweb.models.provider_limits import Confidence, FundingMode, ResetRule
+    from polyweb.models.scrapecreators.inventory import ALL_ROUTES
 
-    def handler(_: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        return httpx.Response(200, json={})
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/v1/account/credit-balance":
+            return httpx.Response(
+                200,
+                content=(
+                    b'{"success":true,"creditCount":25000,'
+                    b'"message":"You have 25000 credits remaining."}'
+                ),
+                headers={"Content-Type": "text/plain; charset=utf-8"},
+            )
+        return httpx.Response(404, json={"success": False, "error": "not_found"})
 
     adapter, client = _make_adapter(handler)
     try:
-        s_est = await adapter.estimate_cost(SearchRequest(project_id=_PID, query="q"))
+        search_std = SearchRequest(project_id=_PID, query="q")
+        s_est = await adapter.estimate_cost(search_std)
         assert (s_est.units, s_est.currency, s_est.operation) == (
             Decimal("1"),
             "CREDIT",
             UsageOperation.SEARCH,
         )
+        assert scrapecreators_request_credits(search_std) == s_est.units
 
-        ads_est = await adapter.estimate_cost(
-            SearchRequest(
-                project_id=_PID,
-                query="acme",
-                provider_options=SearchProviderOptions(
-                    scrapecreators=ScrapeCreatorsSearchOptions(
-                        platform="google",
-                        resource="company_ads",
-                        domain="acme.com",
-                        get_ad_details=True,
-                    )
-                ),
-            )
+        ads_req = SearchRequest(
+            project_id=_PID,
+            query="acme",
+            provider_options=SearchProviderOptions(
+                scrapecreators=ScrapeCreatorsSearchOptions(
+                    platform="google",
+                    resource="company_ads",
+                    domain="acme.com",
+                    get_ad_details=True,
+                )
+            ),
         )
+        ads_est = await adapter.estimate_cost(ads_req)
         assert ads_est.units == Decimal("25")
+        assert scrapecreators_request_credits(ads_req) == Decimal("25")
 
-        ig_est = await adapter.estimate_cost(
-            FetchRequest(
-                project_id=_PID,
-                url=AnyHttpUrl("https://www.instagram.com/p/ABC123/"),
-                provider_options=FetchProviderOptions(
-                    scrapecreators=ScrapeCreatorsFetchOptions(
-                        resource="comments", include_replies=True
-                    )
-                ),
-            )
+        ig_req = FetchRequest(
+            project_id=_PID,
+            url=AnyHttpUrl("https://www.instagram.com/p/ABC123/"),
+            provider_options=FetchProviderOptions(
+                scrapecreators=ScrapeCreatorsFetchOptions(resource="comments", include_replies=True)
+            ),
         )
+        ig_est = await adapter.estimate_cost(ig_req)
         assert (ig_est.units, ig_est.operation) == (Decimal("15"), UsageOperation.FETCH)
+        assert scrapecreators_request_credits(ig_req) == Decimal("15")
 
-        aud_est = await adapter.estimate_cost(
-            FetchRequest(
-                project_id=_PID,
-                url=AnyHttpUrl("https://www.tiktok.com/@creator"),
-                provider_options=FetchProviderOptions(
-                    scrapecreators=ScrapeCreatorsFetchOptions(resource="audience")
-                ),
-            )
+        aud_req = FetchRequest(
+            project_id=_PID,
+            url=AnyHttpUrl("https://www.tiktok.com/@creator"),
+            provider_options=FetchProviderOptions(
+                scrapecreators=ScrapeCreatorsFetchOptions(resource="audience")
+            ),
         )
+        aud_est = await adapter.estimate_cost(aud_req)
         assert aud_est.units == Decimal("26")
+        assert scrapecreators_request_credits(aud_req) == Decimal("26")
 
+        # Cache-only quota() makes zero network calls before sync
+        assert await adapter.quota() is None
+        assert seen == []
+
+        # Authoritative usage_snapshot calls free GET /v1/account/credit-balance once
         snap = await adapter.usage_snapshot(
             UsageSyncRequest(
                 provider="scrapecreators",
                 auth_mode=AuthMode.KEYED,
                 observed_at=_FIXED_NOW,
+                credential_generation=3,
             )
         )
-        assert snap is None
-        assert calls == 0
+        assert len(seen) == 1
+        assert seen[0].method == "GET"
+        assert str(seen[0].url) == "https://api.scrapecreators.com/v1/account/credit-balance"
+        assert seen[0].headers["x-api-key"] == _SECRET
+        assert snap.pool_id == "scrapecreators:keyed:credit"
+        assert snap.provider == "scrapecreators"
+        assert snap.native_unit is UnitKind.CREDIT
+        assert snap.source == "vendor_api"
+        assert snap.confidence is Confidence.AUTHORITATIVE
+        assert snap.remaining == Decimal("25000")
+        assert snap.allowance is None and snap.reset_at is None
+        assert snap.credential_generation == 3
+        assert len(snap.tiers) == 1
+        assert snap.tiers[0].funding_mode is FundingMode.PREPAID
+        assert snap.tiers[0].reset_rule is ResetRule.NEVER
+        assert adapter.sync_generation == 1
+
+        cached = await adapter.quota()
+        assert cached is not None
+        assert cached.source is QuotaSource.AUTHORITATIVE
+        assert cached.remaining == Decimal("25000")
+        assert len(seen) == 1
+
+        # Other 3 account operations remain internal and dormant
+        dormant = [
+            r for r in ALL_ROUTES if r.family == "account" and r.resource != "credit_balance"
+        ]
+        assert {r.path for r in dormant} == {
+            "/v1/account/get-api-usage",
+            "/v1/account/get-daily-usage-count",
+            "/v1/account/get-most-used-routes",
+        }
+        assert all(r.exposure == "internal" and r.primitive == "internal" for r in dormant)
+    finally:
+        await client.aclose()
+
+
+async def test_usage_snapshot_zero_vs_malformed_and_concurrent_generation_sequencing() -> None:
+    import asyncio
+
+    gate_req1 = asyncio.Event()
+    gate_req2_done = asyncio.Event()
+    gate_pre_sync = asyncio.Event()
+    gate_sync_done = asyncio.Event()
+    requests_seen: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests_seen.append(request.url.path)
+        if request.url.path == "/v1/account/credit-balance":
+            if len([p for p in requests_seen if p == "/v1/account/credit-balance"]) == 1:
+                return httpx.Response(
+                    200,
+                    content=b'{"success":true,"creditCount":0}',
+                    headers={"Content-Type": "text/plain; charset=utf-8"},
+                )
+            return httpx.Response(
+                200,
+                content=b'{"success":true,"creditCount":500}',
+                headers={"Content-Type": "text/plain; charset=utf-8"},
+            )
+        q = request.url.params.get("query", "")
+        if q == "slow-first":
+            gate_req1.set()
+            await gate_req2_done.wait()
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "credits_charged": 1,
+                    "credits_remaining": 99,
+                    "results": [{"title": "R1", "url": "https://example.com/1"}],
+                },
+            )
+        if q == "fast-second":
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "credits_charged": 1,
+                    "credits_remaining": 98,
+                    "results": [{"title": "R2", "url": "https://example.com/2"}],
+                },
+            )
+        if q == "pre-replenish":
+            gate_pre_sync.set()
+            await gate_sync_done.wait()
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "credits_charged": 1,
+                    "credits_remaining": 0,
+                    "results": [{"title": "Old", "url": "https://example.com/old"}],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "credits_charged": 1,
+                "credits_remaining": 499,
+                "results": [{"title": "Fresh", "url": "https://example.com/fresh"}],
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    client = httpx.AsyncClient(transport=transport)
+    adapter = ScrapeCreatorsAdapter(client, api_key=SecretStr(_SECRET), clock=lambda: _FIXED_NOW)
+    try:
+        # 1. Out-of-order concurrent responses: req1 (99) arrives AFTER req2 (98) -> 99 discarded!
+        task1 = asyncio.create_task(
+            adapter.search(SearchRequest(project_id=_PID, query="slow-first"))
+        )
+        await gate_req1.wait()
+        resp2 = await adapter.search(SearchRequest(project_id=_PID, query="fast-second"))
+        assert resp2.quota_snapshot is not None
+        assert resp2.quota_snapshot.remaining == Decimal("98")
+        gate_req2_done.set()
+        resp1 = await task1
+        assert resp1.quota_snapshot is None
+        assert adapter.quota_after_success(resp1) is None
+        assert (await adapter.quota()).remaining == Decimal("98")  # type: ignore[union-attr]
+
+        # 2. Zero creditCount is explicit zero (distinct from unknown)
+        zero_snap = await adapter.usage_snapshot(
+            UsageSyncRequest(
+                provider="scrapecreators", auth_mode=AuthMode.KEYED, observed_at=_FIXED_NOW
+            )
+        )
+        assert zero_snap.remaining == Decimal("0")
+        assert (await adapter.quota()).remaining == Decimal("0")  # type: ignore[union-attr]
+
+        # 3. Pre-replenishment in-flight response (0) arrives AFTER authoritative refresh (500)
+        pre_task = asyncio.create_task(
+            adapter.search(SearchRequest(project_id=_PID, query="pre-replenish"))
+        )
+        await gate_pre_sync.wait()
+        replenish_snap = await adapter.usage_snapshot(
+            UsageSyncRequest(
+                provider="scrapecreators", auth_mode=AuthMode.KEYED, observed_at=_FIXED_NOW
+            )
+        )
+        assert replenish_snap.remaining == Decimal("500")
+        gate_sync_done.set()
+        stale_resp = await pre_task
+        assert stale_resp.quota_snapshot is None
+        assert (await adapter.quota()).remaining == Decimal("500")  # type: ignore[union-attr]
+
+        # 4. Subsequent post-sync request in new sync generation updates normally (500 -> 499)
+        fresh = await adapter.search(SearchRequest(project_id=_PID, query="post-replenish"))
+        assert fresh.quota_snapshot is not None
+        assert fresh.quota_snapshot.remaining == Decimal("499")
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (200, b'{"success":true,"creditCount":true}'),
+        (200, b'{"success":true,"creditCount":false}'),
+        (200, b'{"success":true,"creditCount":-1}'),
+        (200, b'{"success":true}'),
+        (200, b'{"success":true,"error":"not_found","creditCount":10}'),
+        (302, b""),
+        (401, b'{"success":false,"error":"unauthorized"}'),
+    ],
+)
+async def test_usage_snapshot_rejects_malformed_redirect_and_error_without_zeroing(
+    status: int, body: bytes
+) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        headers = {"Content-Type": "text/plain; charset=utf-8"}
+        if status == 302:
+            headers["Location"] = "https://evil.example/steal"
+        return httpx.Response(status, content=body, headers=headers)
+
+    adapter, client = _make_adapter(handler)
+    try:
+        with pytest.raises(ProviderOperationError) as exc_info:
+            await adapter.usage_snapshot(
+                UsageSyncRequest(
+                    provider="scrapecreators", auth_mode=AuthMode.KEYED, observed_at=_FIXED_NOW
+                )
+            )
+        assert _SECRET not in str(exc_info.value)
+        assert await adapter.quota() is None
     finally:
         await client.aclose()
 
@@ -479,10 +684,12 @@ def test_parse_credit_balance_handles_text_plain_json(body: bytes, expected_cred
     "bad_body",
     [
         b'{"success":true,"creditCount":true}',
+        b'{"success":true,"creditCount":false}',
         b'{"success":true,"creditCount":-5}',
         b'{"success":true,"creditCount":"100"}',
         b'{"success":true}',
         b'{"success":false,"creditCount":10}',
+        b'{"success":true,"error":"not_found","creditCount":10}',
         b"not json at all",
     ],
 )

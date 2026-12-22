@@ -9,12 +9,14 @@ session of its own.
 """
 
 import json
+import sqlite3
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import update
+from sqlalchemy import Integer, case, cast, func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +27,7 @@ from polyweb.models.provider_limits import (
     BudgetBlock,
     Confidence,
     CRDPriceProfile,
+    CRDUsageTotal,
     LimitAdmission,
     LimitAuditEvent,
     LimitDebit,
@@ -41,12 +44,17 @@ from polyweb.models.provider_limits import (
     TierBalance,
 )
 from polyweb.persistence.limit_rows import (
+    LimitAdmissionRow,
     LimitEventRow,
     NativePoolRow,
     ProviderLimitRow,
     RateAttemptRow,
 )
 from polyweb.persistence.storage import _timestamp
+
+SCRAPECREATORS_PROVIDER = "scrapecreators"
+VENDOR_INLINE_SOURCE = "vendor_inline"
+_DEBIT_REASONS = ("local_success", "local_failure", "local_uncertain", "local_unknown_charge")
 
 _WINDOW_SECONDS: dict[RateWindowName, int] = {
     RateWindowName.SECOND: 1,
@@ -439,8 +447,121 @@ def _debited(
     return Decimal("0"), -value
 
 
+def reconcile_pool_debit(
+    *,
+    provider: str,
+    old_native: Decimal | None,
+    debit: LimitDebit,
+    pool_sync_generation: int,
+) -> tuple[Decimal | None, Decimal | None, bool, bool]:
+    """Compute post-settlement native balance, sequencing ScrapeCreators inline observations.
+
+    Returns ``(new_native, overspend, used_inline_observation, stale_inline_discarded)``.
+
+    For ScrapeCreators:
+    - A dispatch admitted in an older ``sync_generation`` than the pool's latest
+      authoritative refresh is discarded so pre-replenishment responses never
+      clobber post-replenishment truth or double-debit it.
+    - Inside the active ``sync_generation``, a valid inline ``observed_remaining``
+      that is lower than or equal to the current balance (or populates an unknown
+      balance) is applied directly without subtracting ``native_units`` again.
+    - Inside the active ``sync_generation``, an inline ``observed_remaining``
+      strictly higher than the current balance is discarded as stale/out-of-order
+      without double-debiting; only an authoritative refresh recognizes
+      replenishment.
+    - When ``observed_remaining`` is absent, standard local debit arithmetic runs.
+    """
+
+    if provider != SCRAPECREATORS_PROVIDER:
+        new_native, overspend = _debited(old_native, debit)
+        return new_native, overspend, False, False
+    if debit.sync_generation is not None and debit.sync_generation < pool_sync_generation:
+        return old_native, None, False, debit.observed_remaining is not None
+    if debit.observed_remaining is not None:
+        if old_native is None or debit.observed_remaining <= old_native:
+            return debit.observed_remaining, None, True, False
+        return old_native, None, False, True
+    new_native, overspend = _debited(old_native, debit)
+    return new_native, overspend, False, False
+
+
+async def _pool_sync_generation(session: AsyncSession, pool_id: str | None) -> int:
+    """Return the highest authoritative sync generation recorded for ``pool_id``."""
+
+    if pool_id is None:
+        return 0
+    extracted = case(
+        (
+            func.json_valid(LimitEventRow.detail_json) == 1,
+            cast(func.json_extract(LimitEventRow.detail_json, "$.sync_generation"), Integer),
+        ),
+        else_=None,
+    )
+    value = await session.scalar(
+        select(func.max(extracted)).where(
+            LimitEventRow.pool_id == pool_id,
+            LimitEventRow.reason.in_(("vendor_sync", "sync_failed")),
+        )
+    )
+    return int(value) if value is not None else 0
+
+
+def pool_sync_generation_sync(conn: sqlite3.Connection, pool_id: str | None) -> int:
+    """Synchronous SQLite equivalent of :func:`_pool_sync_generation` for fast capacity paths."""
+
+    if pool_id is None:
+        return 0
+    row = conn.execute(
+        """
+        SELECT MAX(
+            CASE WHEN json_valid(detail_json) = 1
+                 THEN CAST(json_extract(detail_json, '$.sync_generation') AS INTEGER)
+                 ELSE NULL END
+        )
+        FROM provider_limit_events
+        WHERE pool_id = ? AND reason IN ('vendor_sync', 'sync_failed')
+        """,
+        (pool_id,),
+    ).fetchone()
+    return int(row[0]) if row is not None and row[0] is not None else 0
+
+
+async def _stamp_sync_generation(
+    session: AsyncSession, admission: LimitAdmission
+) -> LimitAdmission:
+    """Stamp the active durable sync generation onto a ScrapeCreators admission."""
+
+    if admission.provider != SCRAPECREATORS_PROVIDER or admission.pool_id is None:
+        return admission
+    sync_gen = await _pool_sync_generation(session, admission.pool_id)
+    return admission.model_copy(update={"sync_generation": sync_gen})
+
+
+async def _scrapecreators_debits_started_after(
+    session: AsyncSession, pool_id: str, observed_at: datetime
+) -> Decimal:
+    """Sum settled debits for ScrapeCreators admissions dispatched after ``observed_at``."""
+
+    statement = (
+        select(LimitEventRow.native_debit_text)
+        .join(LimitAdmissionRow, LimitAdmissionRow.attempt_id == LimitEventRow.local_attempt_id)
+        .where(
+            LimitEventRow.pool_id == pool_id,
+            LimitAdmissionRow.created_at > _timestamp(observed_at),
+            LimitEventRow.reason.in_(_DEBIT_REASONS),
+        )
+    )
+    rows = (await session.scalars(statement)).all()
+    return sum((_decimal(text) or Decimal("0") for text in rows), Decimal("0"))
+
+
 async def _apply_pool_debit(
-    session: AsyncSession, pool_id: str, new_native: Decimal | None, debit: LimitDebit
+    session: AsyncSession,
+    pool_id: str,
+    new_native: Decimal | None,
+    debit: LimitDebit,
+    *,
+    used_inline: bool = False,
 ) -> None:
     row = await session.get(NativePoolRow, pool_id)
     if row is None:
@@ -450,12 +571,64 @@ async def _apply_pool_debit(
         "version": row.version + 1,
         "observed_at": _timestamp(datetime.now(UTC)),
     }
+    if used_inline and row.source in ("declared", "credential_scope"):
+        values["source"] = VENDOR_INLINE_SOURCE
+        values["confidence"] = Confidence.OBSERVED.value
     if debit.actual_usd is not None:
         current = _decimal(row.actual_spend_usd_text) or Decimal("0")
         values["actual_spend_usd_text"] = _text(current + debit.actual_usd)
     await session.execute(
         update(NativePoolRow).where(NativePoolRow.pool_id == pool_id).values(**values)
     )
+
+
+def _remaining_after(remaining: Decimal | None, used: Decimal) -> Decimal | None:
+    """Return a stored remaining count minus local use, floored at zero."""
+
+    if remaining is None:
+        return None
+    value = remaining - used
+    return value if value > 0 else Decimal("0")
+
+
+def _decode_cursor(cursor: str | None) -> tuple[str, str] | None:
+    """Decode the opaque history cursor into its instant and event ID."""
+
+    if not cursor or "|" not in cursor:
+        return None
+    observed_at, _, event_id = cursor.partition("|")
+    return (observed_at, event_id)
+
+
+def _before_cursor(cursor: tuple[str, str]) -> Any:
+    """Return the stable keyset predicate for one history page."""
+
+    observed_at, event_id = cursor
+    return (LimitEventRow.observed_at < observed_at) | (
+        (LimitEventRow.observed_at == observed_at) & (LimitEventRow.event_id < event_id)
+    )
+
+
+def _usage_totals(rows: Sequence[Any]) -> list[CRDUsageTotal]:
+    """Aggregate audit rows into credit-unit cost and operation volume."""
+
+    totals: dict[tuple[str, LimitOperation], CRDUsageTotal] = {}
+    attempts: dict[tuple[str, LimitOperation], int] = {}
+    for row in rows:
+        operation = LimitOperation(row.operation) if row.operation else LimitOperation.SEARCH
+        key = (str(row.provider), operation)
+        current = totals.get(key)
+        debit = _decimal(row.crd_debit_text) or Decimal("0")
+        attempts[key] = attempts.get(key, 0) + 1
+        totals[key] = CRDUsageTotal(
+            provider=key[0],
+            operation=operation,
+            normalized_crd=(current.normalized_crd if current else Decimal("0")) + debit,
+            attempt_count=attempts[key],
+            volume_count=(current.volume_count if current else 0)
+            + (1 if row.reason == "local_success" else 0),
+        )
+    return [totals[key] for key in sorted(totals, key=lambda item: (item[0], item[1].value))]
 
 
 def _attribution_values(admission: LimitAdmission) -> dict[str, Any]:

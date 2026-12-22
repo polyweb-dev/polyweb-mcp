@@ -337,6 +337,17 @@ def _response_instant(response: SearchResponse | FetchResponse) -> datetime:
     return datetime.now(UTC)
 
 
+def _gap_unit(currency: object) -> tuple[UnitKind, str]:
+    """Map an explicit ``usage_gap['currency']`` tag onto its native unit and display label."""
+    if isinstance(currency, str):
+        upper = currency.strip().upper()
+        if upper == UnitKind.CREDIT.value:
+            return UnitKind.CREDIT, "credits"
+        if upper == UnitKind.REQUEST.value:
+            return UnitKind.REQUEST, "requests"
+    return UnitKind.USD, "USD"
+
+
 def _estimated_gap_event(response: SearchResponse | FetchResponse) -> UsageEvent | None:
     """Turn an explicit vendor-metering gap into a local estimated event."""
 
@@ -344,6 +355,8 @@ def _estimated_gap_event(response: SearchResponse | FetchResponse) -> UsageEvent
     if not isinstance(gap, dict):
         return None
     raw_units = gap.get("units")
+    if isinstance(raw_units, bool):
+        return None
     try:
         units = raw_units if isinstance(raw_units, Decimal) else Decimal(str(raw_units))
     except (ArithmeticError, TypeError, ValueError):
@@ -353,12 +366,13 @@ def _estimated_gap_event(response: SearchResponse | FetchResponse) -> UsageEvent
     operation = (
         UsageOperation.SEARCH if isinstance(response, SearchResponse) else UsageOperation.FETCH
     )
+    unit_kind, display_unit = _gap_unit(gap.get("currency"))
     return UsageEvent(
         provider=response.provider,
         operation=operation,
         units=units,
-        unit_kind=UnitKind.USD,
-        display_unit="USD",
+        unit_kind=unit_kind,
+        display_unit=display_unit,
         observed_at=_response_instant(response),
         metadata={"estimated": True, "metering_gap": True},
     )
@@ -379,10 +393,36 @@ def _catalog_fallback_event(
     )
 
 
-def _priced_usage(event: UsageEvent, auth_mode: AuthMode) -> UsageCost | None:
+def _live_conversion_profile(
+    event: UsageEvent, auth_mode: AuthMode, limits: "ProviderLimitsService | None"
+) -> Any:
+    """Read the live conversion profile for ``event`` from ``limits``, if configured."""
+
+    if limits is None:
+        return None
+    lookup = getattr(limits, "pricing_profile", None)
+    if not callable(lookup):
+        return None
+    try:
+        limit_op = LimitOperation(event.operation.value)
+    except ValueError:
+        return None
+    profile = lookup(event.provider, limit_op, auth_mode)
+    return profile if hasattr(profile, "native_usd_per_unit") else None
+
+
+def _priced_usage(
+    event: UsageEvent,
+    auth_mode: AuthMode,
+    *,
+    limits: "ProviderLimitsService | None" = None,
+) -> UsageCost | None:
     """Price one usage event; a pricing fault stores the event without a cost."""
 
     try:
+        profile = _live_conversion_profile(event, auth_mode, limits)
+        if profile is not None:
+            return usage_cost(event, auth_mode=auth_mode, conversion_profile=profile)
         return usage_cost(event, auth_mode=auth_mode)
     except Exception:
         logger.warning("usage cost could not be computed")
@@ -398,6 +438,7 @@ def resolve_response_usage(
     status: UsageStatus = UsageStatus.SUCCESS,
     queue_wait_ms: int | None = None,
     request_id: str | None = None,
+    limits: "ProviderLimitsService | None" = None,
 ) -> tuple[UsageEvent | None, UsageCost | None]:
     """Resolve one successful response's canonical usage event and USD cost."""
 
@@ -414,7 +455,7 @@ def resolve_response_usage(
     measured = usage.model_copy(
         update={"latency_ms": latency_ms, "status": status, "metadata": metadata}
     ).with_request_context(request_id)
-    cost = _priced_usage(measured, auth_mode)
+    cost = _priced_usage(measured, auth_mode, limits=limits)
     priced = measured.model_copy(
         update={
             "cost_usd": None if cost is None else cost.usd,
@@ -430,6 +471,7 @@ def _attach_response_usage[ResponseT: SearchResponse | FetchResponse](
     auth_mode: AuthMode,
     request: SearchRequest | FetchRequest | None,
     ms: int | None = None,
+    limits: "ProviderLimitsService | None" = None,
 ) -> ResponseT:
     if response.usage is None and response.usage_gap is None and request is None:
         return response
@@ -441,6 +483,7 @@ def _attach_response_usage[ResponseT: SearchResponse | FetchResponse](
         latency_ms=lat,
         status=response.usage.status if response.usage is not None else UsageStatus.SUCCESS,
         request_id=current_observability().current_trace_id(),
+        limits=limits,
     )
     return response if usage is None else response.model_copy(update={"usage": usage})
 
@@ -462,6 +505,7 @@ async def record_response_telemetry(
     queue_wait_ms: int | None = None,
     auth_mode: AuthMode = AuthMode.KEYED,
     request: SearchRequest | FetchRequest | None = None,
+    limits: "ProviderLimitsService | None" = None,
 ) -> None:
     """Persist ``response.usage`` and a healthy observation; never raise.
 
@@ -493,7 +537,7 @@ async def record_response_telemetry(
             measured = usage.model_copy(
                 update={"latency_ms": latency_ms, "status": status, "metadata": metadata}
             )
-            cost = _priced_usage(measured, auth_mode)
+            cost = _priced_usage(measured, auth_mode, limits=limits)
             _annotate_leg_cost(request, cost)
             await repository.record_usage(
                 measured,
@@ -703,6 +747,7 @@ class _CapacityCharger:
         request: SearchRequest | FetchRequest | None,
         resolve_dispatch: Callable[[str, str], Awaitable[None]] | None = None,
         timing: ProviderTiming | None = None,
+        adapter: ProviderAdapter | None = None,
     ) -> None:
         self._reserve = reserve
         self._settle = settle
@@ -711,6 +756,7 @@ class _CapacityCharger:
         self._request = request
         self._resolve_dispatch = resolve_dispatch
         self._timing = timing or ProviderTiming()
+        self._adapter = adapter
         self._sends: list[_DispatchSend] = []
 
     def mark_started(self, token: object) -> None:
@@ -931,7 +977,11 @@ class _CapacityCharger:
     ) -> None:
         admission = getattr(send.reservation, "admission", None)
         if admission is not None and self._limits is not None and response is not None:
-            await self._limits.record_success(admission, response, request=self._request)
+            obs_rem = await _scrapecreators_inline_remaining(self._adapter, response)
+            kwargs: dict[str, Any] = {"request": self._request}
+            if obs_rem is not None:
+                kwargs["observed_remaining"] = obs_rem
+            await self._limits.record_success(admission, response, **kwargs)
             settle_pool = getattr(send.reservation, "settle_pool_actual", None)
             if callable(settle_pool):
                 await settle_pool(response)
@@ -1046,6 +1096,33 @@ async def _finalize_native_failure(
     )
 
 
+async def _scrapecreators_inline_remaining(
+    adapter: ProviderAdapter | None,
+    response: SearchResponse | FetchResponse,
+) -> Decimal | None:
+    """Read parsed ScrapeCreators inline ``credits_remaining`` without vendor I/O."""
+
+    if response.provider != "scrapecreators":
+        return None
+    observed_fn = getattr(adapter, "observed_remaining_for_response", None) if adapter else None
+    if callable(observed_fn):
+        raw = observed_fn(response)
+        return raw if isinstance(raw, Decimal) else None
+    if (
+        isinstance(response, SearchResponse)
+        and response.quota_snapshot is not None
+        and response.quota_snapshot.unit_kind is UnitKind.CREDIT
+    ):
+        return response.quota_snapshot.remaining
+    if adapter is None:
+        return None
+    op = UsageOperation.SEARCH if isinstance(response, SearchResponse) else UsageOperation.FETCH
+    snapshot = await _compute_adapter_quota_snapshot(adapter, response, operation=op)
+    if snapshot is not None and snapshot.unit_kind is UnitKind.CREDIT:
+        return snapshot.remaining
+    return None
+
+
 async def _finalize_capacity_path(
     *,
     charger: _CapacityCharger | None,
@@ -1055,6 +1132,7 @@ async def _finalize_capacity_path(
     failure: BaseException | None,
     response: SearchResponse | FetchResponse | None,
     request: SearchRequest | FetchRequest | None,
+    adapter: ProviderAdapter | None = None,
 ) -> None:
     """Finalize the capacity obligations of one call exactly once."""
 
@@ -1070,7 +1148,11 @@ async def _finalize_capacity_path(
             if isinstance(failure, Exception):
                 await asyncio.shield(_finalize_failure(limits, admission, failure, request=request))
         elif response is not None:
-            await asyncio.shield(limits.record_success(admission, response, request=request))
+            obs_rem = await _scrapecreators_inline_remaining(adapter, response)
+            kwargs: dict[str, Any] = {"request": request}
+            if obs_rem is not None:
+                kwargs["observed_remaining"] = obs_rem
+            await asyncio.shield(limits.record_success(admission, response, **kwargs))
 
 
 async def _dispatch_provider_call[ResponseT](
@@ -1173,6 +1255,7 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
             request=request,
             resolve_dispatch=resolve_dispatch,
             timing=provider_timing,
+            adapter=adapter,
         )
     response: ResponseT | None = None
     cancelled = False
@@ -1251,7 +1334,11 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
         fast_resolve_dispatch=fast_resolve_dispatch,
     ):
         return _attach_response_usage(
-            response, auth_mode=_adapter_auth_mode(adapter), request=request, ms=ms
+            response,
+            auth_mode=_adapter_auth_mode(adapter),
+            request=request,
+            ms=ms,
+            limits=limits,
         )
     await _finalize_capacity_path(
         charger=charger,
@@ -1261,6 +1348,7 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
         failure=None,
         response=response,
         request=request,
+        adapter=adapter,
     )
     if response is None:  # pragma: no cover - a completed call always has one
         raise LimitStoreUnavailable(adapter.name)
@@ -1280,7 +1368,11 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
         upstream_pool_id=upstream_pool_id,
     )
     return _attach_response_usage(
-        response, auth_mode=_adapter_auth_mode(adapter), request=request, ms=ms
+        response,
+        auth_mode=_adapter_auth_mode(adapter),
+        request=request,
+        ms=ms,
+        limits=limits,
     )
 
 
@@ -1351,6 +1443,7 @@ def _build_usage_write_spec(
     binding: AttemptBinding | None,
     latency_ms: int,
     queue_wait_ms: int | None,
+    limits: "ProviderLimitsService | None" = None,
 ) -> UsageWriteSpec | None:
     try:
         measured, cost = resolve_response_usage(
@@ -1359,6 +1452,7 @@ def _build_usage_write_spec(
             request=request,
             latency_ms=_measured_latency_ms(adapter_name, latency_ms),
             queue_wait_ms=queue_wait_ms,
+            limits=limits,
         )
         if measured is None:
             return None
@@ -1409,8 +1503,18 @@ async def _try_fast_settle_success(
     send = charger._sends[0]
     admission = getattr(send.reservation, "admission", None)
     strict = getattr(send.reservation, "strict", None)
+    quota_snapshot = await _compute_adapter_quota_snapshot(adapter, response, operation=operation)
+    obs_rem = (
+        quota_snapshot.remaining
+        if (
+            adapter.name == "scrapecreators"
+            and quota_snapshot is not None
+            and quota_snapshot.unit_kind is UnitKind.CREDIT
+        )
+        else None
+    )
     debit = (
-        limits.build_success_debit(admission, response, request=request)
+        limits.build_success_debit(admission, response, request=request, observed_remaining=obs_rem)
         if admission is not None and limits is not None
         else None
     )
@@ -1430,6 +1534,7 @@ async def _try_fast_settle_success(
         binding=binding,
         latency_ms=latency_ms,
         queue_wait_ms=consume_queue_wait(),
+        limits=limits,
     )
     health = ProviderHealth(
         provider=response.provider,
@@ -1437,7 +1542,6 @@ async def _try_fast_settle_success(
         checked_at=_response_instant(response),
         message=None,
     )
-    quota_snapshot = await _compute_adapter_quota_snapshot(adapter, response, operation=operation)
     quota_spec = (
         QuotaWriteSpec(
             snapshot=quota_snapshot,
@@ -1513,6 +1617,7 @@ async def _record_success_telemetry_for(
         queue_wait_ms=consume_queue_wait(),
         auth_mode=_adapter_auth_mode(adapter),
         request=request,
+        limits=limits,
     )
     await _record_adapter_quota(
         repository,
@@ -1522,6 +1627,7 @@ async def _record_success_telemetry_for(
         operation=operation,
         credential_id=credential_id,
         upstream_pool_id=upstream_pool_id,
+        limits=limits,
     )
 
 
@@ -1756,11 +1862,11 @@ def _terminal_quota_402(exc: BaseException) -> bool:
     if not isinstance(exc, ProviderOperationError):
         return False
     error = exc.error
-    return (
-        error.provider in ("tavily", "firecrawl", "exa", "keenable", "serper")
-        and error.code == "quota_exhausted"
-        and error.status_code == 402
-    )
+    if error.code != "quota_exhausted" or error.status_code != 402:
+        return False
+    if error.provider == "scrapecreators":
+        return bool(error.details.get("scope") == "team")
+    return error.provider in ("tavily", "firecrawl", "exa", "keenable", "serper")
 
 
 def _charged_native(details: dict[str, Any]) -> Decimal | None:
@@ -2161,6 +2267,37 @@ async def effective_quota(
         return snapshot
 
 
+async def _is_stale_scrapecreators_quota(
+    repository: SQLiteRepository,
+    snapshot: QuotaSnapshot,
+    *,
+    limits: "ProviderLimitsService | None",
+    credential_id: UUID | None,
+    upstream_pool_id: UUID | None,
+) -> bool:
+    """Return True when a ScrapeCreators inline quota snapshot was superseded in native storage."""
+
+    if (
+        snapshot.provider != "scrapecreators"
+        or snapshot.source is not QuotaSource.OBSERVED
+        or snapshot.metadata.get("vendor_402") is True
+        or snapshot.remaining is None
+        or limits is None
+    ):
+        return False
+    base = limits.observation_pool_id("scrapecreators", AuthMode.KEYED)
+    if base is None:
+        return False
+    if upstream_pool_id is not None:
+        pool_id = f"{base}#pool:{upstream_pool_id}"
+    elif credential_id is not None:
+        pool_id = f"{base}#cred:{credential_id}"
+    else:
+        pool_id = base
+    pool = await repository.limits.get_pool(pool_id)
+    return pool is not None and pool.remaining is not None and snapshot.remaining != pool.remaining
+
+
 async def _record_adapter_quota(
     repository: SQLiteRepository | None,
     adapter: ProviderAdapter,
@@ -2171,6 +2308,7 @@ async def _record_adapter_quota(
     error: ProviderError | None = None,
     credential_id: UUID | None = None,
     upstream_pool_id: UUID | None = None,
+    limits: "ProviderLimitsService | None" = None,
 ) -> QuotaSnapshot | None:
     """Persist local quota state exposed by an adapter without vendor polling.
 
@@ -2194,6 +2332,14 @@ async def _record_adapter_quota(
         result = method(argument, **kwargs)
         snapshot = await result if inspect.isawaitable(result) else result
         if isinstance(snapshot, QuotaSnapshot):
+            if await _is_stale_scrapecreators_quota(
+                repository,
+                snapshot,
+                limits=limits,
+                credential_id=credential_id,
+                upstream_pool_id=upstream_pool_id,
+            ):
+                return None
             # A key-scoped exhaustion (e.g. You.com spend_cap_exceeded) affects
             # only that API key, never a shared upstream account pool.
             target_pool_id = (
