@@ -716,7 +716,7 @@ class ProviderLimitsService:
             return (_FUNDS_DENIED, ["unavailable"])
         cost = view.request_cost_crd
         if cost is None:
-            return (_FUNDS_UNPRICED, ["price_unknown"])
+            return _native_only_funds_decision(record, request, active_for_view, view)
         spendable = view.spendable_crd
         if spendable is None:
             if view.local_remaining_crd is not None and view.local_remaining_crd == 0:
@@ -897,7 +897,6 @@ class ProviderLimitsService:
             reason="local_success",
             observed_remaining=obs_rem,
             sync_generation=admission.sync_generation,
-            dispatch_generation=admission.dispatch_generation,
         )
 
     async def record_success(
@@ -987,7 +986,6 @@ class ProviderLimitsService:
                 reason="local_failure",
                 observed_remaining=observed_remaining,
                 sync_generation=admission.sync_generation,
-                dispatch_generation=admission.dispatch_generation,
             )
         )
 
@@ -1279,7 +1277,18 @@ class ProviderLimitsService:
             return (_FUNDS_DENIED, ["unavailable"])
         cost = view.request_cost_crd
         if cost is None:
-            return (_FUNDS_UNPRICED, ["price_unknown"])
+            target_id = pool_id or record.native_pool_id
+            active_pool = (
+                await self._repository.get_pool(target_id, session=session)
+                if self._repository is not None and target_id is not None
+                else None
+            )
+            return _native_only_funds_decision(
+                record,
+                _as_request(context),
+                _effective_active_pool(active_pool, self._clock()),
+                view,
+            )
         spendable = view.spendable_crd
         if spendable is None:
             # An unknown paid balance stays eligible unless an explicit local
@@ -2618,6 +2627,36 @@ def _debit_crd(record: ProviderLimitRecord, native_units: Decimal | None) -> Dec
         ),
         record.conversion_profile,
     )
+
+
+def _supports_native_only_funds(record: ProviderLimitRecord, view: CRDView) -> bool:
+    return (
+        record.provider == "scrapecreators"
+        and record.native_unit is UnitKind.CREDIT
+        and record.budget is not None
+        and record.budget.priced
+        and record.conversion_profile.native_usd_per_unit is None
+        and view.local_remaining_crd is None
+    )
+
+
+def _native_only_funds_decision(
+    record: ProviderLimitRecord,
+    request: SearchRequest | FetchRequest | None,
+    active_pool: NativePool | None,
+    view: CRDView,
+) -> tuple[str, list[str]]:
+    """Gate ScrapeCreators unpriced Enterprise strictly on authoritative native credits."""
+
+    if not _supports_native_only_funds(record, view):
+        return (_FUNDS_UNPRICED, ["price_unknown"])
+    native_cost = request_native_cost(record, request)
+    if native_cost is None:
+        return (_FUNDS_UNPRICED, ["price_unknown"])
+    remaining = active_pool.remaining if active_pool is not None else None
+    if remaining is not None and remaining < native_cost:
+        return (_FUNDS_DENIED, ["funds_exhausted"])
+    return (_FUNDS_OK, [])
 
 
 def _gap_currency_ok(currency: object, expected_unit: UnitKind) -> bool:

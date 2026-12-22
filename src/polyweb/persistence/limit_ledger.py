@@ -453,6 +453,7 @@ def reconcile_pool_debit(
     old_native: Decimal | None,
     debit: LimitDebit,
     pool_sync_generation: int,
+    old_source: str | None = None,
 ) -> tuple[Decimal | None, Decimal | None, bool, bool]:
     """Compute post-settlement native balance, sequencing ScrapeCreators inline observations.
 
@@ -462,6 +463,9 @@ def reconcile_pool_debit(
     - A dispatch admitted in an older ``sync_generation`` than the pool's latest
       authoritative refresh is discarded so pre-replenishment responses never
       clobber post-replenishment truth or double-debit it.
+    - Inside the active ``sync_generation``, a concurrent inline ``0`` arriving
+      after a confirmed ``vendor_402`` is treated as stale so it never overwrites
+      the ``vendor_402: True`` exhaustion snapshot in ``quota_snapshots``.
     - Inside the active ``sync_generation``, a valid inline ``observed_remaining``
       that is lower than or equal to the current balance (or populates an unknown
       balance) is applied directly without subtracting ``native_units`` again.
@@ -478,11 +482,77 @@ def reconcile_pool_debit(
     if debit.sync_generation is not None and debit.sync_generation < pool_sync_generation:
         return old_native, None, False, debit.observed_remaining is not None
     if debit.observed_remaining is not None:
+        if (
+            old_source == "vendor_402"
+            and old_native == Decimal("0")
+            and debit.observed_remaining == Decimal("0")
+        ):
+            return old_native, None, False, True
         if old_native is None or debit.observed_remaining <= old_native:
             return debit.observed_remaining, None, True, False
         return old_native, None, False, True
     new_native, overspend = _debited(old_native, debit)
     return new_native, overspend, False, False
+
+
+async def pool_remaining_and_source(
+    session: AsyncSession, pool_id: str | None
+) -> tuple[Decimal | None, str | None]:
+    """Return ``(remaining, source)`` for ``pool_id`` inside the current transaction."""
+
+    if pool_id is None:
+        return None, None
+    row = await session.get(NativePoolRow, pool_id)
+    if row is None:
+        return None, None
+    return _decimal(row.remaining_text), row.source
+
+
+async def release_sync_lease(
+    session: AsyncSession, *, provider: str, owner: str, pool_id: str | None = None
+) -> None:
+    """Release an active sync claim owned by ``owner`` without stamping cadence backoff."""
+
+    await session.execute(
+        update(NativePoolRow)
+        .where(
+            NativePoolRow.provider == provider,
+            NativePoolRow.lease_owner == owner,
+            NativePoolRow.pool_id == pool_id
+            if pool_id is not None
+            else ~NativePoolRow.pool_id.contains("#"),
+        )
+        .values(lease_owner=None, lease_until=None, next_sync_at=None)
+    )
+
+
+async def complete_sync_lease(
+    session: AsyncSession,
+    *,
+    provider: str,
+    pool_id: str | None,
+    next_sync_at: datetime | None,
+    error_code: str | None,
+    stale: bool,
+) -> None:
+    """Clear the sync lease and stamp the next cadence instant and error state."""
+
+    await session.execute(
+        update(NativePoolRow)
+        .where(
+            NativePoolRow.provider == provider,
+            NativePoolRow.pool_id == pool_id
+            if pool_id is not None
+            else ~NativePoolRow.pool_id.contains("#"),
+        )
+        .values(
+            lease_owner=None,
+            lease_until=None,
+            next_sync_at=_timestamp(next_sync_at) if next_sync_at else None,
+            sync_error_code=error_code,
+            stale=1 if stale else 0,
+        )
+    )
 
 
 async def _pool_sync_generation(session: AsyncSession, pool_id: str | None) -> int:

@@ -964,6 +964,12 @@
           "caller": "<module>",
           "status": "exempt",
           "reason": "In-process OAuth refresh coalescing; separate protocol from CacheService L1/L3 write-through."
+        },
+        {
+          "path": "src/polyweb/services/execution.py",
+          "caller": "ExecutionService.__init__",
+          "status": "exempt",
+          "reason": "In-process per-team limit sync coalescing; separate protocol from CacheService L1/L3 write-through."
         }
       ]
     },

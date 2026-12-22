@@ -1511,6 +1511,7 @@ def _finalize_debit_sync(
         old_native=old_native,
         debit=debit,
         pool_sync_generation=pool_sync_gen,
+        old_source=str(pool_row["source"]) if pool_row is not None else None,
     )
     if pool_id is not None and pool_row is not None:
         actual_spend = pool_row["actual_spend_usd_text"]

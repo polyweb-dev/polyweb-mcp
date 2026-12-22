@@ -32,6 +32,7 @@ from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.models.contracts import (
     CostSource,
     FetchRequest,
+    ProviderError,
     QuotaSnapshot,
     QuotaSource,
     SearchRequest,
@@ -82,6 +83,7 @@ _PID = "00000000-0000-4000-8000-0000000000aa"
 _KEY_A1 = "sc_test_alpha_key_1_00000000000001"
 _KEY_A2 = "sc_test_alpha_key_2_00000000000002"
 _KEY_B1 = "sc_test_beta_key_1_000000000000003"
+_KEY_B2 = "sc_test_beta_key_2_000000000000005"
 _KEY_U1 = "sc_test_unpooled_1_000000000000004"
 
 
@@ -190,6 +192,90 @@ async def test_prepaid_catalog_zero_vs_unknown_and_no_monthly_auto_refill(
     assert later_view.aggregate_pool is not None
     assert later_view.aggregate_pool.remaining == Decimal("0")
 
+    # Unpriced Enterprise (native_usd_per_unit=None): native credits stay authoritative
+    s_rec = next(r for r in service.records if r.operation is LimitOperation.SEARCH)
+    f_rec = next(r for r in service.records if r.operation is LimitOperation.FETCH)
+    await service.update_record(
+        LimitRecordUpdate(
+            provider="scrapecreators",
+            operation=LimitOperation.SEARCH,
+            auth_mode=AuthMode.KEYED,
+            version=s_rec.version,
+            conversion_profile=scrapecreators_price_profile("enterprise"),
+        )
+    )
+    await service.update_record(
+        LimitRecordUpdate(
+            provider="scrapecreators",
+            operation=LimitOperation.FETCH,
+            auth_mode=AuthMode.KEYED,
+            version=f_rec.version,
+            conversion_profile=scrapecreators_price_profile("enterprise"),
+        )
+    )
+    # At 0 credits, unpriced Enterprise still denies with funds_exhausted (not budget_price_unknown)
+    with pytest.raises(LimitDeniedError) as ent_zero_exc:
+        await service.admit(
+            LimitCallContext(
+                **FIXTURE_ACTOR,
+                provider="scrapecreators",
+                operation=LimitOperation.SEARCH,
+                auth_mode=AuthMode.KEYED,
+                attempt_id="ent-zero",
+                requested_at=now,
+                request=SearchRequest(project_id=_PID, query="ent-zero"),
+            )
+        )
+    assert ent_zero_exc.value.error.code == "budget_exhausted"
+    # At 100 credits, unpriced Enterprise admits known native cost (1 credit) on both paths
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                content=b'{"success":true,"creditCount":100}',
+                headers={"Content-Type": "text/plain; charset=utf-8"},
+            )
+        )
+    ) as ent_http:
+        ent_snap = await ScrapeCreatorsAdapter(ent_http, api_key=SecretStr(_KEY_A1)).usage_snapshot(
+            UsageSyncRequest(provider="scrapecreators", auth_mode=AuthMode.KEYED, observed_at=now)
+        )
+    await repository.limits.apply_snapshot(ent_snap)
+    ent_ctx = LimitCallContext(
+        **FIXTURE_ACTOR,
+        provider="scrapecreators",
+        operation=LimitOperation.SEARCH,
+        auth_mode=AuthMode.KEYED,
+        attempt_id="ent-ok",
+        requested_at=now,
+        request=SearchRequest(project_id=_PID, query="ent-ok"),
+    )
+    ent_adm = await service.admit(ent_ctx)
+    assert ent_adm.reserved_native == Decimal("1")
+    await repository.limits.release(ent_adm.attempt_id, "cleanup")
+    # Unpriced Enterprise still fails closed when route native cost itself is unknown
+    bad_fetch = FetchRequest.model_construct(
+        url=AnyHttpUrl("https://www.instagram.com/p/ABC/"),
+        provider_options=FetchProviderOptions.model_construct(
+            scrapecreators=ScrapeCreatorsFetchOptions.model_construct(
+                resource="transcript", allow_long_transcription=True
+            )
+        ),
+    )
+    with pytest.raises(LimitDeniedError) as ent_unpriced_exc:
+        await service.admit(
+            LimitCallContext.model_construct(
+                **FIXTURE_ACTOR,
+                provider="scrapecreators",
+                operation=LimitOperation.FETCH,
+                auth_mode=AuthMode.KEYED,
+                attempt_id="ent-unpriced-route",
+                requested_at=now,
+                request=bad_fetch,
+            )
+        )
+    assert ent_unpriced_exc.value.error.code == "budget_price_unknown"
+
 
 async def test_shared_search_fetch_out_of_order_no_double_debit_and_replenishment(
     repository: SQLiteRepository,
@@ -210,6 +296,8 @@ async def test_shared_search_fetch_out_of_order_no_double_debit_and_replenishmen
     gate_req2_finished = asyncio.Event()
     gate_pre_sync_started = asyncio.Event()
     gate_replenish_finished = asyncio.Event()
+    gate_fail_started = asyncio.Event()
+    gate_fail_release = asyncio.Event()
 
     async def wire(request: httpx.Request) -> httpx.Response:
         nonlocal balance_calls
@@ -266,6 +354,16 @@ async def test_shared_search_fetch_out_of_order_no_double_debit_and_replenishmen
                         "results": [{"title": "NoRem", "url": "https://example.com/nr"}],
                     },
                 )
+            if q == "ooo-after-fail":
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "credits_charged": 1,
+                        "credits_remaining": 494,
+                        "results": [{"title": "Fast", "url": "https://example.com/fast"}],
+                    },
+                )
             if q == "empty-charged":
                 return httpx.Response(
                     200,
@@ -286,6 +384,20 @@ async def test_shared_search_fetch_out_of_order_no_double_debit_and_replenishmen
                 },
             )
         if request.url.path == "/v1/twitter/profile":
+            if request.url.params.get("handle") == "ooo_nonexistent":
+                gate_fail_started.set()
+                await gate_fail_release.wait()
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "credits_charged": 1,
+                        "credits_remaining": 495,
+                        "handle": "ooo_nonexistent",
+                        "userId": None,
+                        "message": "Account doesn't exist",
+                    },
+                )
             if request.url.params.get("handle") == "nonexistent_user":
                 return httpx.Response(
                     200,
@@ -465,6 +577,16 @@ async def test_shared_search_fetch_out_of_order_no_double_debit_and_replenishmen
                 ),
             )
             assert (await repository.limits.get_pool(SC_POOL)).remaining == expected  # type: ignore[union-attr]
+            if q == "ooo-after-fail":
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "credits_charged": 1,
+                        "credits_remaining": 494,
+                        "results": [{"title": "Fast", "url": "https://example.com/fast"}],
+                    },
+                )
             if q == "empty-charged":
                 assert resp.results == []
                 assert resp.usage is not None
@@ -496,7 +618,61 @@ async def test_shared_search_fetch_out_of_order_no_double_debit_and_replenishmen
                 ),
             )
         assert ne_exc.value.error.code == "not_found"
+        assert "credits_remaining" not in ne_exc.value.error.details
         assert (await repository.limits.get_pool(SC_POOL)).remaining == Decimal("496")  # type: ignore[union-attr]
+
+        # 6b. B1 regression: late out-of-order charged X 200-null failure (495) arriving after
+        #     fast Search (494) MUST NOT double-debit to 493 and never leaks balance in error.
+        ooo_fail_req = FetchRequest(
+            project_id=project.project_id, url=AnyHttpUrl("https://x.com/ooo_nonexistent")
+        )
+        ooo_fast_req = SearchRequest(project_id=project.project_id, query="ooo-after-fail")
+        fail_task = asyncio.create_task(
+            tracked_call(
+                repository,
+                adapter,
+                lambda a: a.fetch(ooo_fail_req),
+                operation=UsageOperation.FETCH,
+                attribution=attr,
+                request=ooo_fail_req,
+                limits=service,
+                context=LimitCallContext(
+                    **FIXTURE_ACTOR,
+                    provider="scrapecreators",
+                    operation=LimitOperation.FETCH,
+                    auth_mode=AuthMode.KEYED,
+                    attempt_id="ooo-charged-fail",
+                    requested_at=clock_now,
+                    request=ooo_fail_req,
+                ),
+            )
+        )
+        await gate_fail_started.wait()
+        await tracked_call(
+            repository,
+            adapter,
+            lambda a: a.search(ooo_fast_req),
+            operation=UsageOperation.SEARCH,
+            attribution=attr,
+            request=ooo_fast_req,
+            limits=service,
+            context=LimitCallContext(
+                **FIXTURE_ACTOR,
+                provider="scrapecreators",
+                operation=LimitOperation.SEARCH,
+                auth_mode=AuthMode.KEYED,
+                attempt_id="ooo-fast-search",
+                requested_at=clock_now,
+                request=ooo_fast_req,
+            ),
+        )
+        assert (await repository.limits.get_pool(SC_POOL)).remaining == Decimal("494")  # type: ignore[union-attr]
+        gate_fail_release.set()
+        with pytest.raises(ProviderOperationError) as ooo_fail_exc:
+            await fail_task
+        assert ooo_fail_exc.value.error.code == "not_found"
+        assert "credits_remaining" not in ooo_fail_exc.value.error.details
+        assert (await repository.limits.get_pool(SC_POOL)).remaining == Decimal("494")  # type: ignore[union-attr]
 
         # 7. Empty FREE Instagram comments (reserved 15 for replies, settled 0 -> stays 496)
         ig_empty = FetchRequest(
@@ -525,7 +701,7 @@ async def test_shared_search_fetch_out_of_order_no_double_debit_and_replenishmen
             ),
         )
         assert ig_resp.usage is not None and ig_resp.usage.units == Decimal("0")
-        assert (await repository.limits.get_pool(SC_POOL)).remaining == Decimal("496")  # type: ignore[union-attr]
+        assert (await repository.limits.get_pool(SC_POOL)).remaining == Decimal("494")  # type: ignore[union-attr]
 
         # 8. Live Business ($0.000994) and Enterprise ($0.0005) pricing updates flow into usage_cost
         search_rec = next(
@@ -607,6 +783,14 @@ async def test_team_coalesced_refreshes_and_402_replenishment_via_execution_serv
                 secret=SecretStr(_KEY_B1),
             ),
         )
+        k_b2 = await vault_service.create(
+            actor,
+            VaultKeyCreate(
+                provider_type="scrapecreators",
+                label="Beta Secondary",
+                secret=SecretStr(_KEY_B2),
+            ),
+        )
         k_u1 = await vault_service.create(
             actor,
             VaultKeyCreate(
@@ -637,6 +821,7 @@ async def test_team_coalesced_refreshes_and_402_replenishment_via_execution_serv
                 (k_a1.id, pool_alpha.id),
                 (k_a2.id, pool_alpha.id),
                 (k_b1.id, pool_beta.id),
+                (k_b2.id, pool_beta.id),
             ):
                 for op in (CredentialOperation.SEARCH, CredentialOperation.FETCH):
                     await pools.link_credential(
@@ -646,19 +831,35 @@ async def test_team_coalesced_refreshes_and_402_replenishment_via_execution_serv
 
         in_flight = asyncio.Event()
         release = asyncio.Event()
-        balances = {_KEY_A1: 25000, _KEY_A2: 25000, _KEY_B1: 100, _KEY_U1: 77}
+        balances = {_KEY_A1: 25000, _KEY_A2: 25000, _KEY_B1: 100, _KEY_B2: 100, _KEY_U1: 77}
+        key_errors: dict[str, tuple[int, dict[str, object]]] = {}
         calls_by_key: dict[str, int] = {}
         block_alpha_once = True
 
         async def mock_balance(request: httpx.Request) -> httpx.Response:
             nonlocal block_alpha_once
-            assert request.url.path == "/v1/account/credit-balance"
             key = request.headers["x-api-key"]
+            if request.url.path == "/v1/google/search":
+                rem = balances[key] - 1
+                balances[key] = rem
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "credits_charged": 1,
+                        "credits_remaining": rem,
+                        "results": [{"title": "Post", "url": "https://example.com/post"}],
+                    },
+                )
+            assert request.url.path == "/v1/account/credit-balance"
             calls_by_key[key] = calls_by_key.get(key, 0) + 1
             if key in (_KEY_A1, _KEY_A2) and block_alpha_once:
                 block_alpha_once = False
                 in_flight.set()
                 await release.wait()
+            if key in key_errors:
+                status, err_body = key_errors[key]
+                return httpx.Response(status, json=err_body)
             rem = balances[key]
             return httpx.Response(
                 200,
@@ -828,10 +1029,86 @@ async def test_team_coalesced_refreshes_and_402_replenishment_via_execution_serv
                 assert post_sys_views[k_u1.id] is not None
                 assert post_sys_views[k_u1.id].remaining == Decimal("77")
 
-                # 3. Team 402 zeroes Team Alpha pool (reset_at=None); stale pre-402 sync rejected;
-                #    post-402 authoritative sync recognizes replenishment and lifts exhaustion.
-                t_402 = t_later + timedelta(minutes=1)
+                # 2b. B2 regression: single-claim team sibling fallback against real SQLite!
+                #     Beta Primary returns 401 invalid_api_key (then 402 key cap); Beta Secondary
+                #     succeeds inside the SAME DB claim without hitting lease_held.
+                beta_pool_id = ProviderObservationScope(
+                    credential_id=k_b1.id, upstream_pool_id=pool_beta.id, credential_generation=1
+                ).native_pool_id(SC_POOL)
+                for step_idx, (err_status, err_code, expected_bal) in enumerate(
+                    (
+                        (401, "invalid_api_key", 777),
+                        (402, "api_key_credit_limit_exceeded", 888),
+                    ),
+                    start=1,
+                ):
+                    key_errors[_KEY_B1] = (err_status, {"success": False, "error": err_code})
+                    balances[_KEY_B2] = expected_bal
+                    calls_by_key.clear()
+                    t_fb = t_later + timedelta(minutes=2 * step_idx)
+                    fb_res = await execution.sync_system_limits("scrapecreators", t_fb)
+                    assert fb_res.status == "synced"
+                    assert calls_by_key.get(_KEY_B1, 0) == 1
+                    assert calls_by_key.get(_KEY_B2, 0) == 1
+                    beta_pool = await repository.limits.get_pool(beta_pool_id)
+                    assert beta_pool is not None
+                    assert beta_pool.remaining == Decimal(str(expected_bal))
+                    assert beta_pool.stale is False
+                    assert fb_res.error_code is None
+                key_errors.clear()
+
+                # 2c. B4 regression: SingleFlightCoalescer leader cancellation!
+                #     (a) Leader cancels with follower waiting -> follower succeeds, lease intact.
+                t_cancel = t_later + timedelta(minutes=6)
+                in_flight.clear()
+                release.clear()
+                block_alpha_once = True
+                calls_by_key.clear()
+                c1 = asyncio.create_task(
+                    execution.sync_vault_key_limits("scrapecreators", k_a1.id, t_cancel)
+                )
+                await in_flight.wait()
+                c2 = asyncio.create_task(
+                    execution.sync_vault_key_limits("scrapecreators", k_a2.id, t_cancel)
+                )
+                await asyncio.sleep(0.02)
+                c1.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await c1
+                release.set()
+                c2_res = await c2
+                assert c2_res.status == "synced"
+                assert calls_by_key.get(_KEY_A1, 0) + calls_by_key.get(_KEY_A2, 0) == 1
+
+                #     (b) Solo leader cancels -> releases DB claim & lease -> next caller succeeds.
+                t_solo = t_cancel + timedelta(minutes=2)
+                in_flight.clear()
+                release.clear()
+                block_alpha_once = True
+                solo = asyncio.create_task(
+                    execution.sync_vault_key_limits("scrapecreators", k_a1.id, t_solo)
+                )
+                await in_flight.wait()
+                solo.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await solo
+                release.set()
+                immediate_next = await execution.sync_vault_key_limits(
+                    "scrapecreators", k_a2.id, t_solo
+                )
+                assert immediate_next.status == "synced"
+
+                # 3. Team 402 zeroes Team Alpha pool (reset_at=None); concurrent inline 0 must NOT
+                #    overwrite vendor_402: True in quota_snapshots; stale pre-402 sync rejected;
+                #    sibling post-402 sync recognizes replenishment and unsticks cached adapters!
+                t_402 = t_solo + timedelta(minutes=2)
                 service._clock = lambda: t_402
+                # In-flight request admitted on Team Alpha right BEFORE team 402 arrives:
+                adm_zero_race = await service.admit(
+                    pre_ctx.model_copy(
+                        update={"attempt_id": "zero-after-402-race", "requested_at": t_402}
+                    )
+                )
                 await service.record_terminal_402(
                     "scrapecreators", AuthMode.KEYED, upstream_pool_id=pool_alpha.id
                 )
@@ -843,6 +1120,57 @@ async def test_team_coalesced_refreshes_and_402_replenishment_via_execution_serv
                 assert exhausted.remaining == Decimal("0")
                 assert exhausted.source == "vendor_402"
                 assert exhausted.reset_at is None
+                await repository.record_quota(
+                    QuotaSnapshot(
+                        provider="scrapecreators",
+                        remaining=Decimal("0"),
+                        unit_kind=UnitKind.CREDIT,
+                        observed_at=t_402,
+                        source=QuotaSource.OBSERVED,
+                        metadata={"vendor_402": True, "exhaustion": True, "exhaustion_status": 402},
+                    ),
+                    credential_id=k_a1.id,
+                    pool_id=pool_alpha.id,
+                )
+                # Concurrent inline 0 via fast path right after vendor_402 preserves vendor_402!
+                debit_zero_race = service.build_success_debit(
+                    adm_zero_race,
+                    fast_resp_1,
+                    request=SearchRequest(query="race"),
+                    observed_remaining=Decimal("0"),
+                )
+                await repository.fast.write_tx(
+                    lambda conn: settle_success_sync(
+                        conn,
+                        SettleSuccessRequest(
+                            now=t_402 + timedelta(seconds=1),
+                            debit=debit_zero_race,
+                            strict_attempt_id=None,
+                            budget_settle=None,
+                            dispatch_project_id=None,
+                            dispatch_attempt_id=None,
+                            usage=None,
+                            health=None,
+                            health_credential_id=None,
+                            quota=QuotaWriteSpec(
+                                snapshot=QuotaSnapshot(
+                                    provider="scrapecreators",
+                                    remaining=Decimal("0"),
+                                    unit_kind=UnitKind.CREDIT,
+                                    observed_at=t_402 + timedelta(seconds=1),
+                                    source=QuotaSource.OBSERVED,
+                                ),
+                                credential_id=k_a1.id,
+                                pool_id=pool_alpha.id,
+                            ),
+                        ),
+                    )
+                )
+                q_after_race = await repository.latest_quota(
+                    "scrapecreators", credential_id=k_a1.id, pool_id=pool_alpha.id
+                )
+                assert q_after_race is not None
+                assert q_after_race.metadata.get("vendor_402") is True
 
                 # Stale sync stamped BEFORE the 402 is discarded
                 adapter_stale = ScrapeCreatorsAdapter(http, api_key=SecretStr(_KEY_A1))
@@ -865,12 +1193,32 @@ async def test_team_coalesced_refreshes_and_402_replenishment_via_execution_serv
                 assert await repository.limits.apply_snapshot(stale_snap) is False
                 assert (await repository.limits.get_pool(alpha_pool_id)).remaining == Decimal("0")  # type: ignore[union-attr]
 
-                # Replenish Team Alpha to 30000 and run authoritative sync after 402 -> lifts 402!
+                # Replenish Team Alpha to 30000 and sync via SIBLING k_a2 -> lifts 402 & unsticks
+                # cached/cross-process k_a1 adapter stuck at 0 / exhaustion=True (B3 regression)!
+                stuck_now = t_402
+                stuck_a1 = ScrapeCreatorsAdapter(
+                    http, api_key=SecretStr(_KEY_A1), clock=lambda: stuck_now
+                )
+                stuck_a1.quota_after_error(
+                    402,
+                    error=ProviderOperationError(
+                        ProviderError(
+                            provider="scrapecreators",
+                            code="quota_exhausted",
+                            message="exhausted",
+                            status_code=402,
+                            details={"scope": "team"},
+                        )
+                    ).error,
+                )
+                assert (await stuck_a1.quota()).remaining == Decimal("0")  # type: ignore[union-attr]
+
                 balances[_KEY_A1] = 30000
                 balances[_KEY_A2] = 30000
                 t_replenish = t_402 + timedelta(minutes=2)
+                service._clock = lambda: t_replenish
                 replenish_res = await execution.sync_vault_key_limits(
-                    "scrapecreators", k_a1.id, t_replenish
+                    "scrapecreators", k_a2.id, t_replenish
                 )
                 assert replenish_res.status == "synced"
                 restored = await repository.limits.get_pool(alpha_pool_id)
@@ -878,12 +1226,47 @@ async def test_team_coalesced_refreshes_and_402_replenishment_via_execution_serv
                 assert restored.remaining == Decimal("30000")
                 assert restored.source == "vendor_api"
                 assert restored.confidence is Confidence.AUTHORITATIVE
+
+                # Un-retired cross-process adapter stuck at 0 accepts 29999 after sync gen advances!
+                stuck_now = t_replenish + timedelta(seconds=1)
+                project_b3 = await seed_execution_project(repository)
+                b3_req = SearchRequest(project_id=project_b3.project_id, query="post-sibling-sync")
+                b3_resp = await tracked_call(
+                    repository,
+                    stuck_a1,
+                    lambda a: a.search(b3_req),
+                    operation=UsageOperation.SEARCH,
+                    attribution=ExecutionAttribution(
+                        project_id=project_b3.project_id,
+                        actor_type=FIXTURE_ACTOR["actor_type"],
+                        actor_id=FIXTURE_ACTOR["actor_id"],
+                    ),
+                    request=b3_req,
+                    limits=service,
+                    context=LimitCallContext(
+                        **FIXTURE_ACTOR,
+                        provider="scrapecreators",
+                        operation=LimitOperation.SEARCH,
+                        auth_mode=AuthMode.KEYED,
+                        attempt_id="b3-post-sibling-sync",
+                        requested_at=t_replenish,
+                        credential_id=k_a1.id,
+                        upstream_pool_id=pool_alpha.id,
+                        credential_generation=1,
+                        request=b3_req,
+                    ),
+                )
+                assert b3_resp.quota_snapshot is not None
+                assert b3_resp.quota_snapshot.remaining == Decimal("29999")
+                assert (await stuck_a1.quota()).remaining == Decimal("29999")  # type: ignore[union-attr]
+                assert (await repository.limits.get_pool(alpha_pool_id)).remaining == Decimal(
+                    "29999"
+                )  # type: ignore[union-attr]
                 latest_q = await repository.latest_quota(
                     "scrapecreators", credential_id=k_a1.id, pool_id=pool_alpha.id
                 )
                 assert latest_q is not None
-                assert latest_q.source is QuotaSource.AUTHORITATIVE
-                assert latest_q.remaining == Decimal("30000")
+                assert latest_q.remaining == Decimal("29999")
             finally:
                 await execution.aclose()
     finally:

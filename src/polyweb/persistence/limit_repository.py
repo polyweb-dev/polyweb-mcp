@@ -79,7 +79,6 @@ from polyweb.persistence.limit_ledger import (
     _load_tiers,
     _optional_uuid,
     _pool_from_row,
-    _pool_remaining,
     _pool_sync_generation,
     _pool_values,
     _preserve_known_values,
@@ -94,9 +93,12 @@ from polyweb.persistence.limit_ledger import (
     _update_values,
     _usage_totals,
     _write_pool,
+    complete_sync_lease,
     is_expired_keenable_402,
     is_parallel_estimated_overage_pool,
+    pool_remaining_and_source,
     reconcile_pool_debit,
+    release_sync_lease,
     safe_window_cutoff,
     safe_window_expires_at,
 )
@@ -811,7 +813,7 @@ class LimitRepository:
             if payload is not None and debit.reason == "local_uncertain":
                 payload["outcome"] = "uncertain"
                 row.rate_reservations_json = _strict_payload_json(payload)
-            old_native = await _pool_remaining(session, row.pool_id)
+            old_native, old_source = await pool_remaining_and_source(session, row.pool_id)
             pool_sync_gen = (
                 await _pool_sync_generation(session, row.pool_id)
                 if debit.provider == SCRAPECREATORS_PROVIDER
@@ -822,6 +824,7 @@ class LimitRepository:
                 old_native=old_native,
                 debit=debit,
                 pool_sync_generation=pool_sync_gen,
+                old_source=old_source,
             )
             if row.pool_id is not None:
                 await _apply_pool_debit(
@@ -1635,22 +1638,22 @@ class LimitRepository:
         """Clear the lease and store the next attempt instant and error state."""
 
         async with self._session_factory() as session:
-            await session.execute(
-                update(NativePoolRow)
-                .where(
-                    NativePoolRow.provider == result.provider,
-                    NativePoolRow.pool_id == pool_id
-                    if pool_id is not None
-                    else ~NativePoolRow.pool_id.contains("#"),
-                )
-                .values(
-                    lease_owner=None,
-                    lease_until=None,
-                    next_sync_at=(_timestamp(result.next_sync_at) if result.next_sync_at else None),
-                    sync_error_code=result.error_code,
-                    stale=1 if (result.stale or result.status == "failed") else 0,
-                )
+            await complete_sync_lease(
+                session,
+                provider=result.provider,
+                pool_id=pool_id,
+                next_sync_at=result.next_sync_at,
+                error_code=result.error_code,
+                stale=result.stale or result.status == "failed",
             )
+            await session.commit()
+
+    async def release_sync_claim(
+        self, provider: str, owner: str, *, pool_id: str | None = None
+    ) -> None:
+        """Release a cancelled sync lease owned by ``owner`` so subsequent callers proceed."""
+        async with self._session_factory() as session:
+            await release_sync_lease(session, provider=provider, owner=owner, pool_id=pool_id)
             await session.commit()
 
     async def next_sync_due(self, now: datetime) -> list[str]:

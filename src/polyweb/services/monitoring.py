@@ -783,6 +783,7 @@ class _CapacityCharger:
             if callable(charge_next):
                 reservation = await charge_next()
         send = _DispatchSend(reservation)
+        _sync_adapter_pool_generation(self._adapter, getattr(reservation, "admission", None))
         # The runner observer calls begin immediately before the actual HTTP
         # operation, so this send has started. The non-runner path marks the
         # send explicitly after its pre-send deadline check instead.
@@ -1003,7 +1004,9 @@ class _CapacityCharger:
         """Settle a failed send; ``refused`` means the vendor refused it with a 4xx."""
         admission = getattr(send.reservation, "admission", None)
         if admission is not None and self._limits is not None:
-            await _finalize_native_failure(self._limits, admission, error, request=self._request)
+            await _finalize_native_failure(
+                self._limits, admission, error, request=self._request, adapter=self._adapter
+            )
             settle_pool = getattr(send.reservation, "settle_pool_failure", None)
             if callable(settle_pool):
                 await settle_pool(error, refused=refused)
@@ -1061,6 +1064,7 @@ async def _finalize_native_failure(
     error: BaseException | None,
     *,
     request: SearchRequest | FetchRequest | None,
+    adapter: ProviderAdapter | None = None,
 ) -> None:
     """Record one dispatched native failure with the existing charge policy."""
 
@@ -1088,24 +1092,40 @@ async def _finalize_native_failure(
         )
         return
     details = provider_error.details if isinstance(provider_error.details, dict) else {}
-    await limits.record_failure(
-        admission,
-        provider_error,
-        charged_native=_charged_native(details),
-        charged_document=bool(details.get("charged_document")),
-    )
+    obs_rem = _scrapecreators_inline_remaining(adapter, error, provider=admission.provider)
+    kwargs: dict[str, Any] = {
+        "charged_native": _charged_native(details),
+        "charged_document": bool(details.get("charged_document")),
+    }
+    if obs_rem is not None:
+        kwargs["observed_remaining"] = obs_rem
+    await limits.record_failure(admission, provider_error, **kwargs)
+
+
+def _sync_adapter_pool_generation(adapter: ProviderAdapter | None, admission: Any) -> None:
+    """Sync a cached ScrapeCreators adapter to durable pool sync_generation before dispatch."""
+
+    if adapter is None or admission is None:
+        return
+    sync_gen = getattr(admission, "sync_generation", None)
+    observer = getattr(adapter, "observe_pool_sync_generation", None)
+    if isinstance(sync_gen, int) and callable(observer):
+        observer(sync_gen)
 
 
 def _scrapecreators_inline_remaining(
     adapter: ProviderAdapter | None,
-    response: SearchResponse | FetchResponse,
+    outcome: SearchResponse | FetchResponse | BaseException | None,
+    *,
+    provider: str | None = None,
 ) -> Decimal | None:
     """Read parsed ScrapeCreators inline ``credits_remaining`` without vendor I/O."""
 
-    if response.provider != "scrapecreators" or adapter is None:
+    resolved = provider or getattr(outcome, "provider", None)
+    if resolved != "scrapecreators" or adapter is None or outcome is None:
         return None
     observed_fn = getattr(adapter, "observed_remaining_for_response", None)
-    raw = observed_fn(response) if callable(observed_fn) else None
+    raw = observed_fn(outcome) if callable(observed_fn) else None
     return raw if isinstance(raw, Decimal) else None
 
 
@@ -1132,7 +1152,9 @@ async def _finalize_capacity_path(
             await asyncio.shield(limits.record_uncertain(admission, reason="cancelled"))
         elif failure is not None:
             if isinstance(failure, Exception):
-                await asyncio.shield(_finalize_failure(limits, admission, failure, request=request))
+                await asyncio.shield(
+                    _finalize_failure(limits, admission, failure, request=request, adapter=adapter)
+                )
         elif response is not None:
             obs_rem = _scrapecreators_inline_remaining(adapter, response)
             kwargs: dict[str, Any] = {"request": request}
@@ -1231,6 +1253,7 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
     charger: _CapacityCharger | None = None
     if reserve is None:
         admission = await _admit_call(limits, adapter, operation, request, context=context)
+        _sync_adapter_pool_generation(adapter, admission)
         provider_timing.begin_send()
     else:
         charger = _CapacityCharger(
@@ -1275,6 +1298,7 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
             failure=exc,
             response=None,
             request=request,
+            adapter=adapter,
         )
         if isinstance(exc, (ExecutionError, LimitDeniedError, LimitStoreUnavailable)):
             # A local admission/store/queue failure is not provider health and
@@ -1772,12 +1796,13 @@ async def _finalize_failure(
     error: Exception,
     *,
     request: SearchRequest | FetchRequest | None,
+    adapter: ProviderAdapter | None = None,
 ) -> None:
     """Settle one failed legacy-path admission through the native failure rule."""
 
     if limits is None or admission is None:
         return
-    await _finalize_native_failure(limits, admission, error, request=request)
+    await _finalize_native_failure(limits, admission, error, request=request, adapter=adapter)
 
 
 async def _record_terminal_402_with_reset(
@@ -2273,7 +2298,15 @@ async def _is_stale_scrapecreators_quota(
     else:
         pool_id = base
     pool = await repository.limits.get_pool(pool_id)
-    return pool is not None and pool.remaining is not None and snapshot.remaining != pool.remaining
+    if pool is None or pool.remaining is None:
+        return False
+    if (
+        pool.source == "vendor_402"
+        and pool.remaining == Decimal("0")
+        and snapshot.remaining == Decimal("0")
+    ):
+        return True
+    return snapshot.remaining != pool.remaining
 
 
 async def _record_adapter_quota(

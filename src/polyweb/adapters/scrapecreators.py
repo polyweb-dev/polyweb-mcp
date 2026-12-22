@@ -14,6 +14,7 @@ import weakref
 from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 
 import httpx
 from pydantic import SecretStr
@@ -141,9 +142,7 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
         self._last_quota_dispatch_gen: int = 0
         self._last_402_dispatch_gen: int = 0
         self._fetch_quotas: dict[int, tuple[weakref.ref[FetchResponse], QuotaSnapshot]] = {}
-        self._response_remaining: dict[
-            int, tuple[weakref.ref[SearchResponse | FetchResponse], Decimal]
-        ] = {}
+        self._response_remaining: dict[int, tuple[weakref.ref[Any], Decimal]] = {}
 
     @property
     def name(self) -> str:
@@ -178,6 +177,18 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
         self._dispatch_generation += 1
         return self._dispatch_generation, self._sync_generation
 
+    def observe_pool_sync_generation(self, pool_sync_gen: int) -> None:
+        """Advance adapter sync generation when durable storage reflects a newer sync.
+
+        Prevents cached sibling adapters (same-process or cross-process) from
+        rejecting post-replenishment inline ``credits_remaining`` observations.
+        """
+        if pool_sync_gen > self._sync_generation:
+            self._sync_generation = pool_sync_gen
+            self._last_quota = None
+            self._last_quota_snapshot = None
+            self._last_quota_sync_gen = -1
+
     def _headers(self, *, has_json_body: bool) -> dict[str, str]:
         headers: dict[str, str] = {
             SCRAPECREATORS_API_KEY_HEADER: self._api_key.get_secret_value(),
@@ -210,19 +221,27 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
         self._fetch_quotas[key] = (weakref.ref(response), snapshot)
         weakref.finalize(response, self._fetch_quotas.pop, key, None)
 
-    def _bind_observed_remaining(
-        self, response: SearchResponse | FetchResponse, remaining: Decimal
-    ) -> None:
-        key = id(response)
-        self._response_remaining[key] = (weakref.ref(response), remaining)
-        weakref.finalize(response, self._response_remaining.pop, key, None)
+    def _bind_observed_remaining(self, outcome: Any, remaining: Decimal) -> None:
+        key = id(outcome)
+        self._response_remaining[key] = (weakref.ref(outcome), remaining)
+        weakref.finalize(outcome, self._response_remaining.pop, key, None)
 
-    def observed_remaining_for_response(
-        self, response: SearchResponse | FetchResponse
-    ) -> Decimal | None:
-        """Return the valid raw inline ``credits_remaining`` parsed for ``response``, if any."""
-        entry = self._response_remaining.get(id(response))
-        if entry is not None and entry[0]() is response:
+    def _bind_error_remaining(
+        self, error: ProviderOperationError, parsed: ScrapeCreatorsParsedResponse
+    ) -> ProviderOperationError:
+        """Bind parsed team ``credits_remaining`` onto a raised error without leaking to payload."""
+        if parsed.quota is None:
+            return error
+        scope = error.error.details.get("scope")
+        if scope == "key" or (error.error.status_code == 402 and scope != "team"):
+            return error
+        self._bind_observed_remaining(error, Decimal(parsed.quota.credits_remaining))
+        return error
+
+    def observed_remaining_for_response(self, outcome: Any) -> Decimal | None:
+        """Return the valid raw inline ``credits_remaining`` parsed for ``outcome``, if any."""
+        entry = self._response_remaining.get(id(outcome))
+        if entry is not None and entry[0]() is outcome:
             return entry[1]
         return None
 
@@ -296,23 +315,29 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
                 parsed, dispatch_gen=dispatch_gen, start_sync_gen=start_sync_gen
             )
             assert parsed.error is not None
-            raise parsed.error
+            raise self._bind_error_remaining(parsed.error, parsed)
         return response
 
     async def _execute_wire(
         self, wire: ScrapeCreatorsWireRequest
     ) -> tuple[ScrapeCreatorsParsedResponse, ScrapeCreatorsQuotaObservation | None]:
-        dispatch_gen, start_sync_gen = self._begin_dispatch()
-        response = await self._runner.run(
-            self.name,
-            lambda: self._send_once(wire, dispatch_gen=dispatch_gen, start_sync_gen=start_sync_gen),
-        )
+        captured: list[tuple[int, int]] = []
+
+        async def _attempt() -> httpx.Response:
+            dispatch_gen, start_sync_gen = self._begin_dispatch()
+            captured.append((dispatch_gen, start_sync_gen))
+            return await self._send_once(
+                wire, dispatch_gen=dispatch_gen, start_sync_gen=start_sync_gen
+            )
+
+        response = await self._runner.run(self.name, _attempt)
+        dispatch_gen, start_sync_gen = captured[-1]
         parsed = parse_scrapecreators_response(response, now=self._clock())
         accepted = self._record_observations(
             parsed, dispatch_gen=dispatch_gen, start_sync_gen=start_sync_gen
         )
         if parsed.error is not None:
-            raise parsed.error
+            raise self._bind_error_remaining(parsed.error, parsed)
         return parsed, accepted
 
     async def search(self, request: SearchRequest) -> SearchResponse:
@@ -336,19 +361,21 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
                 now=now,
             )
         except ScrapeCreatorsPayloadError as exc:
-            raise scrapecreators_payload_error(
+            err = scrapecreators_payload_error(
                 exc, status_code=parsed.status_code, billing=parsed.billing
-            ) from None
-        except ProviderOperationError:
-            raise
+            )
+            raise self._bind_error_remaining(err, parsed) from None
+        except ProviderOperationError as err:
+            raise self._bind_error_remaining(err, parsed) from None
         except Exception:
-            raise scrapecreators_error(
+            err = scrapecreators_error(
                 "invalid_response",
                 "ScrapeCreators returned an invalid search response",
                 retryable=False,
                 status_code=parsed.status_code,
                 details=payload_billing_details("upstream", parsed.billing),
-            ) from None
+            )
+            raise self._bind_error_remaining(err, parsed) from None
 
         usage, usage_gap = build_scrapecreators_usage_and_gap(
             UsageOperation.SEARCH,
@@ -393,19 +420,21 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
                 fetched_at=now,
             )
         except ScrapeCreatorsPayloadError as exc:
-            raise scrapecreators_payload_error(
+            err = scrapecreators_payload_error(
                 exc, status_code=parsed.status_code, billing=parsed.billing
-            ) from None
-        except ProviderOperationError:
-            raise
+            )
+            raise self._bind_error_remaining(err, parsed) from None
+        except ProviderOperationError as err:
+            raise self._bind_error_remaining(err, parsed) from None
         except Exception:
-            raise scrapecreators_error(
+            err = scrapecreators_error(
                 "invalid_response",
                 "ScrapeCreators returned an invalid fetch response",
                 retryable=False,
                 status_code=parsed.status_code,
                 details=payload_billing_details("upstream", parsed.billing),
-            ) from None
+            )
+            raise self._bind_error_remaining(err, parsed) from None
 
         usage, usage_gap = build_scrapecreators_usage_and_gap(
             UsageOperation.FETCH,
@@ -577,8 +606,6 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
                 )
             ],
             tier_split_known=True,
-            sync_generation=self._sync_generation,
-            dispatch_generation=sync_start_dispatch_gen,
         )
 
     def usage_snapshot_stored(self, snapshot: NativeUsageSnapshot) -> None:
