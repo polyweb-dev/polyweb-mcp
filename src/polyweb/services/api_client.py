@@ -19,6 +19,7 @@ from polyweb.infrastructure.observability_asgi import TRACE_HEADER
 from polyweb.models.client import ClientErrorCode, ClientErrorPayload, StoredSession, TokenPair
 from polyweb.models.contracts import FetchRequest, FetchResponse, SearchRequest, SearchResponse
 from polyweb.models.projects import SystemAccessRead
+from polyweb.models.result_replay import ReplayView, ResultReplayResponse, is_valid_request_id
 from polyweb.models.users import UserAccount
 from polyweb.services.execution_forward import DEADLINE_HEADER
 
@@ -487,6 +488,29 @@ class PolywebApiClient:
         self, request: FetchRequest, *, deadline_ms: int | None = None
     ) -> FetchResponse:
         return await self._exec("/fetch", request, FetchResponse, deadline_ms)
+
+    async def get_result(
+        self,
+        request_id: str,
+        *,
+        view: ReplayView = "summary",
+        deadline_ms: int | None = None,
+    ) -> ResultReplayResponse:
+        """Retrieve a stored search/fetch result by ``request_id`` without rerunning or billing."""
+        if not is_valid_request_id(request_id):
+            raise ValueError("invalid request_id")
+        hdrs: dict[str, str] | None = None
+        if deadline_ms is not None:
+            if isinstance(deadline_ms, bool) or deadline_ms <= 0:
+                raise ValueError("deadline_ms must be a positive epoch-millisecond integer")
+            hdrs = {DEADLINE_HEADER: str(deadline_ms)}
+        raw = await self.request_json(
+            "GET",
+            f"/results/{request_id}",
+            params={"view": view},
+            headers=hdrs,
+        )
+        return _validate(ResultReplayResponse, raw)
 
 
 def _expect_dict(data: Any) -> dict[str, Any]:
