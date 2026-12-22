@@ -322,27 +322,30 @@ async def _try_member_snapshot(
     except Exception as exc:
         logger.warning("limit sync could not build a credential adapter")
         return ("lease_error", None, None, exc, None)
-    adapter: ProviderAdapter = lease.adapter
-    snapshot_reader = getattr(adapter, "usage_snapshot", None)
-    if not callable(snapshot_reader):
-        lease.release()
-        return ("no_endpoint", None, None, None, None)
-    request = UsageSyncRequest(
-        provider=provider,
-        auth_mode=_adapter_auth_mode(adapter),
-        operations=(LimitOperation.SEARCH, LimitOperation.FETCH),
-        observed_at=now,
-        credential_generation=member.credential_generation,
-    )
+    handed_off = False
     try:
-        snapshot = await snapshot_reader(request)
-    except Exception as exc:
-        lease.release()
-        return ("poll_error", None, None, exc, None)
-    if snapshot is None:
-        lease.release()
-        return ("no_endpoint", None, None, None, None)
-    return ("ok", snapshot, adapter, None, lease)
+        adapter: ProviderAdapter = lease.adapter
+        snapshot_reader = getattr(adapter, "usage_snapshot", None)
+        if not callable(snapshot_reader):
+            return ("no_endpoint", None, None, None, None)
+        request = UsageSyncRequest(
+            provider=provider,
+            auth_mode=_adapter_auth_mode(adapter),
+            operations=(LimitOperation.SEARCH, LimitOperation.FETCH),
+            observed_at=now,
+            credential_generation=member.credential_generation,
+        )
+        try:
+            snapshot = await snapshot_reader(request)
+        except Exception as exc:
+            return ("poll_error", None, None, exc, None)
+        if snapshot is None:
+            return ("no_endpoint", None, None, None, None)
+        handed_off = True
+        return ("ok", snapshot, adapter, None, lease)
+    finally:
+        if not handed_off:
+            lease.release()
 
 
 async def _commit_group_snapshot(

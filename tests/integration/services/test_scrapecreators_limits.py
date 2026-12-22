@@ -1080,7 +1080,8 @@ async def test_team_coalesced_refreshes_and_402_replenishment_via_execution_serv
                 assert c2_res.status == "synced"
                 assert calls_by_key.get(_KEY_A1, 0) + calls_by_key.get(_KEY_A2, 0) == 1
 
-                #     (b) Solo leader cancels -> releases DB claim & lease -> next caller succeeds.
+                #     (b) Solo leader cancels -> releases DB claim & adapter lease -> next caller
+                #         succeeds and sibling retirement drains without pinning retired adapters.
                 t_solo = t_cancel + timedelta(minutes=2)
                 in_flight.clear()
                 release.clear()
@@ -1092,11 +1093,18 @@ async def test_team_coalesced_refreshes_and_402_replenishment_via_execution_serv
                 solo.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await solo
+                assert all(
+                    entry.active == 0 for entry in execution._adapter_cache._entries.values()
+                )
                 release.set()
                 immediate_next = await execution.sync_vault_key_limits(
                     "scrapecreators", k_a2.id, t_solo
                 )
                 assert immediate_next.status == "synced"
+                assert all(
+                    entry.active == 0 for entry in execution._adapter_cache._entries.values()
+                )
+                assert execution._adapter_cache._draining == []
 
                 # 3. Team 402 zeroes Team Alpha pool (reset_at=None); concurrent inline 0 must NOT
                 #    overwrite vendor_402: True in quota_snapshots; stale pre-402 sync rejected;
