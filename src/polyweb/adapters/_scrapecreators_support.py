@@ -26,8 +26,9 @@ from polyweb.infrastructure.secret_redaction import (
     is_credential_name,
     redact_credentials,
 )
-from polyweb.models.contracts import FetchedDocument
+from polyweb.models.contracts import FetchedDocument, SearchResult
 from polyweb.models.scrapecreators.descriptor import (
+    CursorSpec,
     ScrapeCreatorsHttpMethod,
     ScrapeCreatorsRouteDescriptor,
     estimate_route_max_credits,
@@ -46,15 +47,18 @@ __all__ = [
     "SCRAPECREATORS_BASE_URL",
     "SCRAPECREATORS_STRING_BOOL_PARAMS",
     "ScrapeCreatorsNormalizedFetch",
+    "ScrapeCreatorsNormalizedSearch",
     "ScrapeCreatorsNotFoundError",
     "ScrapeCreatorsPayloadError",
     "ScrapeCreatorsWireRequest",
     "bound_public_metadata",
     "build_wire_request",
     "canonicalize_public_url",
+    "check_upstream_errors",
     "clean_public_text",
     "encode_wire_body_value",
     "encode_wire_query_value",
+    "extract_next_cursor",
     "is_forbidden_metadata_key",
     "safe_public_http_url",
     "sanitize_public_value",
@@ -108,6 +112,26 @@ _PHONE_RE: Final[re.Pattern[str]] = re.compile(
 )
 _PLATFORM_ID_KEYS: Final[frozenset[str]] = frozenset(
     {"id", "post_id", "video_id", "channel_id", "entity_id", "rest_id", "ad_id"}
+)
+_TERMINAL_FALSE_FLAGS: Final[tuple[str, ...]] = (
+    "has_more",
+    "hasMore",
+    "has_next_page",
+    "more_available",
+)
+_TERMINAL_TRUE_FLAGS: Final[tuple[str, ...]] = ("isLastPage", "is_last_page")
+_FALLBACK_CURSOR_KEYS: Final[tuple[str, ...]] = (
+    "cursor",
+    "continuationToken",
+    "paginationToken",
+    "after",
+    "next_max_id",
+    "max_cursor",
+    "max_id",
+    "pageToken",
+    "next_page_id",
+    "next_page",
+    "min_time",
 )
 
 # Exact normalized keys (alphanumeric lowercase) stripped from public metadata:
@@ -224,6 +248,7 @@ class ScrapeCreatorsWireRequest:
     timeout_seconds: int
     outer_budget_seconds: int
     canonical_target_url: str
+    continuation_binding: str | None = None
 
     def full_url(self) -> str:
         """Return the concrete request URL with encoded query string (GET) or base path (POST)."""
@@ -240,6 +265,18 @@ class ScrapeCreatorsNormalizedFetch:
     provider_metadata: dict[str, Any]
     next_cursor: str | None
     truncated: bool
+
+
+@dataclass(frozen=True)
+class ScrapeCreatorsNormalizedSearch:
+    """Normalized Search results and safe provider metadata (no billing or secret fields)."""
+
+    results: list[SearchResult]
+    provider_metadata: dict[str, Any]
+    next_cursor: str | None
+    total_results: int
+    parse_errors: tuple[dict[str, object], ...] = ()
+    truncated: bool = False
 
 
 def encode_wire_query_value(value: object) -> str:
@@ -270,6 +307,7 @@ def build_wire_request(
     *,
     canonical_target_url: str,
     option_values: Mapping[str, object],
+    continuation_binding: str | None = None,
 ) -> ScrapeCreatorsWireRequest:
     """Build one fixed-host ScrapeCreators wire request with >8 KiB POST overflow handling.
 
@@ -305,6 +343,7 @@ def build_wire_request(
             timeout_seconds=post_descriptor.deadline.provider_timeout_seconds,
             outer_budget_seconds=post_descriptor.deadline.outer_budget_seconds,
             canonical_target_url=canonical_target_url,
+            continuation_binding=continuation_binding,
         )
 
     return ScrapeCreatorsWireRequest(
@@ -318,15 +357,106 @@ def build_wire_request(
         timeout_seconds=descriptor.deadline.provider_timeout_seconds,
         outer_budget_seconds=descriptor.deadline.outer_budget_seconds,
         canonical_target_url=canonical_target_url,
+        continuation_binding=continuation_binding,
     )
 
 
+def check_upstream_errors(
+    payload: Mapping[str, Any], descriptor: ScrapeCreatorsRouteDescriptor
+) -> None:
+    """Fail closed when ScrapeCreators reports an error inside a 2xx or 404 body."""
+    err = payload.get("error")
+    err_status = payload.get("errorStatus")
+    if isinstance(err, str) and err.strip():
+        if err.strip().lower() == "not_found" or err_status == 404:
+            raise ScrapeCreatorsNotFoundError("target resource not found")
+        raise ScrapeCreatorsPayloadError("ScrapeCreators returned an error response")
+    if payload.get("success") is False:
+        raise ScrapeCreatorsPayloadError("ScrapeCreators returned an unsuccessful response")
+    if (
+        descriptor.route_id == "twitter.profile"
+        and "userId" in payload
+        and payload.get("userId") is None
+        and not payload.get("legacy")
+        and not payload.get("core")
+    ):
+        raise ScrapeCreatorsNotFoundError("target profile not found")
+
+
+def _int_cursor_in_bounds(value: int, spec: CursorSpec) -> bool:
+    if value <= 0:
+        return False
+    if spec.min_value is not None and value < spec.min_value:
+        return False
+    return spec.max_value is None or value <= spec.max_value
+
+
+def _coerce_cursor(value: object, spec: CursorSpec) -> str | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return str(value) if _int_cursor_in_bounds(value, spec) else None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or text == "null":
+            return None
+        if spec.wire_type == "integer":
+            if not (text.isascii() and text.isdigit()):
+                return None
+            num = int(text)
+            return str(num) if _int_cursor_in_bounds(num, spec) else None
+        return text
+    return None
+
+
+def _is_terminal_page(payload: Mapping[str, Any]) -> bool:
+    return any(payload.get(flag) is False for flag in _TERMINAL_FALSE_FLAGS) or any(
+        payload.get(flag) is True for flag in _TERMINAL_TRUE_FLAGS
+    )
+
+
+def _extract_reddit_comments_cursor(
+    payload: Mapping[str, Any], spec: CursorSpec
+) -> tuple[bool, str | None]:
+    more = payload.get("more")
+    if not isinstance(more, Mapping):
+        return False, None
+    if more.get("has_more") is False:
+        return True, None
+    cur = _coerce_cursor(more.get("cursor"), spec)
+    return (True, cur) if cur is not None else (False, None)
+
+
+def extract_next_cursor(
+    payload: Mapping[str, Any],
+    descriptor: ScrapeCreatorsRouteDescriptor,
+) -> str | None:
+    """Extract the opaque continuation cursor when the route supports pagination."""
+    spec = descriptor.cursor
+    if spec is None or _is_terminal_page(payload):
+        return None
+    if descriptor.route_id in {"reddit.comments", "reddit.comments.post"}:
+        handled, reddit_cur = _extract_reddit_comments_cursor(payload, spec)
+        if handled:
+            return reddit_cur
+    primary_key = "next_page" if spec.wire_param == "page" else spec.wire_param
+    seen: set[str] = set()
+    for key in (primary_key, *spec.alias_wire_params, *_FALLBACK_CURSOR_KEYS):
+        if key in seen or key == "page":
+            continue
+        seen.add(key)
+        if (cur := _coerce_cursor(payload.get(key), spec)) is not None:
+            return cur
+    return None
+
+
 def canonicalize_public_url(url: str) -> str:
-    """Normalize a validated public HTTPS URL (lowercase host, drop fragment/tracking params)."""
+    """Normalize a validated public HTTP(S) URL (lowercase host, drop fragment/tracking params)."""
     parsed = urlsplit(url.strip())
     scheme = parsed.scheme.lower()
     host = (parsed.hostname or "").lower()
-    netloc = host if parsed.port in (None, 443) else f"{host}:{parsed.port}"
+    default_port = 80 if scheme == "http" else 443
+    netloc = host if parsed.port in (None, default_port) else f"{host}:{parsed.port}"
     path = parsed.path or "/"
     kept_query = [
         (k, v)
@@ -370,10 +500,24 @@ def is_forbidden_metadata_key(key: str) -> bool:
     return any(tok in normalized for tok in _FORBIDDEN_METADATA_SUBSTRINGS)
 
 
+def _trim_url_token(raw: str) -> tuple[str, str]:
+    trimmed = raw.rstrip(_TRAILING_URL_PUNCT)
+    while trimmed:
+        last = trimmed[-1]
+        should_trim = (
+            last in _TRAILING_URL_PUNCT
+            or (last == ")" and trimmed.count(")") > trimmed.count("("))
+            or (last == "]" and trimmed.count("]") > trimmed.count("["))
+        )
+        if not should_trim:
+            break
+        trimmed = trimmed[:-1]
+    return trimmed, raw[len(trimmed) :]
+
+
 def _redact_url_match(match: re.Match[str]) -> str:
     raw = match.group(0)
-    trimmed = raw.rstrip(_TRAILING_URL_PUNCT)
-    suffix = raw[len(trimmed) :]
+    trimmed, suffix = _trim_url_token(raw)
     if safe_public_http_url(trimmed) is None:
         return f"{REDACTED}{suffix}"
     return raw

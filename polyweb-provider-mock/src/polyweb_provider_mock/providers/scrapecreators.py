@@ -127,7 +127,9 @@ def _cdn(prefix: str, name: str, ext: str = "jpg") -> str:
 
 def _p2(params: Mapping[str, Any], key: str = "cursor") -> bool:
     cur = _str(params, key)
-    return bool(cur) and (":p2" in cur or cur.endswith("_p2") or cur in {"2", "end", "terminal"})
+    return bool(cur) and (
+        ":p2" in cur or cur.endswith("_p2") or cur in {"2", "10", "20", "30", "end", "terminal"}
+    )
 
 
 def _cur(op: str, target: str, page2: bool, prefix: str = "cur") -> str | None:
@@ -208,7 +210,7 @@ def _validate_route(
     if cacheable and (age := _str(params, "cache_max_age")) and age not in _CACHE_BUCKETS:
         msg = "Invalid 'cache_max_age'; use 1d, 3d, 7d, 14d, or 30d."
         return ctx.error(ErrorKind.BAD_REQUEST, message=msg)
-    if name == "google.search":
+    if name in {"google.search", "instagram.reels.search"}:
         return _validate_google_page(ctx, params)
     if name == "tiktok.ad_library.search":
         return _validate_tiktok_adlibrary(ctx, params)
@@ -319,7 +321,7 @@ def _b_linkedin(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
             j.update(url=f"https://www.linkedin.com/jobs/view/{pg}{i}01", date_posted="2026-12-15")
             j.update(title=f"{t.title()} Engineer {pg}.{i}", posted_time_ago="2 days ago")
             jobs.append(j)
-        return _obj(jobs=jobs, cursor=_cur("li.jobs", t, p2))
+        return _obj(jobs=jobs, cursor=None if p2 else "10")
     author = _obj(name="Jordan Kim", url="https://www.linkedin.com/in/jordan-kim", image="")
     posts = []
     for i in (1, 2):
@@ -328,7 +330,7 @@ def _b_linkedin(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         pt.update(url=f"https://www.linkedin.com/posts/acme_{pg}_{i}", media=None, images=[])
         pt.update(image=None, description=f"Synthetic {t} p{pg} #{i}.", comments=[], commentCount=i)
         posts.append(pt)
-    return _obj(query=_str(p, "query"), posts=posts, cursor=_cur("li.posts", t, p2))
+    return _obj(query=_str(p, "query"), posts=posts, cursor=None if p2 else "2")
 
 
 def _reddit_post(sub: str, seed: str, i: int, *, search: bool) -> dict[str, Any]:
@@ -703,6 +705,154 @@ def _b_tiktok(kind: str, p: Mapping[str, Any], t: str, hid: str, p2: bool) -> di
     )
 
 
+def _b_ig_ext(kind: str, p: Mapping[str, Any], t: str, hid: str, p2: bool) -> dict[str, Any]:
+    if kind == "ig_search":
+        u = _obj(position=0, username=f"{hid[:6]}_ig", full_name=f"{t.title()} Official")
+        u["url"] = f"https://www.instagram.com/{hid[:6]}_ig/"
+        pl = _obj(position=1, id=hid, name=f"{t.title()} Hub", title=f"{t.title()} Hub")
+        pl["url"] = f"https://www.instagram.com/explore/locations/{hid}/"
+        return _obj(query=_str(p, "query"), users=[u], places=[pl], hashtags=[], keywords=[])
+    page = int(_str(p, "page", "1")) if kind == "ig_reels" else (2 if p2 else 1)
+    sc = f"SC{hid[:6]}{page}"
+    item = _obj(id=f"ig_{sc}", shortcode=sc, url=f"https://www.instagram.com/reel/{sc}/")
+    item.update(caption=f"Synthetic IG {t} #{page}", taken_at="2026-12-15T10:00:00Z")
+    item.update(owner=_obj(username="synth_ig"), like_count=120)
+    if kind == "ig_reels":
+        return _obj(reels=[item], next_page=None if page >= 11 else page + 1)
+    if kind == "ig_tag":
+        return _obj(hashtag=_str(p, "hashtag"), posts=[item], cursor=None if p2 else "2")
+    return _obj(query=_str(p, "query"), posts=[item], cursor=_cur("ig.pop", t, p2), has_more=not p2)
+
+
+def _b_social_search(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
+    hid, p2 = content.hex_id(8, "ss", kind, t), _p2(p)
+    if kind.startswith("ig_"):
+        return _b_ig_ext(kind, p, t, hid, p2)
+    if kind == "g_adv":
+        adv = _obj(name=f"{t.title()} Ltd", advertiser_id=f"AR{hid}", region="US")
+        adv["number_of_ads_estimate"] = 14
+        return _obj(advertisers=[adv], websites=[_obj(domain=f"{hid[:6]}.example.com")])
+    if kind == "li_ads":
+        p2 = _p2(p, "paginationToken")
+        ad = _obj(id=f"liad_{hid}", headline=f"{t.title()} Cloud", advertiser="Acme Inc")
+        ad.update(description=f"Synthetic LinkedIn ad {t}.", adType="VIDEO")
+        ad["url"] = f"https://www.linkedin.com/ad-library/detail/liad_{hid}"
+        tok = _cur("li.ads", t, p2, prefix="ptok")
+        return _obj(ads=[ad], paginationToken=tok, isLastPage=p2, totalAds=12)
+    if kind == "rd_sub":
+        sub = _str(p, "subreddit", "python")
+        post = _reddit_post(sub, t, 1, search=True)
+        return _obj(posts=[post], comments=[], media=[], cursor=_cur("rd.sub", t, p2))
+    if kind == "th_users":
+        u = _obj(id=hid, pk=hid, username=f"th_{hid[:6]}", full_name=f"{t.title()} Threads")
+        u["is_verified"] = True
+        return _obj(users=[u])
+    if kind == "fb_videos":
+        v = _obj(id=f"fbv_{hid}", url=f"https://www.facebook.com/reel/{hid}/", title=f"{t} Clip")
+        v.update(description=f"Synthetic FB video {t}.", author=_obj(name="Acme Video"))
+        return _obj(
+            query=_str(p, "query"), videos=[v], cursor=_cur("fb.vid", t, p2), has_more=not p2
+        )
+    if kind == "fb_companies":
+        co = _obj(page_id=f"pg_{hid}", name=f"{t.title()} Co", category="Software", likes=5200)
+        return _obj(searchResults=[co])
+    post = _obj(rest_id=hid, url=f"https://x.com/synth_x/status/{hid}", views=_obj(count="3200"))
+    post["legacy"] = _obj(
+        full_text=f"Synthetic X search {t}.",
+        created_at="Tue Dec 15 12:00:00 +0000 2026",
+        favorite_count=42,
+        retweet_count=5,
+    )
+    return _obj(query=_str(p, "query"), posts=[post], cursor=None if p2 else "2")
+
+
+def _b_tt_ext(kind: str, p: Mapping[str, Any], t: str, hid: str, p2: bool) -> dict[str, Any]:
+    if kind == "tt_users":
+        u = _obj(
+            uid=hid, unique_id=f"tt_{hid[:6]}", nickname=f"{t.title()} TT", follower_count=8500
+        )
+        return _obj(users=[u], cursor=None if p2 else 30)
+    if kind == "tt_suggest":
+        return _obj(suggestions=[_obj(text=f"{t} guide", position=0, language="en", score=0.92)])
+    vid_item = _obj(
+        aweme_id=hid, id=hid, desc=f"Synthetic TikTok {t}", create_time_utc="2026-12-15T08:00:00Z"
+    )
+    vid_item.update(
+        url=f"https://www.tiktok.com/@synth_tt/video/{hid}", author=_obj(unique_id="synth_tt")
+    )
+    vid_item["statistics"] = _obj(play_count=15000, digg_count=800, comment_count=20)
+    if kind == "tt_kw":
+        return _obj(search_item_list=[vid_item], cursor=None if p2 else 30)
+    if kind == "tt_top":
+        return _obj(items=[vid_item], cursor=None if p2 else 30)
+    return _obj(aweme_list=[vid_item], cursor=None if p2 else 20)
+
+
+def _b_media_search(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
+    hid, p2 = content.hex_id(8, "ms", kind, t), _p2(p)
+    if kind.startswith("tt_"):
+        return _b_tt_ext(kind, p, t, hid, p2)
+    if kind in {"yt_chan", "yt_tag"}:
+        p2 = _p2(p, "continuationToken")
+        vid = f"yt{hid[:8]}"
+        v = _obj(type="video", id=vid, url=f"https://www.youtube.com/watch?v={vid}")
+        v.update(title=f"Synth YT {t}", channel=_obj(id=f"UC{hid}", title="Synth Ch"))
+        v.update(viewCountInt=9000, publishedTime="2026-12-15T00:00:00Z")
+        tok = _cur(kind, t, p2, prefix="cont")
+        if kind == "yt_tag":
+            return _obj(videos=[v], continuationToken=tok)
+        return _obj(
+            videos=[v],
+            channels=[],
+            playlists=[],
+            shorts=[],
+            shelves=[],
+            lives=[],
+            continuationToken=tok,
+        )
+    if kind == "yt_typeahead":
+        sug = _obj(
+            text=t,
+            type="channel",
+            channel=_obj(id=f"UC{hid}", handle=f"@{hid[:6]}", name=t.title()),
+        )
+        return _obj(
+            data=_obj(
+                query=_str(p, "query"), suggestions=[sug, _obj(text=f"{t} tips", type="query")]
+            )
+        )
+    if kind == "apple_music":
+        row = _obj(
+            id=hid,
+            kind=_str(p, "type", "song"),
+            title=f"{t.title()} Song",
+            artist_name="Synth Artist",
+        )
+        row.update(url=f"https://music.apple.com/us/song/synth/{hid}", duration_ms=210000)
+        return _obj(data=_obj(query=_str(p, "query"), type=_str(p, "type", "all"), results=[row]))
+    if kind == "rumble":
+        v = _obj(id=hid, url=f"https://rumble.com/v{hid}-synth.html", title=f"Rumble {t}")
+        v.update(
+            channel=_obj(name="Synth Rumble"), viewCountInt=1400, publishedAt="2026-12-14T12:00:00Z"
+        )
+        return _obj(
+            query=_str(p, "query"),
+            videos=[v],
+            channels=[],
+            playlists=[],
+            shorts=[],
+            lives=[],
+            cursor=None if p2 else 2,
+        )
+    if kind == "flickr":
+        pt = _obj(id=hid, url=f"https://www.flickr.com/photos/synth/{hid}/", title=f"Photo {t}")
+        pt.update(description=f"Synthetic Flickr {t}.", author=_obj(name="Synth Photo"))
+        return _obj(posts=[pt], cursor=None if p2 else "2", has_more=not p2)
+    it = _obj(id=int(hid[:6], 16), url=f"https://www.cosmos.so/e/{hid[:6]}", caption=f"Cosmos {t}")
+    it.update(owner=_obj(username="synth_cos"), created_at="2026-12-14T00:00:00Z")
+    return _obj(items=[it], cursor=_cur("cosmos", t, p2), has_more=not p2, result_count=1)
+
+
 _GROUPS: Final[dict[str, _GroupFn]] = {
     "google": _b_google,
     "linkedin": _b_linkedin,
@@ -713,34 +863,48 @@ _GROUPS: Final[dict[str, _GroupFn]] = {
     "fb_item": _b_fb_item,
     "creators": _b_creators,
     "misc": _b_misc,
+    "social_search": _b_social_search,
+    "media_search": _b_media_search,
 }
 
 # "METHOD /vN/path|req_csv|any_csv|cacheable(0/1)|primary_field|group:sub"
 _RAW_ROUTES: Final[tuple[str, ...]] = (
     "GET /v1/google/search|query||0|results|google:search",
     "GET /v1/google/company/ads||domain,advertiser_id|0|ads|google:ads",
+    "GET /v1/google/adLibrary/advertisers/search|query||0|advertisers|social_search:g_adv",
     "GET /v1/google/ad|url||1|creativeId|google:ad",
     "GET /v1/linkedin/company|url||0|name|linkedin:company",
     "GET /v1/linkedin/profile|url||0|name|linkedin:profile",
     "GET /v1/linkedin/search/jobs|query||0|jobs|linkedin:jobs",
     "GET /v1/linkedin/search/posts|query||0|posts|linkedin:posts",
+    "GET /v1/linkedin/ads/search||keyword,company,companyId|0|ads|social_search:li_ads",
     "GET /v1/reddit/subreddit|subreddit||1|posts|reddit:subreddit",
     "GET /v1/reddit/search|query||0|posts|reddit:search",
+    "GET /v1/reddit/subreddit/search|subreddit||0|posts|social_search:rd_sub",
     "GET /v1/reddit/post/comments|url||0|comments|reddit:comments",
     "POST /v1/reddit/post/comments|url||0|comments|reddit:comments",
     "GET /v1/instagram/profile|handle||1|data|instagram:profile",
+    "GET /v1/instagram/search|query||0|users|social_search:ig_search",
+    "GET /v1/instagram/search/popular|query||0|posts|social_search:ig_pop",
+    "GET /v1/instagram/search/hashtag|hashtag||0|posts|social_search:ig_tag",
     "GET /v1/instagram/search/profiles|query||0|profiles|instagram:search",
+    "GET /v2/instagram/reels/search|query||0|reels|social_search:ig_reels",
     "GET /v1/instagram/post|url||1|data|instagram:post",
     "GET /v2/instagram/post/comments|url||0|comments|instagram:comments",
     "GET /v2/instagram/media/transcript|url||1|transcripts|instagram:transcript",
     "GET /v1/threads/profile|handle||1|username|ty:th_profile",
     "GET /v1/threads/search|query||0|posts|ty:th_search",
+    "GET /v1/threads/search/users|query||0|users|social_search:th_users",
     "GET /v1/youtube/channel||channelId,handle,url|1|channelId|ty:yt_channel",
     "GET /v1/youtube/video|url||1|title|ty:yt_video",
     "GET /v1/youtube/video/transcript|url||1|transcript|ty:yt_transcript",
     "GET /v1/youtube/search|query||0|videos|ty:yt_search",
+    "GET /v1/youtube/channel/search|handle,query||0|videos|media_search:yt_chan",
+    "GET /v1/youtube/search/hashtag|hashtag||0|videos|media_search:yt_tag",
+    "GET /v1/youtube/search/typeahead|query||0|data|media_search:yt_typeahead",
     "GET /v1/facebook/profile|url||1|name|fb:profile",
     "GET /v1/facebook/post|url||1|post_id|fb_item:post",
+    "GET /v1/facebook/search/videos|query||0|videos|social_search:fb_videos",
     "GET /v1/facebook/events|url||0|events|fb:events",
     "GET /v1/facebook/events/search|query||0|events|fb:events",
     "GET /v1/facebook/marketplace/item||url,id|0|title|fb_item:mkt_item",
@@ -751,11 +915,16 @@ _RAW_ROUTES: Final[tuple[str, ...]] = (
     "POST /v1/facebook/adLibrary/search/ads|query||0|searchResults|fb:search_ads",
     "GET /v1/facebook/adLibrary/company/ads||pageId,companyName|0|results|fb:company_ads",
     "POST /v1/facebook/adLibrary/company/ads||pageId,companyName|0|results|fb:company_ads",
+    "GET /v1/facebook/adLibrary/search/companies|query||0|searchResults|social_search:fb_companies",
     "GET /v1/pinterest/search|query||0|pins|creators:pin_search",
     "GET /v1/pinterest/pin|url||1|entityId|creators:pin_item",
     "GET /v1/twitch/profile|handle||1|displayName|creators:twitch",
     "GET /v1/spotify/search|query||0|tracksV2|creators:spotify",
     "GET /v1/spotify/track||url,id|0|name|creators:spotify_track",
+    "GET /v1/apple-music/search|query||0|data|media_search:apple_music",
+    "GET /v1/rumble/search|query||0|videos|media_search:rumble",
+    "GET /v1/flickr/search|query||0|posts|media_search:flickr",
+    "GET /v1/cosmos/search|query||0|items|media_search:cosmos",
     "GET /v1/snapchat/profile|handle||0|userProfile|creators:snapchat",
     "GET /v1/telegram/channel|handle||1|name|creators:telegram",
     "GET /v1/amazon/shop|url||0|name|misc:amazon",
@@ -763,9 +932,15 @@ _RAW_ROUTES: Final[tuple[str, ...]] = (
     "GET /v1/truthsocial/post|url||0|content|misc:truthsocial",
     "GET /v1/twitter/profile|handle||1|legacy|misc:x_profile",
     "GET /v1/twitter/tweet|url||1|legacy|misc:x_tweet",
+    "GET /v1/twitter/search/posts|query||0|posts|social_search:x_search",
     "GET /v1/tiktok/profile||handle,user_id|1|user|misc:tt_profile",
     "GET /v2/tiktok/video|url||1|aweme_detail|misc:tt_video",
     "GET /v1/tiktok/user/audience|handle||0|audienceLocations|misc:tt_audience",
+    "GET /v1/tiktok/search/keyword|query||0|search_item_list|media_search:tt_kw",
+    "GET /v1/tiktok/search/top|query||0|items|media_search:tt_top",
+    "GET /v1/tiktok/search/hashtag|hashtag||0|aweme_list|media_search:tt_tag",
+    "GET /v1/tiktok/search/users|query||0|users|media_search:tt_users",
+    "GET /v1/tiktok/search/suggestions|query||0|suggestions|media_search:tt_suggest",
     "GET /v1/tiktok/shop/search|query||0|products|misc:tt_shop",
     "GET /v1/tiktok/ad-library/search|||0|ads|misc:tt_ads",
 )

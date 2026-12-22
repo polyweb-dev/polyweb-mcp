@@ -22,7 +22,8 @@ from polyweb.models.cache import CacheMode, ItemCacheInfo, ResponseCacheInfo
 from polyweb.models.provider_access import ALL_BITS
 from polyweb.models.provider_names import ProviderName
 from polyweb.models.provider_options import FetchProviderOptions, SearchProviderOptions
-from polyweb.models.scrapecreators.options import resolve_fetch_route
+from polyweb.models.scrapecreators.options import resolve_fetch_route, resolve_search_route
+from polyweb.models.scrapecreators.resolver import resolve_search_request_filters
 from polyweb.models.scrapecreators.url_matchers import validate_raw_fetch_url
 
 
@@ -116,6 +117,28 @@ class SearchRequest(ContractModel):
             "Most characters of text kept across all results; the server ceiling still applies."
         ),
     )
+
+    @model_validator(mode="after")
+    def _validate_scrapecreators_search_filters(self) -> Self:
+        if self.provider_options is None or self.provider_options.scrapecreators is None:
+            return self
+        if self.mode is not None:
+            raise ValueError("ScrapeCreators Search does not support mode")
+        if self.extra_bundles > 0:
+            raise ValueError("ScrapeCreators Search does not support extra_bundles")
+        if self.domains:
+            raise ValueError("ScrapeCreators Search does not support domains filtering")
+        sc_opts = self.provider_options.scrapecreators
+        descriptor = resolve_search_route(sc_opts)
+        if descriptor.query_wire_param == "hashtag" and not self.query.lstrip("#").strip():
+            raise ValueError("hashtag query must not be blank")
+        resolve_search_request_filters(
+            descriptor,
+            sc_opts._option_values(),
+            country_code=self.country_code,
+            language=self.language,
+        )
+        return self
 
     @model_serializer(mode="wrap")
     def _serialize_unset_caps(self, handler: Any) -> Any:

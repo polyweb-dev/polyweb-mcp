@@ -69,6 +69,7 @@ from polyweb.models.scrapecreators.resolver import (
     resolve_fetch_descriptor,
     resolve_fetch_platform_for_url,
     resolve_search_descriptor,
+    resolve_search_request_filters,
     validate_options_for_descriptor,
     validate_raw_fetch_url,
 )
@@ -133,6 +134,7 @@ __all__ = [
     "resolve_fetch_platform_for_url",
     "resolve_fetch_route",
     "resolve_search_descriptor",
+    "resolve_search_request_filters",
     "resolve_search_route",
     "should_use_post_fallback",
     "validate_options_for_descriptor",

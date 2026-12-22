@@ -1157,3 +1157,122 @@ async def test_facebook_item_and_spotify_track_fetch_fixtures(
         headers=hdr,
     )
     assert sp_track.status_code == 200 and sp_track.json()["id"] == "trk42"
+
+
+@pytest.mark.parametrize(
+    ("path", "params", "required_keys", "cursor_field"),
+    [
+        (
+            "/v1/google/adLibrary/advertisers/search",
+            {"query": "acme"},
+            {"advertisers", "websites"},
+            None,
+        ),
+        (
+            "/v1/linkedin/ads/search",
+            {"keyword": "cloud"},
+            {"ads", "paginationToken", "isLastPage", "totalAds"},
+            "paginationToken",
+        ),
+        (
+            "/v1/reddit/subreddit/search",
+            {"subreddit": "python", "query": "async"},
+            {"posts", "comments", "media", "cursor"},
+            "cursor",
+        ),
+        (
+            "/v1/instagram/search",
+            {"query": "acme"},
+            {"query", "users", "places", "hashtags", "keywords"},
+            None,
+        ),
+        (
+            "/v1/instagram/search/popular",
+            {"query": "tech"},
+            {"query", "posts", "cursor", "has_more"},
+            "cursor",
+        ),
+        (
+            "/v1/instagram/search/hashtag",
+            {"hashtag": "python"},
+            {"hashtag", "posts", "cursor"},
+            "cursor",
+        ),
+        ("/v2/instagram/reels/search", {"query": "coffee"}, {"reels", "next_page"}, "next_page"),
+        ("/v1/threads/search/users", {"query": "acme"}, {"users"}, None),
+        (
+            "/v1/youtube/channel/search",
+            {"handle": "acme", "query": "mcp"},
+            {"videos", "continuationToken"},
+            "continuationToken",
+        ),
+        (
+            "/v1/youtube/search/hashtag",
+            {"hashtag": "coding"},
+            {"videos", "continuationToken"},
+            "continuationToken",
+        ),
+        ("/v1/youtube/search/typeahead", {"query": "python"}, {"data"}, None),
+        (
+            "/v1/facebook/search/videos",
+            {"query": "demo"},
+            {"query", "videos", "cursor", "has_more"},
+            "cursor",
+        ),
+        (
+            "/v1/facebook/adLibrary/search/companies",
+            {"query": "acme"},
+            {"searchResults"},
+            None,
+        ),
+        ("/v1/apple-music/search", {"query": "synth", "type": "song"}, {"data"}, None),
+        ("/v1/rumble/search", {"query": "news"}, {"videos", "cursor"}, "cursor"),
+        ("/v1/flickr/search", {"query": "sunset"}, {"posts", "cursor", "has_more"}, "cursor"),
+        (
+            "/v1/cosmos/search",
+            {"query": "design"},
+            {"items", "cursor", "has_more", "result_count"},
+            "cursor",
+        ),
+        ("/v1/twitter/search/posts", {"query": "polyweb"}, {"query", "posts", "cursor"}, "cursor"),
+        (
+            "/v1/tiktok/search/keyword",
+            {"query": "coffee"},
+            {"search_item_list", "cursor"},
+            "cursor",
+        ),
+        ("/v1/tiktok/search/top", {"query": "coffee"}, {"items", "cursor"}, "cursor"),
+        ("/v1/tiktok/search/hashtag", {"hashtag": "coding"}, {"aweme_list", "cursor"}, "cursor"),
+        ("/v1/tiktok/search/users", {"query": "chef"}, {"users", "cursor"}, "cursor"),
+        ("/v1/tiktok/search/suggestions", {"query": "coffee"}, {"suggestions"}, None),
+    ],
+)
+async def test_extended_search_discovery_fixtures_and_pagination(
+    client: httpx.AsyncClient,
+    sc_keys: dict[str, str],
+    path: str,
+    params: dict[str, str],
+    required_keys: set[str],
+    cursor_field: str | None,
+) -> None:
+    hdr = _hdr(sc_keys["a"])
+    r1 = await client.get(path, params=params, headers=hdr)
+    assert r1.status_code == 200, r1.text
+    b1 = r1.json()
+    assert b1["success"] is True and b1["credits_charged"] == 1
+    assert required_keys <= set(b1)
+    if cursor_field == "next_page":
+        assert b1["next_page"] == 2
+        r11 = await client.get(path, params={**params, "page": "11"}, headers=hdr)
+        assert r11.status_code == 200 and r11.json()["next_page"] is None
+        r12 = await client.get(path, params={**params, "page": "12"}, headers=hdr)
+        assert r12.status_code == 400
+    elif cursor_field is not None:
+        cur = b1[cursor_field]
+        assert cur is not None
+        r2 = await client.get(path, params={**params, cursor_field: str(cur)}, headers=hdr)
+        assert r2.status_code == 200 and r2.json()[cursor_field] is None
+        if "isLastPage" in r2.json():
+            assert r2.json()["isLastPage"] is True
+        if "has_more" in r2.json():
+            assert r2.json()["has_more"] is False
