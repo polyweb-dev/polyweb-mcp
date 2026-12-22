@@ -58,7 +58,7 @@ def _policy_denied(
     route_id: str | None = None,
     extra: dict[str, object] | None = None,
 ) -> LimitDeniedError:
-    details: dict[str, object] = {"reasons": reasons}
+    details: dict[str, object] = {"origin": "local", "reasons": reasons}
     if route_id is not None:
         details["route_id"] = route_id
     if extra:

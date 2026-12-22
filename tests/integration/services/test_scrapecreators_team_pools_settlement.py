@@ -1038,13 +1038,147 @@ async def test_uncertain_pending_restart_recovery_window_rollover_and_reconcilia
             created_at=JUNE_END,
         )
     )
-    # Simulate process restart -> reserved transitions to durable pending
+    # Seed a live sibling process flight (active unexpired authority lease) AND an expired-lease
+    # flight alongside crash_aid: restart recovery MUST leave the live sibling untouched while
+    # transitioning both orphaned crash_aid and expired-lease flights to pending.
+    live_aid = "live-sibling-inflight"
+    expired_aid = "expired-sibling-crashed"
+    from datetime import timedelta
+
+    from polyweb.persistence.timestamps import stored_timestamp
+
+    live_exp = stored_timestamp(JUNE_END + timedelta(minutes=5))
+    expired_exp = stored_timestamp(JUNE_END - timedelta(seconds=1))
+    now_ts = stored_timestamp(JUNE_END)
+    async with repo.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO execution_authority_leases "
+                "(authority_key, holder_id, fencing_token, state, acquired_at, renewed_at, "
+                "expires_at, recovery_until, version) VALUES "
+                "('auth-live', 'mcp-live', 1, 'active', :now, :now, :live_exp, NULL, 1), "
+                "('auth-expired', 'mcp-dead', 1, 'active', :now, :now, :exp_exp, NULL, 1)"
+            ),
+            {"now": now_ts, "live_exp": live_exp, "exp_exp": expired_exp},
+        )
+        for aid, akey in ((live_aid, "auth-live"), (expired_aid, "auth-expired")):
+            await session.execute(
+                text(
+                    "INSERT INTO execution_dispatches "
+                    "(attempt_id, request_id, project_id, pool_id, credential_id, binding_id, "
+                    "operation, actor_type, actor_id, authority_key, fencing_token, state, "
+                    "dispatched_at, resolved_at) VALUES "
+                    "(:aid, :aid, :pid, :pool, :cid, NULL, 'search', 'human', :uid, :akey, 1, "
+                    "'dispatched', :now, NULL)"
+                ),
+                {
+                    "aid": aid,
+                    "pid": str(proj_a),
+                    "pool": str(team_a.id),
+                    "cid": str(k_a1.id),
+                    "uid": str(admin.id),
+                    "akey": akey,
+                    "now": now_ts,
+                },
+            )
+            await session.execute(
+                text(
+                    "INSERT INTO provider_limit_admissions "
+                    "(attempt_id, provider, operation, auth_mode, pool_id, reserved_native_text, "
+                    "reserved_crd_text, grant_window_start, rate_reservations_json, state, "
+                    "created_at, expires_at, upstream_pool_id, local_only, actor_type, actor_id) "
+                    "VALUES (:aid, 'scrapecreators', 'search', 'keyed', :npid, '1', '1', "
+                    "'2026-06-01T00:00:00+00:00', :rjson, 'reserved', :now, :live_exp, :pool, 0, "
+                    "'human', :uid)"
+                ),
+                {
+                    "aid": aid,
+                    "npid": native_a,
+                    "rjson": '{"kind":"strict","dispatch_completed":false}',
+                    "now": now_ts,
+                    "live_exp": live_exp,
+                    "pool": str(team_a.id),
+                    "uid": str(admin.id),
+                },
+            )
+        await session.commit()
+    for aid in (live_aid, expired_aid):
+        await settlements.record_reserved(
+            SettlementReserveInput(
+                attempt_id=aid,
+                provider="scrapecreators",
+                operation=LimitOperation.SEARCH,
+                auth_mode=AuthMode.KEYED,
+                route_id="google.search.search",
+                project_id=proj_a,
+                credential_id=k_a1.id,
+                upstream_pool_id=team_a.id,
+                native_pool_id=native_a,
+                grant_window_start="2026-06-01T00:00:00+00:00",
+                key_pool_id=kp_roll.id,
+                budget_window_start="2026-06-01",
+                reserved_native=Decimal("1"),
+                reserved_crd=Decimal("1"),
+                reserved_micros=0,
+                sync_generation=0,
+                created_at=JUNE_END,
+            )
+        )
+
+    # Simulate process restart -> orphaned crash_aid & expired_aid become pending; live_aid stays!
     recovered = await settlements.recover_on_restart()
-    assert crash_aid in recovered
+    assert crash_aid in recovered and expired_aid in recovered
+    assert live_aid not in recovered
     rec_row = await settlements.get(crash_aid)
+    live_row = await settlements.get(live_aid)
     assert rec_row is not None and rec_row.state is SettlementState.PENDING
+    assert live_row is not None and live_row.state is SettlementState.RESERVED
+    async with repo.session() as session:
+        live_json = (
+            await session.execute(
+                text(
+                    "SELECT rate_reservations_json FROM provider_limit_admissions "
+                    "WHERE attempt_id = :aid"
+                ),
+                {"aid": live_aid},
+            )
+        ).scalar_one()
+        assert '"dispatch_completed":false' in str(live_json)
+
+    # Reconciling expired_aid via refund transitions execution_dispatches -> 'failed' (resolved_at)
+    rel_exp = await settlements.reconcile_pending(expired_aid, {"kind": "vendor_refund_confirmed"})
+    assert rel_exp.applied is True and rel_exp.state is SettlementState.RELEASED
+    async with repo.session() as session:
+        exp_disp = (
+            await session.execute(
+                text("SELECT state, resolved_at FROM execution_dispatches WHERE attempt_id = :aid"),
+                {"aid": expired_aid},
+            )
+        ).first()
+        assert exp_disp is not None and exp_disp[0] == "failed" and exp_disp[1] is not None
 
     # Advance wall clock into JULY, then settle actual=1 cr (1880 micros) in JUNE window!
+    # Also attach a matching execution_dispatches row to verify reconciliation marks it 'completed'
+    async with repo.session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO execution_dispatches "
+                "(attempt_id, request_id, project_id, pool_id, credential_id, binding_id, "
+                "operation, actor_type, actor_id, authority_key, fencing_token, state, "
+                "dispatched_at, resolved_at) VALUES "
+                "(:aid, :aid, :pid, :pool, :cid, NULL, 'search', 'human', :uid, 'auth-expired', 1, "
+                "'uncertain', :now, NULL)"
+            ),
+            {
+                "aid": crash_aid,
+                "pid": str(proj_a),
+                "pool": str(team_a.id),
+                "cid": str(k_a1.id),
+                "uid": str(admin.id),
+                "now": now_ts,
+            },
+        )
+        await session.commit()
     clock_box[0] = JULY_NOW
     settled = await settlements.reconcile_pending(
         crash_aid,
@@ -1054,6 +1188,13 @@ async def test_uncertain_pending_restart_recovery_window_rollover_and_reconcilia
     async with repo.session() as session:
         assert await pool_budget_used_micros(session, kp_roll.id, now=JUNE_END) == 1_880
         assert await pool_budget_used_micros(session, kp_roll.id, now=JULY_NOW) == 0
+        crash_disp = (
+            await session.execute(
+                text("SELECT state, resolved_at FROM execution_dispatches WHERE attempt_id = :aid"),
+                {"aid": crash_aid},
+            )
+        ).first()
+        assert crash_disp is not None and crash_disp[0] == "completed" and crash_disp[1] is not None
 
 
 @pytest.mark.asyncio
@@ -1503,3 +1644,155 @@ async def test_admin_ceilings_unpriced_vault_cap_and_overcharge_route_suspension
             assert kp.budget_limit == 500_000
         finally:
             await execution.aclose()
+
+
+@pytest.mark.asyncio
+async def test_slow_path_team_mapping_settlement_and_standalone_mcp_restart(
+    env: dict[str, Any],
+) -> None:
+    """Exercise repository.fast=None slow path and standalone MCP restart recovery."""
+
+    repo: SQLiteRepository = env["repo"]
+    secret_store: EncryptedDbSecretStore = env["secret_store"]
+    limits: ProviderLimitsService = env["limits"]
+    admin: UserPrincipal = env["admin"]
+    proj_a: UUID = env["proj_a"]
+
+    vault = VaultKeyService(repo, secret_store)
+    k1 = await vault.create(
+        admin,
+        VaultKeyCreate(provider_type="scrapecreators", label="Slow1", secret=SecretStr(_KEY_A1)),
+    )
+    k2 = await vault.create(
+        admin,
+        VaultKeyCreate(provider_type="scrapecreators", label="Slow2", secret=SecretStr(_KEY_A2)),
+    )
+    await _bind_direct(
+        repo,
+        project_id=proj_a,
+        credential_id=k1.id,
+        actor_id=admin.id,
+        route_label="s1",
+        priority=1,
+    )
+    await _bind_direct(
+        repo,
+        project_id=proj_a,
+        credential_id=k2.id,
+        actor_id=admin.id,
+        route_label="s2",
+        priority=2,
+    )
+
+    # Disable fast SQLite executor to force async slow-path policy, mapping, and settlement writes
+    saved_fast = repo._fast
+    repo._fast = None
+    vendor_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal vendor_calls
+        vendor_calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "credits_charged": 1,
+                "credits_remaining": 49,
+                "results": [{"title": "Slow OK", "url": "https://example.com/slow"}],
+            },
+        )
+
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            execution = ExecutionService(
+                repository=repo, secret_store=secret_store, client=http, limits=limits
+            )
+            try:
+                from polyweb.models.projects import PermissionAction
+
+                attr_s, ctx_s = await _boundary(
+                    repo, admin, proj_a, PermissionAction.SEARCH_EXECUTE
+                )
+                # 1. Slow path rejects unmapped shared credentials (422, 0 calls)
+                with pytest.raises(LimitDeniedError) as unmapped_exc:
+                    await execution.search(
+                        SearchRequest(project_id=proj_a, query="slow-unmapped"),
+                        attribution=attr_s,
+                        context=ctx_s,
+                    )
+                assert unmapped_exc.value.status_code == 422
+                assert unmapped_exc.value.error.code == "team_pool_mapping_required"
+                assert vendor_calls == 0
+
+                # 2. Explicit ACCOUNT team pool permits slow-path execution + durable settlement
+                pool_svc = PoolService(repo)
+                team = await pool_svc.create_pool(
+                    admin,
+                    PoolCreate(
+                        provider_type="scrapecreators",
+                        upstream_scope=UpstreamScope.ACCOUNT,
+                        pool_key="sc-slow-team",
+                        label="Slow Team",
+                        constraints=[],
+                    ),
+                )
+                await pool_svc.link_scrapecreators_team_credential(admin, team.id, k1.id)
+                await pool_svc.link_scrapecreators_team_credential(admin, team.id, k2.id)
+                await _seed_native_balance(
+                    repo, upstream_pool_id=team.id, remaining=50, now=JUNE_END
+                )
+
+                ok_resp = await execution.search(
+                    SearchRequest(project_id=proj_a, query="slow-mapped"),
+                    attribution=attr_s,
+                    context=ctx_s,
+                )
+                assert ok_resp.results[0].title == "Slow OK"
+                assert vendor_calls == 1
+
+                # 3. Verify slow-path _run_write (to_thread) + standalone MCP startup recovery
+                settlements = SettlementService(repo, limits=limits, clock=lambda: JUNE_END)
+                orphan_aid = "mcp-standalone-orphan"
+                await settlements.record_reserved(
+                    SettlementReserveInput(
+                        attempt_id=orphan_aid,
+                        provider="scrapecreators",
+                        operation=LimitOperation.SEARCH,
+                        auth_mode=AuthMode.KEYED,
+                        route_id="google.search.search",
+                        project_id=proj_a,
+                        credential_id=k1.id,
+                        upstream_pool_id=team.id,
+                        reserved_native=Decimal("1"),
+                        reserved_crd=Decimal("1"),
+                        reserved_micros=0,
+                        created_at=JUNE_END,
+                    )
+                )
+                from polyweb.mcp.server import _open_generation
+
+                mcp_state: dict[str, Any] = {
+                    "repository": repo,
+                    "secret_store": None,
+                    "limits": None,
+                    "execution": None,
+                    "observability": None,
+                    "stop_limits": asyncio.Event(),
+                    "limit_task": None,
+                }
+                await _open_generation(
+                    mcp_state,  # type: ignore[arg-type]
+                    http,
+                    database=repo.database_path,
+                    owns_repository=False,
+                )
+                try:
+                    rec = await settlements.get(orphan_aid)
+                    assert rec is not None and rec.state is SettlementState.PENDING
+                finally:
+                    if mcp_state["execution"] is not None:
+                        await mcp_state["execution"].aclose()
+            finally:
+                await execution.aclose()
+    finally:
+        repo._fast = saved_fast

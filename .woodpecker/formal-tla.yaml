@@ -23,6 +23,7 @@ when:
         - "src/polyweb/persistence/limit_repository.py"
         - "src/polyweb/persistence/limit_strict.py"
         - "src/polyweb/persistence/oauth_grants.py"
+        - "src/polyweb/persistence/settlement.py"
         - "src/polyweb/persistence/storage.py"
         - "src/polyweb/routers/cache_projects.py"
         - "src/polyweb/routers/settings.py"
@@ -50,6 +51,7 @@ when:
         - "src/polyweb/services/release_updater.py"
         - "src/polyweb/services/secret_slots.py"
         - "src/polyweb/services/settings.py"
+        - "src/polyweb/services/settlement.py"
         - "src/polyweb/services/storage_admin.py"
 
 steps:

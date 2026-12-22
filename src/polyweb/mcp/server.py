@@ -394,6 +394,15 @@ async def _open_generation(
         and isinstance(store, EncryptedDbSecretStore)
         and _hosts_standalone_execution(settings, database)
     ):
+        from polyweb.services.settlement import SettlementService
+
+        try:
+            await SettlementService(repository).recover_on_restart()
+        except Exception:
+            logger.warning(
+                "failed to recover open dispatch settlements on standalone MCP startup",
+                exc_info=True,
+            )
         state["execution"] = ExecutionService(
             repository=repository,
             secret_store=store,

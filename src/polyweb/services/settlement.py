@@ -9,6 +9,7 @@ pre-dispatch ceiling.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 import uuid
@@ -115,19 +116,25 @@ class SettlementService:
     async def _run_write[T](self, fn: Callable[[sqlite3.Connection], T]) -> T:
         if self._repository.fast is not None:
             return await self._repository.fast.write_tx(fn)
-        conn = sqlite3.connect(str(self._repository.database_path))
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA foreign_keys = ON")
-            conn.execute("BEGIN IMMEDIATE")
-            result = fn(conn)
-            conn.commit()
-            return result
-        except BaseException:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+        db_path = str(self._repository.database_path)
+
+        def _exec_sync() -> T:
+            conn = sqlite3.connect(db_path, timeout=30.0)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("PRAGMA busy_timeout = 30000")
+                conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute("BEGIN IMMEDIATE")
+                result = fn(conn)
+                conn.commit()
+                return result
+            except BaseException:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+        return await asyncio.to_thread(_exec_sync)
 
     def _limit_record(
         self, provider: str, operation: LimitOperation, auth_mode: AuthMode
@@ -415,6 +422,7 @@ class SettlementService:
 __all__ = [
     "SettlementService",
     "UntrustworthyEvidenceError",
+    "ensure_settlement_reserved",
     "is_proven_free_failure",
     "is_scrapecreators_billing_gap",
     "is_scrapecreators_error_billing_gap",
@@ -534,7 +542,7 @@ def is_scrapecreators_proven_free_2xx_error(error: BaseException | None) -> bool
     return not (pe.details.get("charged_document") or pe.details.get("billing_gap") is not None)
 
 
-async def _ensure_settlement_reserved(
+async def ensure_settlement_reserved(
     repository: SQLiteRepository,
     limits: ProviderLimitsService | None,
     admission: Any,
@@ -605,7 +613,7 @@ async def record_scrapecreators_pending_hold(
     from contextlib import suppress
 
     with suppress(Exception):
-        service = await _ensure_settlement_reserved(
+        service = await ensure_settlement_reserved(
             repository, limits, admission, request=request, reservation=reservation
         )
         await service.mark_pending(
@@ -635,7 +643,7 @@ async def sync_scrapecreators_settlement_after_success(
 
         debit = limits.build_success_debit(admission, response, request=request)
         bs = actual_budget_settle_spec(reservation, response) if reservation is not None else None
-        service = await _ensure_settlement_reserved(
+        service = await ensure_settlement_reserved(
             repository, limits, admission, request=request, reservation=reservation
         )
         await service.record_finalized(
@@ -667,7 +675,7 @@ async def sync_scrapecreators_settlement_after_failure(
     if repository is None or admission.provider != SCRAPECREATORS_PROVIDER:
         return
     with suppress(Exception):
-        service = await _ensure_settlement_reserved(
+        service = await ensure_settlement_reserved(
             repository, limits, admission, request=request, reservation=reservation
         )
         pe = getattr(error, "error", None)

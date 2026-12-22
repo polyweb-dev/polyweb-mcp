@@ -57,6 +57,7 @@ from polyweb.persistence.fast_capacity import (
     PreDispatchRequest,
     pre_dispatch_sync,
 )
+from polyweb.persistence.fast_reads import is_active_scrapecreators_key_exhaustion
 from polyweb.persistence.limit_repository import LimitRepository
 from polyweb.persistence.limit_strict import (
     AttemptReservation,
@@ -64,7 +65,6 @@ from polyweb.persistence.limit_strict import (
     StrictReservation,
 )
 from polyweb.persistence.pools import StoredAllocation, StoredPool
-from polyweb.persistence.settlement import SettlementReserveInput
 from polyweb.persistence.sqlite_fast import is_unpatched_method
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services.execution_authority import DispatchGrant, ExecutionAuthority
@@ -77,7 +77,7 @@ from polyweb.services.scrapecreators_policy import (
     enforce_scrapecreators_dispatch_sync,
     scrapecreators_route_plan,
 )
-from polyweb.services.settlement import SettlementService
+from polyweb.services.settlement import SettlementService, ensure_settlement_reserved
 
 logger = logging.getLogger(__name__)
 _WINDOW_NAMES: dict[str, int] = {"1s": 1, "1m": 60, "1h": 3600, "1d": 86400}
@@ -384,44 +384,8 @@ async def record_slow_scrapecreators_settlement(
     admission = getattr(reservation, "admission", None)
     if admission is None or admission.provider != SCRAPECREATORS_PROVIDER:
         return
-    plan = scrapecreators_route_plan(request)
-    budget = _budget_reservation_of(reservation)
-    grant_window_start: str | None = None
-    with suppress(Exception):
-        async with repository.session() as session:
-            from sqlalchemy import text as sa_text
-
-            row = (
-                await session.execute(
-                    sa_text(
-                        "SELECT grant_window_start FROM provider_limit_admissions "
-                        "WHERE attempt_id = :aid"
-                    ),
-                    {"aid": admission.attempt_id},
-                )
-            ).first()
-            grant_window_start = str(row[0]) if row and row[0] is not None else None
-    await SettlementService(repository, limits=limits).record_reserved(
-        SettlementReserveInput(
-            attempt_id=admission.attempt_id,
-            provider=admission.provider,
-            operation=admission.operation,
-            auth_mode=admission.auth_mode,
-            route_id=plan.route_id,
-            project_id=admission.project_id,
-            credential_id=admission.credential_id,
-            binding_id=admission.binding_id,
-            upstream_pool_id=admission.upstream_pool_id,
-            native_pool_id=admission.pool_id,
-            grant_window_start=grant_window_start,
-            key_pool_id=budget.pool_id if budget is not None else None,
-            budget_window_start=budget.window if budget is not None else None,
-            reserved_native=admission.reserved_native,
-            reserved_crd=admission.reserved_crd,
-            reserved_micros=budget.cost if budget is not None else 0,
-            sync_generation=admission.sync_generation or 0,
-            created_at=admission.created_at,
-        )
+    await ensure_settlement_reserved(
+        repository, limits, admission, request=request, reservation=reservation
     )
 
 
@@ -476,21 +440,9 @@ async def read_scrapecreators_leg_quota(
         SCRAPECREATORS_PROVIDER, credential_id=credential_id, pool_id=None
     )
     if key_quota is not None:
-        meta = key_quota.metadata
-        stored_gen = meta.get("credential_generation")
-        gen_matches = (
-            not isinstance(stored_gen, int)
-            or isinstance(stored_gen, bool)
-            or stored_gen == credential_generation
-        )
-        if (
-            key_quota.remaining == Decimal("0")
-            and meta.get("scope") == "key"
-            and meta.get("exhaustion") is True
-            and gen_matches
-        ):
+        if is_active_scrapecreators_key_exhaustion(key_quota, credential_generation):
             return key_quota
-        if pool_id is None and meta.get("scope") == "key":
+        if pool_id is None and key_quota.metadata.get("scope") == "key":
             return None
     return await repository.latest_quota(
         SCRAPECREATORS_PROVIDER, credential_id=credential_id, pool_id=pool_id

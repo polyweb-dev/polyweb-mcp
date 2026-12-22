@@ -1001,9 +1001,11 @@ def _row_to_quota_snapshot(row: sqlite3.Row) -> QuotaSnapshot:
     )
 
 
-def _active_scrapecreators_key_exhaustion(
+def is_active_scrapecreators_key_exhaustion(
     snapshot: QuotaSnapshot, credential_generation: int | None
 ) -> bool:
+    """Return True when ``snapshot`` is an active per-key 402 lockout for this generation."""
+
     meta = snapshot.metadata
     if (
         snapshot.remaining != Decimal("0")
@@ -1042,7 +1044,7 @@ def _latest_quota_sync(
         ).fetchone()
         if key_row is not None:
             key_snap = _row_to_quota_snapshot(key_row)
-            if _active_scrapecreators_key_exhaustion(key_snap, credential_generation):
+            if is_active_scrapecreators_key_exhaustion(key_snap, credential_generation):
                 return key_snap
     if pool_id is not None:
         row = conn.execute(
@@ -1087,7 +1089,7 @@ def _latest_quota_sync(
         provider == "scrapecreators"
         and pool_id is None
         and snap.metadata.get("scope") == "key"
-        and not _active_scrapecreators_key_exhaustion(snap, credential_generation)
+        and not is_active_scrapecreators_key_exhaustion(snap, credential_generation)
     ):
         return None
     return snap
@@ -1412,6 +1414,7 @@ __all__ = [
     "FastBoundaryRead",
     "FastLegSnapshot",
     "FastPlanSnapshot",
+    "is_active_scrapecreators_key_exhaustion",
     "read_api_key_auth_sync",
     "read_api_key_boundary_sync",
     "read_api_key_by_id_sync",

@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import (
@@ -59,6 +59,7 @@ from polyweb.persistence.limit_ledger import (
 )
 from polyweb.persistence.limit_strict import _strict_payload_json, _strict_spec_payload_of
 from polyweb.persistence.storage import Base, _timestamp
+from polyweb.persistence.timestamps import stored_timestamp
 
 
 class DispatchSettlementRow(Base):
@@ -906,6 +907,7 @@ def _apply_reconciliation_release_sync(
         actual_micros=0,
         now=now,
     )
+    _resolve_execution_dispatch_sync(conn, attempt_id=attempt_id, final_state="failed", now=now)
     insert_limit_audit_event_sync(
         conn,
         LimitAuditEvent.model_construct(
@@ -1099,6 +1101,7 @@ def apply_reconciliation_sync(
         actual_micros=actual_micros,
         now=now,
     )
+    _resolve_execution_dispatch_sync(conn, attempt_id=attempt_id, final_state="completed", now=now)
     insert_limit_audit_event_sync(
         conn,
         LimitAuditEvent.model_construct(
@@ -1127,6 +1130,37 @@ def apply_reconciliation_sync(
     return res
 
 
+_LIVE_AUTHORITY_LEASE_FILTER = (
+    "NOT EXISTS ("
+    "SELECT 1 FROM execution_dispatches d "
+    "JOIN execution_authority_leases l ON l.authority_key = d.authority_key "
+    "WHERE d.attempt_id = dispatch_settlements.attempt_id "
+    "AND d.state = 'dispatched' "
+    "AND l.state = 'active' "
+    "AND l.expires_at > ?"
+    ")"
+)
+
+
+def _resolve_execution_dispatch_sync(
+    conn: sqlite3.Connection,
+    *,
+    attempt_id: str,
+    final_state: Literal["completed", "failed"],
+    now: datetime,
+) -> None:
+    """Resolve an open ``execution_dispatches`` row inside the reconciliation commit."""
+
+    conn.execute(
+        """
+        UPDATE execution_dispatches
+        SET state = ?, resolved_at = ?
+        WHERE attempt_id = ? AND state IN ('dispatched', 'uncertain')
+        """,
+        (final_state, stored_timestamp(now), attempt_id),
+    )
+
+
 def recover_open_settlements_sync(
     conn: sqlite3.Connection,
     *,
@@ -1135,21 +1169,30 @@ def recover_open_settlements_sync(
     now: datetime,
     reason: str = "process_restart",
 ) -> list[str]:
-    """Transition open ``reserved`` settlements to durable ``pending`` on restart recovery."""
+    """Transition open ``reserved`` settlements to durable ``pending`` on restart recovery.
 
+    Excludes attempts currently ``dispatched`` under an active unexpired
+    ``execution_authority_leases`` row so starting or restarting a sibling
+    process never clobbers another process's live in-flight dispatch or frees
+    its strict concurrency slot prematurely.
+    """
+
+    now_ts = stored_timestamp(now)
     if attempt_ids is not None:
         if not attempt_ids:
             return []
         placeholders = ",".join("?" for _ in attempt_ids)
         rows = conn.execute(
             f"SELECT attempt_id FROM dispatch_settlements "
-            f"WHERE provider = ? AND state = 'reserved' AND attempt_id IN ({placeholders})",
-            (provider, *attempt_ids),
+            f"WHERE provider = ? AND state = 'reserved' "
+            f"AND attempt_id IN ({placeholders}) AND {_LIVE_AUTHORITY_LEASE_FILTER}",
+            (provider, *attempt_ids, now_ts),
         ).fetchall()
     else:
         rows = conn.execute(
-            "SELECT attempt_id FROM dispatch_settlements WHERE provider = ? AND state = 'reserved'",
-            (provider,),
+            f"SELECT attempt_id FROM dispatch_settlements "
+            f"WHERE provider = ? AND state = 'reserved' AND {_LIVE_AUTHORITY_LEASE_FILTER}",
+            (provider, now_ts),
         ).fetchall()
     transitioned: list[str] = []
     for row in rows:

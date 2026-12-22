@@ -175,8 +175,9 @@ def _project_error(error: Exception) -> Exception:
     if isinstance(error, CacheOnlyMissError):
         return McpToolError(ToolFailure(code="cache_only_miss", detail=str(error), retryable=False))
     if isinstance(error, LimitDeniedError):
-        code = "rate_limited" if error.refusal == "rate" else "spend_exhausted"
-        return _provider_failure(error, error.error, code, error.retry_after_seconds)
+        return _provider_failure(
+            error, error.error, _limit_denial_code(error), error.retry_after_seconds
+        )
     if isinstance(error, ProviderOperationError):
         return _provider_failure(
             error, error.error, _provider_code(error.error), _retry_after(error.error)
@@ -203,6 +204,23 @@ def _provider_failure(
             retry_after_s=retry_after,
         )
     )
+
+
+def _limit_denial_code(error: LimitDeniedError) -> str:
+    """Map one local admission denial to the transport-stable MCP category."""
+
+    if error.refusal == "rate":
+        return "rate_limited"
+    status = error.status_code
+    if status == 403:
+        return "not_permitted"
+    if status == 401:
+        return "authentication_required"
+    if status >= 500:
+        return "provider_error"
+    if 400 <= status < 500 and status != 402:
+        return "request_rejected"
+    return "spend_exhausted"
 
 
 def _provider_code(error: ProviderError) -> str:
