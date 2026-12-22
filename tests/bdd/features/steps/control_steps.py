@@ -438,7 +438,7 @@ def step_when_list_control_providers(context: Any) -> None:
         )
 
 
-@then("the control-plane provider list should contain the nine canonical providers")
+@then("the control-plane provider list should contain the ten canonical providers")
 def step_then_canonical_providers(context: Any) -> None:
     assert context.providers_response.status_code == 200
     body = context.providers_response.json()
@@ -452,8 +452,9 @@ def step_then_canonical_providers(context: Any) -> None:
         "keenable",
         "tinyfish",
         "serper",
+        "scrapecreators",
     }
-    assert len(body) == 9
+    assert len(body) == 10
 
 
 @then("every provider should have a closed circuit breaker and no latency p95")

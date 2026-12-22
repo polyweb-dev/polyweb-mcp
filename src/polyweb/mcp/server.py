@@ -61,7 +61,7 @@ from polyweb.infrastructure.trace_payloads import (
     _annotate_root,
     _annotate_root_error,
     _request_attributes,
-    _request_is_zdr,
+    _request_disables_content_capture,
 )
 from polyweb.mcp import tool_errors as te
 from polyweb.mcp.auth import (
@@ -316,8 +316,8 @@ async def _tool_root(
 
     with use_observability(observability):
         bind_execution_attribution(attribution)
-        zdr = request is not None and _request_is_zdr(request)
-        bind_trace_capture(_ZDR if zdr else trace_policy)
+        no_capture = request is not None and _request_disables_content_capture(request)
+        bind_trace_capture(_ZDR if no_capture else trace_policy)
         try:
             with observability.span(name, kind=SpanKindName.SERVER, attributes=attributes):
                 try:

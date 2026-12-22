@@ -19,3 +19,4 @@ class ProviderName(StrEnum):
     KEENABLE = "keenable"
     TINYFISH = "tinyfish"
     SERPER = "serper"
+    SCRAPECREATORS = "scrapecreators"

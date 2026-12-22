@@ -24,6 +24,7 @@ PROVIDER_ENV_VARS: dict[ProviderName, str] = {
     ProviderName.KEENABLE: "POLYWEB_KEENABLE_API_KEY",
     ProviderName.TINYFISH: "POLYWEB_TINYFISH_API_KEY",
     ProviderName.SERPER: "POLYWEB_SERPER_API_KEY",
+    ProviderName.SCRAPECREATORS: "POLYWEB_SCRAPECREATORS_API_KEY",
 }
 
 #: Older import spellings still accepted after the canonical variable.

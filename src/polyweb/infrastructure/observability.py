@@ -72,7 +72,8 @@ from polyweb.models.observability import (
     TraceSpanName,
     sanitize_cache_code,
 )
-from polyweb.models.projects import ProjectTracePolicy
+from polyweb.models.projects import ProjectTracePolicy, TraceDetailPolicy
+from polyweb.models.provider_names import ProviderName
 
 logger = logging.getLogger(__name__)
 
@@ -429,7 +430,9 @@ _EXC_CATEGORIES: Final[dict[str, str]] = {
 _REASON_TEMPLATES: Final[dict[str, str]] = {
     "budget_exhausted": "{label} budget exhausted; vendor call skipped",
     "budget_price_unknown": "{label} request has no known price under a finite budget",
+    "api_key_credit_limit_exceeded": "{label} API key credit limit exceeded{http}",
     "quota_exhausted": "{label} quota or credits exhausted{http}",
+    "redirect_rejected": "{label} HTTP redirect rejected{http}",
     "spend_exhausted": "{label} spend or budget is exhausted",
     "rate_limited": "{label} rate limit reached{http}{retry}",
     "all_providers_failed": "All candidate providers failed to complete the request",
@@ -720,6 +723,30 @@ def bind_trace_capture(policy: ProjectTracePolicy) -> None:
         root._stamp_capture(policy)
 
 
+def suppress_payload_capture() -> None:
+    """Downgrade the active request's trace policy to metadata-only.
+
+    Never upgrades capture; idempotent and safe when no observability scope is
+    active. Used for providers whose request, response, and error payloads must
+    never be captured in traces.
+    """
+
+    cell = _ATTRIBUTION_CELL.get()
+    if cell is None:
+        return
+    if cell.policy is not None and not cell.policy.captures_payload:
+        return
+    policy = ProjectTracePolicy(detail=TraceDetailPolicy.METADATA)
+    cell.policy = policy
+    root = _ROOT_SPAN.get()
+    if isinstance(root, _OtelSpan):
+        root._stamp_capture(policy)
+    current = get_current_span()
+    if current.is_recording():
+        with _swallow():
+            current.set_attributes(cast("Mapping[str, Any]", _capture_attributes(policy)))
+
+
 class _OtelSpan:
     """Span handle backed by a live OpenTelemetry SDK span."""
 
@@ -849,6 +876,8 @@ class OtelObservability:
     ) -> Generator[SpanHandle, None, None]:
         initial: dict[str, object] = {TraceAttribute.SCHEMA_VERSION: TRACE_SCHEMA_VERSION}
         initial.update(attributes or {})
+        if initial.get(TraceAttribute.PROVIDER) == ProviderName.SCRAPECREATORS.value:
+            suppress_payload_capture()
         parent = _remote_parent(trace_id, parent_span_id) if kind is SpanKindName.SERVER else None
         with self._tracer.start_as_current_span(
             name,
@@ -890,6 +919,8 @@ class OtelObservability:
                     _ROOT_SPAN.reset(token)
 
     def annotate_root(self, attributes: Mapping[str, object]) -> None:
+        if attributes.get(TraceAttribute.PROVIDER) == ProviderName.SCRAPECREATORS.value:
+            suppress_payload_capture()
         root = _ROOT_SPAN.get()
         if root is not None:
             root.set_attributes(attributes)
@@ -1090,6 +1121,7 @@ __all__ = [
     "is_sensitive_key",
     "provider_of_error",
     "scrubbed_json_dumps",
+    "suppress_payload_capture",
     "trace_content_attributes",
     "use_observability",
 ]

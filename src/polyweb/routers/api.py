@@ -1053,7 +1053,9 @@ async def _resolve_execution(
         raise _execution_scope_http_error(error) from error
     attribution = execution_attribution(boundary.context)
     bind_execution_attribution(attribution)
-    bind_trace_capture(_ZDR_POLICY if _tp._request_is_zdr(request) else boundary.trace_policy)
+    bind_trace_capture(
+        _ZDR_POLICY if _tp._request_disables_content_capture(request) else boundary.trace_policy
+    )
     return attribution, boundary.context, boundary.cache_policy
 
 
@@ -1090,6 +1092,12 @@ def _provider_operation_error_response(exc: Exception) -> JSONResponse:
         )
     if _parallel_insufficient_balance(exc):
         return _parallel_balance_response(exc)
+    if (
+        isinstance(exc, ProviderOperationError)
+        and exc.error.provider == "scrapecreators"
+        and exc.error.status_code == 402
+    ):
+        return _structured_provider_error_response(exc, status_code=402)
     raise exc
 
 
@@ -1130,6 +1138,8 @@ def _common_provider_error_response(exc: ProviderOperationError) -> JSONResponse
         )
     if _parallel_insufficient_balance(exc):
         return _parallel_balance_response(exc)
+    if exc.error.provider == "scrapecreators" and exc.error.status_code == 402:
+        return _structured_provider_error_response(exc, status_code=402)
     return _provider_rate_response(exc)
 
 
