@@ -13,7 +13,7 @@ import math
 import re
 from collections.abc import Callable, Mapping
 from typing import Final
-from urllib.parse import unquote_plus
+from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
 from polyweb.infrastructure.observability import (
     is_sensitive_key,
@@ -45,8 +45,8 @@ _TOKEN_COUNT_RE: Final = re.compile(
 )
 
 _URL_RE: Final = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{0,15}://[^\s\"'<>`]+")
-# Userinfo up to the last ``@`` of the authority. ``"`` and ``,`` are excluded
-# so an ``@`` in a neighbouring JSON field cannot pull the host in with it.
+# Inline userinfo excludes quote delimiters to protect neighbouring quoted
+# fields. FetchRequest.url is parsed structurally before this text pass.
 _URL_USERINFO_RE: Final = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,15}://)[^\s/?#\"'}\]]+@")
 _QUERY_PARAM_RE: Final = re.compile(r"([?&#])([^=&#\s]{1,256})=([^&#\s]*)")
 # Signature and key-id parameters of presigned cloud URLs (AWS S3 v4, Azure
@@ -90,19 +90,21 @@ def redact_inline_secrets(text: str) -> str:
     return redact_credentials(text, URL_BOUNDARY, names_credential=_sensitive_name)
 
 
-def _mask_query_param(match: re.Match[str], depth: int) -> str:
+def _mask_query_param(match: re.Match[str], decode_values: bool) -> str:
     separator, name, value = match.group(1), match.group(2), match.group(3)
     decoded_name = unquote_plus(name)
     canonical = "".join(character for character in decoded_name.lower() if character.isalnum())
     if canonical in _PRESIGNED_PARAMS or _sensitive_name(name) or _sensitive_name(decoded_name):
         return f"{separator}{name}={REDACTED}"
+    if not decode_values:
+        return match.group(0)
     decoded = value
-    for layer in range(depth, _MAX_DEPTH):
+    for _ in range(_MAX_DEPTH):
         next_value = unquote_plus(decoded)
         if next_value == decoded:
             return match.group(0)
         decoded = next_value
-        if redact_inline_secrets(_mask_urls(decoded, layer + 1)) != decoded:
+        if redact_inline_secrets(_mask_urls(decoded, decode_values=False)) != decoded:
             return f"{separator}{name}={REDACTED}"
     # A still-changing opaque value cannot be inspected within the depth bound.
     if unquote_plus(decoded) != decoded:
@@ -110,7 +112,7 @@ def _mask_query_param(match: re.Match[str], depth: int) -> str:
     return match.group(0)
 
 
-def _mask_urls(text: str, depth: int = 0) -> str:
+def _mask_urls(text: str, decode_values: bool = True) -> str:
     """Redact credential-bearing query parameters inside every URL in ``text``.
 
     Only the parameter's value is rewritten, so the rest of the URL keeps its
@@ -120,7 +122,9 @@ def _mask_urls(text: str, depth: int = 0) -> str:
     if "://" not in text:
         return text
     return _URL_RE.sub(
-        lambda m: _QUERY_PARAM_RE.sub(lambda param: _mask_query_param(param, depth), m.group(0)),
+        lambda m: _QUERY_PARAM_RE.sub(
+            lambda param: _mask_query_param(param, decode_values), m.group(0)
+        ),
         text,
     )
 
@@ -189,7 +193,14 @@ def masked_request_json(request: SearchRequest | FetchRequest) -> str:
     credential keys instead of dropping them a second time.
     """
 
-    return _capped_json(request.model_dump(mode="json", exclude_none=True), mask_text)
+    raw = request.model_dump(mode="json", exclude_none=True)
+    if isinstance(request, FetchRequest):
+        url = urlsplit(raw["url"])
+        if "@" in url.netloc:
+            raw["url"] = urlunsplit(
+                url._replace(netloc=REDACTED + "@" + url.netloc.rsplit("@", 1)[1])
+            )
+    return _capped_json(raw, mask_text)
 
 
 def masked_options_json(options: object) -> str:

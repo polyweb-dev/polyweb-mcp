@@ -428,3 +428,53 @@ def test_mask_value_stops_at_a_depth_limit_instead_of_recursing() -> None:
 
 def test_mask_value_masks_bytes_as_text() -> None:
     assert mask_value(b"api_key=SUPER_SECRET_123") == "api_key=[REDACTED]"
+
+
+@pytest.mark.parametrize("prefix", ["--api-key", "--token", "--password", "-secret", ".api_key"])
+def test_prefixed_credentials_are_redacted(prefix: str) -> None:
+    assert mask_text(f"cli {prefix}=SENSITIVE_VALUE") == f"cli {prefix}=[REDACTED]"
+
+
+@pytest.mark.parametrize("scheme", ["Digest", "MAC", "AWS4-HMAC-SHA256", "OAuth", "FutureScheme"])
+@pytest.mark.parametrize("header", ["Authorization", "Proxy-Authorization"])
+def test_authorization_parameter_lists_are_redacted(header: str, scheme: str) -> None:
+    text = f'{header}: {scheme} id="demo", signature="SENSITIVE_VALUE"\nHost: example.com'
+    assert mask_text(text) == f"{header}: {scheme} [REDACTED]\nHost: example.com"
+
+
+def test_nested_url_decoding_has_bounded_work(monkeypatch) -> None:
+    # Each input grows both the URL nesting and the number of percent-encoding layers.
+    from polyweb.infrastructure import trace_request
+
+    decode = trace_request.unquote_plus
+    calls = []
+
+    def counted(value):
+        calls.append(value)
+        return decode(value)
+
+    monkeypatch.setattr(trace_request, "unquote_plus", counted)
+    for depth in (10, 25, 50):
+        calls.clear()
+        text = "https://a.example?x=" * depth + "%25" + "25" * depth
+        assert isinstance(mask_text(text), str)
+        assert len(calls) <= 100
+
+
+@pytest.mark.parametrize("password", ["pa'ss", "sample,value", "pa;ss", "pa:ss"])
+def test_fetch_url_userinfo_is_redacted_structurally(password: str) -> None:
+    body = json.loads(
+        masked_request_json(FetchRequest(url=f"https://demo:{password}@example.test/x"))
+    )
+    assert body["url"] == "https://[REDACTED]@example.test/x"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('{"api_key": "unterminated secret value', '{"api_key": "[REDACTED]'),
+        ('{"api_key": "line1\\nSECRET_LINE2"}', '{"api_key": "[REDACTED]"}'),
+    ],
+)
+def test_incomplete_and_multiline_json_credentials(text, expected):
+    assert mask_text(text) == expected

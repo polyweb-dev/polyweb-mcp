@@ -71,7 +71,7 @@ _QUOTED_AFTER_RE: Final = re.compile(r"[ \t]*" + _QUOTED_VALUE_PATTERN)
 # start with a digit or contain dots (``2fa_token``, ``api.key``). The gap
 # after the separator cannot cross a line, so a bare ``Set-Cookie:`` at the end
 # of a line never swallows the header line below it.
-_FIELD_PREFIX_RE: Final = re.compile(r"(?i)(?<![\w.-])\w[\w.-]*[ \t]*[:=][ \t]*")
+_FIELD_PREFIX_RE: Final = re.compile(r"(?i)(?<![\w.-])[.-]*\w[\w.-]*[ \t]*[:=][ \t]*")
 # The word immediately before a field prefix, for multi-word credential names
 # ("access key:") that the prefix regex can only capture the last word of.
 # Searched inside a bounded window ending at the prefix, never over a slice of
@@ -92,7 +92,7 @@ _QUOTED_FIELD_RE: Final = re.compile(
     # A key never holds a backslash: excluding it stops this pattern from
     # re-matching a value the escaped-quote pass has already redacted.
     r"(?P<prefix>(?P<key_quote>[\"'])(?P<key>[^\"'\\]+)(?P=key_quote)[ \t]*[:=][ \t]*)"
-    r"(?:(?P<value_quote>[\"'])(?:\\.|(?!(?P=value_quote)).)*(?P=value_quote)"
+    r"(?:(?P<quoted_value>(?P<value_quote>[\"'])(?:\\[\s\S]|(?!(?P=value_quote))[\s\S])*(?P=value_quote)?)"
     r"|(?P<bare_value>[^\s,;\"'\]}]+))"
 )
 
@@ -166,7 +166,7 @@ def _redact_quoted_field(
     quote = match.group("value_quote")
     if quote is None:
         return f"{match.group('prefix')}{REDACTED}"
-    return f"{match.group('prefix')}{quote}{REDACTED}{quote}"
+    return f"{match.group('prefix')}{_quoted_marker(match.group('quoted_value'), quote)}"
 
 
 def _bearer_re(boundary: ValueBoundary) -> re.Pattern[str]:
@@ -249,6 +249,20 @@ def _redact_field_value(
     ``None`` when no value follows the prefix.
     """
     prefix = match.group(0)
+    field = prefix.rstrip(":= \t").lower()
+    unquoted = match.start() == 0 or value[match.start() - 1] not in "'\""
+    if field in {"authorization", "proxy-authorization"} and ":" in prefix and unquoted:
+        end = _cookie_header_end(value, match.end())
+        if end is None:
+            return None
+        credential = value[match.end() : end]
+        scheme, separator, _ = credential.partition(" ")
+        tail = credential[len(scheme) :].strip()
+        quoted = _QUOTED_STRING_RE.fullmatch(tail)
+        marker = REDACTED if quoted is None else _quoted_marker(tail, quoted.group("quote"))
+        if separator and re.fullmatch(r"[\w-]+", scheme):
+            marker = f"{scheme} {marker}"
+        return f"{prefix}{marker}", end
     if boundary.cookie_to_line_end and _is_bare_cookie_header(value, match):
         end = _cookie_header_end(value, match.end())
         return None if end is None else (f"{prefix}{REDACTED}", end)
