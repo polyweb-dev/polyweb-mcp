@@ -1310,8 +1310,8 @@ def test_quoted_multi_word_value_redacted_with_quotes_and_no_suffix_leak() -> No
 
 def test_quoted_bearer_token_redacted_including_authorization_context() -> None:
     # AC-2: ``Bearer "token with spaces"`` redacts as a whole quoted value,
-    # quotes kept, both standalone and after an ``Authorization:`` field, so no
-    # suffix of the token can leak.
+    # quotes kept for a single quoted value. A bare ``Authorization:`` field, so no
+    # header redacts its entire line so no credential parameter can leak.
     error = ProviderOperationError(
         ProviderError(
             provider="p",
@@ -1326,9 +1326,12 @@ def test_quoted_bearer_token_redacted_including_authorization_context() -> None:
         )
     )
 
+    # A bare Authorization header owns the remainder of its line. Preserve the
+    # standalone quoted Bearer token, but redact the complete header value.
     assert error.error.message == (
-        'refused: Bearer "[REDACTED]" and Authorization: Bearer "[REDACTED]" scope=read'
+        'refused: Bearer "[REDACTED]" and Authorization: Bearer [REDACTED]'
     )
+    assert "scope=read" not in error.error.message
     assert error.error.details["header"] == "Authorization: Bearer '[REDACTED]'"
 
     secrets = ("token with spaces", "auth token with spaces", "single token x")
@@ -1342,11 +1345,11 @@ def test_quoted_bearer_token_redacted_including_authorization_context() -> None:
     for surface in surfaces:
         for secret in secrets:
             assert secret not in surface
-    # Quote-preserving marker and adjacent text on the plain-text surfaces
+    # The standalone marker keeps quotes, and the header tail is absent on all surfaces
     # (model_dump_json escapes the quotes around "[REDACTED]").
     for surface in (str(error), repr(error), repr(error.error), str(error.error.model_dump())):
         assert 'Bearer "[REDACTED]"' in surface
-        assert "scope=read" in surface
+        assert "scope=read" not in surface
 
 
 def test_compound_credential_text_fields_redacted_in_every_surface() -> None:
@@ -1658,9 +1661,10 @@ def test_non_bearer_auth_scheme_credentials_are_redacted() -> None:
         )
     )
 
-    assert error.error.message == (
-        "refused: Authorization: Basic [REDACTED] and Authorization: token [REDACTED]"
-    )
+    # Everything after the first bare Authorization header is its value,
+    # including a second Authorization-like string on the same line.
+    assert error.error.message == "refused: Authorization: Basic [REDACTED]"
+    assert "abc123def456" not in error.error.message
     for secret in ("dXNlcjpwYXNz==", "abc123def456"):
         assert secret not in str(error)
         assert secret not in error.error.model_dump_json()
