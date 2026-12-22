@@ -506,6 +506,18 @@ def scrapecreators_validation_error(
     )
 
 
+def _payload_billing_details(
+    scope: str, billing: ScrapeCreatorsBillingObservation
+) -> dict[str, Any]:
+    details: dict[str, Any] = {"scope": scope}
+    if billing.credits_charged is not None and billing.credits_charged > 0:
+        details["native_credits"] = billing.credits_charged
+        details["charged_document"] = True
+    elif billing.credits_charged is None:
+        details["billing_gap"] = "malformed" if billing.credits_charged_malformed else "missing"
+    return details
+
+
 def scrapecreators_payload_error(
     exc: ScrapeCreatorsPayloadError,
     *,
@@ -513,26 +525,20 @@ def scrapecreators_payload_error(
     billing: ScrapeCreatorsBillingObservation,
 ) -> ProviderOperationError:
     """Map a 2xx payload/not-found failure into a redacted error preserving confirmed charges."""
-    is_not_found = isinstance(exc, ScrapeCreatorsNotFoundError)
-    code = "not_found" if is_not_found else "invalid_response"
-    scope = "resource" if is_not_found else "upstream"
-    message = (
-        "ScrapeCreators target resource not found"
-        if is_not_found
-        else "ScrapeCreators returned an invalid response"
-    )
-    details: dict[str, Any] = {"scope": scope}
-    if billing.credits_charged is not None and billing.credits_charged > 0:
-        details["native_credits"] = billing.credits_charged
-        details["charged_document"] = True
-    elif billing.credits_charged is None:
-        details["billing_gap"] = "malformed" if billing.credits_charged_malformed else "missing"
+    if isinstance(exc, ScrapeCreatorsNotFoundError):
+        code, scope, message = "not_found", "resource", "ScrapeCreators target resource not found"
+    else:
+        code, scope, message = (
+            "invalid_response",
+            "upstream",
+            "ScrapeCreators returned an invalid response",
+        )
     return scrapecreators_error(
         code,
         message,
         retryable=False,
         status_code=status_code,
-        details=details,
+        details=_payload_billing_details(scope, billing),
     )
 
 

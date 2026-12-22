@@ -551,6 +551,43 @@ async def test_snapchat_404_with_success_true_and_x_200_with_null_userid() -> No
         await client.aclose()
 
 
+@pytest.mark.parametrize(
+    ("payload", "expected_details"),
+    [
+        (
+            {"success": False, "credits_charged": 1, "error": "scrape_failed"},
+            {"scope": "upstream", "native_credits": 1, "charged_document": True},
+        ),
+        (
+            {"success": False, "credits_charged": 0, "error": "scrape_failed"},
+            {"scope": "upstream"},
+        ),
+        (
+            {"success": True},
+            {"scope": "upstream", "billing_gap": "missing"},
+        ),
+        (
+            {"success": True, "credits_charged": True},
+            {"scope": "upstream", "billing_gap": "malformed"},
+        ),
+    ],
+)
+async def test_2xx_payload_errors_preserve_charge_or_billing_gap(
+    payload: dict[str, Any], expected_details: dict[str, Any]
+) -> None:
+    adapter, client = _make_adapter(lambda _: httpx.Response(200, json=payload))
+    try:
+        with pytest.raises(ProviderOperationError) as exc_info:
+            await adapter.search(SearchRequest(project_id=_PID, query="charged-error-check"))
+        err = exc_info.value.error
+        assert err.code == "invalid_response"
+        assert err.status_code == 200
+        assert err.retryable is False
+        assert err.details == expected_details
+    finally:
+        await client.aclose()
+
+
 # ------------------------------- error matrix, 402s, Retry-After, no retries
 
 
