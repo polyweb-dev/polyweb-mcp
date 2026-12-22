@@ -28,7 +28,7 @@ Details: [Routing](polyweb-docs/src/content/docs/concepts/routing.mdx),
 
 ### 1. AI agents (MCP)
 
-The data-plane MCP server exposes three tools—`search`, `fetch`, and `get_result` (replay recent call payloads without re-billing)—using a scoped project API key (`fs_live_*`):
+The data-plane MCP server exposes four tools—`search`, `fetch`, `get_result` (replay recent call payloads without re-billing), and `describe_provider_options` (progressive on-demand schema discovery for `providerOptions`, also available via `polyweb://provider-options/{operation}` resource templates)—using a scoped project API key (`fs_live_*`):
 
 ```json
 { "type": "streamable-http", "url": "http://127.0.0.1:8000/mcp" }

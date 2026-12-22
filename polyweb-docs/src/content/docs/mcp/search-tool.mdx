@@ -30,7 +30,9 @@ Unknown fields are rejected. Leading and trailing whitespace in strings is trimm
 | `routing` | object | no | `{"mode": "auto"}` | Provider selection, see below. |
 | `cache_mode` | `auto`, `live`, or `cached` | no | `auto` | Cache lookup policy (`live` skips read/write; `cached` returns `cache_only_miss` on miss). See [Caching and result replay](/concepts/caching/). |
 | `fanout` | boolean | no | `false` | Ask several providers at the same time. |
-| `providerOptions` | object | no | none | Per-provider settings. They never change routing. See [Request options](/providers/request-options/). |
+| `providerOptions` | object | no | none | Per-provider settings (strict `snake_case`). Advertised compactly in `tools/list`; call `describe_provider_options(operation="search", provider="<id>")` or read `polyweb://provider-options/search/{provider}` to inspect valid keys on demand. They never change routing. See [Request options](/providers/request-options/). |
+| `max_chars_per_result` | integer | no | none | Cap text characters kept per result (1 to 2000000). |
+| `max_chars_total` | integer | no | none | Cap total text characters kept across all results (1 to 2000000; server ceiling still applies). |
 | `mode` | `turbo`, `fast`, `basic`, or `advanced` | no | none | Depth hint, passed to providers that support it. |
 | `extra_bundles` | integer | no | `0` | Extra result bundles, 0 to 10000, for providers that support it. |
 | `language` | string | no | none | 2 to 16 characters, for providers that support it. |
@@ -90,6 +92,7 @@ The tool returns the same JSON as the REST endpoint.
 | `usage` | object or null | Measured usage (`provider`, `operation`, `units`, `unit_kind`, `display_unit`, `cost_usd`, `cost_source`, `observed_at`, `request_id`, `metadata`, `latency_ms`, `status`) when metered. Pass `request_id` to [`get_result`](/mcp/get-result-tool/) to replay the response. |
 | `cache` | object or null | Cache provenance (`cached`, `tier`, `cached_at`, `age_seconds`, `category`, `similarity`, `matched_query`, `ttl_seconds`, `cached_item_count`, `live_item_count`, `estimated_savings_usd`, `bypass_reason`, `etag`, `model_inference_ms`). Omitted when null. |
 | `provider_metadata` | object | Provider extras. Present only when the provider returned some. |
+| `truncated` | boolean | Present (`true`) when result text was trimmed to `max_chars_per_result`, `max_chars_total`, or the server ceiling. |
 
 Each item in `results` has `title`, `url`, `snippet`, `published_at`, `source`, `score` (0 to 1, or null), `metadata`, `sources`, and optional `cache` (per-item cache provenance, omitted when null).
 

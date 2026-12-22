@@ -33,7 +33,7 @@ A fetch call has the same shape, with fetch-specific options.
 }
 ```
 
-The same JSON works on REST and on the MCP tools. The REST OpenAPI schema and the MCP tool schema list the same options.
+The same JSON works on REST, MCP, and the `polyweb` CLI, and all three surfaces enforce the same strict Pydantic validation (`extra="forbid"`). REST `/openapi.json` embeds the full typed `providerOptions` schemas, while MCP `tools/list` advertises `providerOptions` compactly and exposes per-provider schemas on demand via `describe_provider_options(operation, provider?, query?)` and `polyweb://provider-options/{operation}[/{provider}]` (requires the matching `search.execute` or `fetch.execute` key scope). From the terminal, run `polyweb options <search|fetch> [provider] [--query TEXT]` to inspect valid keys offline.
 
 For Serper, set `providerOptions.serper` to pick a Google search vertical (`search_type`), locale (`gl`, `hl`), time filter (`tbs`), or scrape output flags (`include_markdown`, `include_links`, `include_images`, `include_videos`):
 
