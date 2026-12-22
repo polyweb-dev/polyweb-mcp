@@ -522,6 +522,37 @@ def _b_facebook(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
     return _obj(searchResults=ads, searchResultsCount=24, cursor=cur)
 
 
+def _b_fb_item(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
+    hid = content.hex_id(10, "fb", kind, t)
+    url = _str(p, "url")
+    if kind == "post":
+        d = _obj(post_id=hid, url=url, author=_obj(id=f"u_{hid[:6]}", name="Acme Page"))
+        d.update(description=f"Synthetic FB post {hid[:6]}.", feedback_id=f"fbk_{hid[:6]}")
+        d.update(like_count=320, comment_count=18, share_count=9, view_count=4100)
+        d.update(creation_time=1797300000)
+        if _is_true(p, "get_transcript"):
+            d["transcript"] = "Synthetic FB post transcript."
+        return d
+    if kind == "mkt_item":
+        item_id = _str(p, "id") or _slug(url, hid[:8])
+        d = _obj(id=item_id, title=f"Synthetic Item {item_id}", url=url, is_sold=False)
+        d.update(description=f"Synthetic FB Marketplace listing {item_id}.")
+        d.update(price=_obj(amount="125.00", currency="USD"), location_text="San Francisco, CA")
+        d.update(availability_text="In stock", listing_date_text="2 days ago")
+        return d
+    qs_id = parse_qs(urlsplit(url).query).get("id", [""])[0].strip()
+    ad_id = _str(p, "id") or qs_id or hid
+    d = _obj(adArchiveID=ad_id, url=url, pageID=f"pg_{hid[:6]}", pageName="Acme Advertiser")
+    d.update(isActive=True, startDateString="2026-12-01", endDateString="2026-12-20")
+    d.update(
+        publisherPlatform=["FACEBOOK"],
+        snapshot=_obj(title=f"Ad {ad_id}", body=_obj(text=f"Promo {ad_id}.")),
+    )
+    if _is_true(p, "get_transcript"):
+        d["transcript"] = "Synthetic FB ad transcript."
+    return d
+
+
 def _b_creators(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
     hid, p2 = content.hex_id(8, kind, t), _p2(p)
     if kind == "pin_search":
@@ -555,6 +586,13 @@ def _b_creators(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         d.update(tracksV2=[{"id": f"trk_{hid}", "__typename": "Track", "name": f"{t} Theme"}])
         d.update(audiobooks=[], chipOrder=[_obj(typeName="TRACK")], episodes=[], genres=[])
         d.update(playlists=[], podcasts=[], topResultsV2=[], users=[])
+        return d
+    if kind == "spotify_track":
+        tid = _str(p, "id") or _slug(_str(p, "url"), hid)
+        d = {"__typename": "Track", "id": tid, "name": f"Synthetic Track {tid[:6]}"}
+        d.update(uri=f"spotify:track:{tid}", duration=_obj(totalMilliseconds=215000))
+        d.update(firstArtist=_obj(items=[_obj(profile=_obj(name="Synth Artist"))]))
+        d.update(albumOfTrack=_obj(name="Synth Album"), playcount="1250000", popularity=78)
         return d
     if kind == "snapchat":
         h = _str(p, "handle")
@@ -672,6 +710,7 @@ _GROUPS: Final[dict[str, _GroupFn]] = {
     "instagram": _b_instagram,
     "ty": _b_threads_yt,
     "fb": _b_facebook,
+    "fb_item": _b_fb_item,
     "creators": _b_creators,
     "misc": _b_misc,
 }
@@ -701,9 +740,13 @@ _RAW_ROUTES: Final[tuple[str, ...]] = (
     "GET /v1/youtube/video/transcript|url||1|transcript|ty:yt_transcript",
     "GET /v1/youtube/search|query||0|videos|ty:yt_search",
     "GET /v1/facebook/profile|url||1|name|fb:profile",
+    "GET /v1/facebook/post|url||1|post_id|fb_item:post",
+    "GET /v1/facebook/events|url||0|events|fb:events",
     "GET /v1/facebook/events/search|query||0|events|fb:events",
+    "GET /v1/facebook/marketplace/item||url,id|0|title|fb_item:mkt_item",
     "GET /v1/facebook/marketplace/location/search|query||0|locations|fb:mkt_loc",
     "GET /v1/facebook/marketplace/search|lat,lng||0|listings|fb:mkt_search",
+    "GET /v1/facebook/adLibrary/ad||url,id|1|adArchiveID|fb_item:ad_item",
     "GET /v1/facebook/adLibrary/search/ads|query||0|searchResults|fb:search_ads",
     "POST /v1/facebook/adLibrary/search/ads|query||0|searchResults|fb:search_ads",
     "GET /v1/facebook/adLibrary/company/ads||pageId,companyName|0|results|fb:company_ads",
@@ -712,6 +755,7 @@ _RAW_ROUTES: Final[tuple[str, ...]] = (
     "GET /v1/pinterest/pin|url||1|entityId|creators:pin_item",
     "GET /v1/twitch/profile|handle||1|displayName|creators:twitch",
     "GET /v1/spotify/search|query||0|tracksV2|creators:spotify",
+    "GET /v1/spotify/track||url,id|0|name|creators:spotify_track",
     "GET /v1/snapchat/profile|handle||0|userProfile|creators:snapchat",
     "GET /v1/telegram/channel|handle||1|name|creators:telegram",
     "GET /v1/amazon/shop|url||0|name|misc:amazon",

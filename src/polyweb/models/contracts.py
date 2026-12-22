@@ -243,6 +243,14 @@ class FetchRequest(ContractModel):
         if self.provider_options is not None and self.provider_options.scrapecreators is not None:
             if self.zero_data_retention:
                 raise ValueError("ScrapeCreators does not support zero_data_retention")
+            if self.url_count > 1:
+                raise ValueError("ScrapeCreators Fetch supports only a single URL per request")
+            if self.pdf_pages > 0:
+                raise ValueError("ScrapeCreators Fetch does not support pdf_pages")
+            if self.json_extract:
+                raise ValueError("ScrapeCreators Fetch does not support json_extract")
+            if self.enhanced:
+                raise ValueError("ScrapeCreators Fetch does not support enhanced extraction")
             resolve_fetch_route(str(self.url), self.provider_options.scrapecreators)
         return self
 
