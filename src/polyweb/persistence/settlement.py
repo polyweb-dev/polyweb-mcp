@@ -1133,10 +1133,13 @@ def apply_reconciliation_sync(
 _LIVE_AUTHORITY_LEASE_FILTER = (
     "NOT EXISTS ("
     "SELECT 1 FROM execution_dispatches d "
-    "JOIN execution_authority_leases l ON l.authority_key = d.authority_key "
+    "JOIN execution_authority_leases l "
+    "ON (l.authority_key = d.authority_key || ':' || d.pool_id "
+    "OR l.authority_key = d.authority_key) "
     "WHERE d.attempt_id = dispatch_settlements.attempt_id "
     "AND d.state = 'dispatched' "
     "AND l.state = 'active' "
+    "AND l.fencing_token = d.fencing_token "
     "AND l.expires_at > ?"
     ")"
 )

@@ -1038,112 +1038,189 @@ async def test_uncertain_pending_restart_recovery_window_rollover_and_reconcilia
             created_at=JUNE_END,
         )
     )
-    # Seed a live sibling process flight (active unexpired authority lease) AND an expired-lease
-    # flight alongside crash_aid: restart recovery MUST leave the live sibling untouched while
-    # transitioning both orphaned crash_aid and expired-lease flights to pending.
+    # Seed real ExecutionAuthority pooled flights alongside orphaned crash_aid:
+    # - live_aid: active unexpired pool lease (execution-authority:<team_a>, token=1) -> kept
+    # - expired_aid: expired pool lease (execution-authority:<team_exp>) -> recovered to pending
+    # - stale_aid: active unexpired pool lease whose fencing_token advanced 1->2 -> recovered
     live_aid = "live-sibling-inflight"
     expired_aid = "expired-sibling-crashed"
+    stale_aid = "stale-token-crashed"
+    from contextlib import suppress
     from datetime import timedelta
 
+    from polyweb.models.credentials import CredentialOperation
+    from polyweb.models.observability import ActorType
     from polyweb.persistence.timestamps import stored_timestamp
+    from polyweb.services.execution_authority import AUTHORITY_KEY, ExecutionAuthority
 
+    team_exp = await pool_svc.create_pool(
+        admin,
+        PoolCreate(
+            provider_type="scrapecreators",
+            upstream_scope=UpstreamScope.ACCOUNT,
+            pool_key="sc-rec-expired",
+            label="Rec Expired",
+            constraints=[],
+        ),
+    )
+    team_stale = await pool_svc.create_pool(
+        admin,
+        PoolCreate(
+            provider_type="scrapecreators",
+            upstream_scope=UpstreamScope.ACCOUNT,
+            pool_key="sc-rec-stale",
+            label="Rec Stale",
+            constraints=[],
+        ),
+    )
+    live_authority = ExecutionAuthority(
+        repo, holder_id="mcp-live", clock=lambda: JUNE_END, lease_seconds=300.0
+    )
+    expired_authority = ExecutionAuthority(
+        repo,
+        holder_id="mcp-dead",
+        clock=lambda: JUNE_END - timedelta(minutes=10),
+        lease_seconds=30.0,
+    )
+    stale_authority = ExecutionAuthority(
+        repo, holder_id="mcp-stale", clock=lambda: JUNE_END, lease_seconds=300.0
+    )
     live_exp = stored_timestamp(JUNE_END + timedelta(minutes=5))
-    expired_exp = stored_timestamp(JUNE_END - timedelta(seconds=1))
     now_ts = stored_timestamp(JUNE_END)
-    async with repo.session() as session:
-        await session.execute(
-            text(
-                "INSERT INTO execution_authority_leases "
-                "(authority_key, holder_id, fencing_token, state, acquired_at, renewed_at, "
-                "expires_at, recovery_until, version) VALUES "
-                "('auth-live', 'mcp-live', 1, 'active', :now, :now, :live_exp, NULL, 1), "
-                "('auth-expired', 'mcp-dead', 1, 'active', :now, :now, :exp_exp, NULL, 1)"
-            ),
-            {"now": now_ts, "live_exp": live_exp, "exp_exp": expired_exp},
-        )
-        for aid, akey in ((live_aid, "auth-live"), (expired_aid, "auth-expired")):
-            await session.execute(
-                text(
-                    "INSERT INTO execution_dispatches "
-                    "(attempt_id, request_id, project_id, pool_id, credential_id, binding_id, "
-                    "operation, actor_type, actor_id, authority_key, fencing_token, state, "
-                    "dispatched_at, resolved_at) VALUES "
-                    "(:aid, :aid, :pid, :pool, :cid, NULL, 'search', 'human', :uid, :akey, 1, "
-                    "'dispatched', :now, NULL)"
-                ),
-                {
-                    "aid": aid,
-                    "pid": str(proj_a),
-                    "pool": str(team_a.id),
-                    "cid": str(k_a1.id),
-                    "uid": str(admin.id),
-                    "akey": akey,
-                    "now": now_ts,
-                },
-            )
-            await session.execute(
-                text(
-                    "INSERT INTO provider_limit_admissions "
-                    "(attempt_id, provider, operation, auth_mode, pool_id, reserved_native_text, "
-                    "reserved_crd_text, grant_window_start, rate_reservations_json, state, "
-                    "created_at, expires_at, upstream_pool_id, local_only, actor_type, actor_id) "
-                    "VALUES (:aid, 'scrapecreators', 'search', 'keyed', :npid, '1', '1', "
-                    "'2026-06-01T00:00:00+00:00', :rjson, 'reserved', :now, :live_exp, :pool, 0, "
-                    "'human', :uid)"
-                ),
-                {
-                    "aid": aid,
-                    "npid": native_a,
-                    "rjson": '{"kind":"strict","dispatch_completed":false}',
-                    "now": now_ts,
-                    "live_exp": live_exp,
-                    "pool": str(team_a.id),
-                    "uid": str(admin.id),
-                },
-            )
-        await session.commit()
-    for aid in (live_aid, expired_aid):
-        await settlements.record_reserved(
-            SettlementReserveInput(
+    try:
+        for auth, aid, pid in (
+            (live_authority, live_aid, team_a.id),
+            (expired_authority, expired_aid, team_exp.id),
+            (stale_authority, stale_aid, team_stale.id),
+        ):
+            await auth.record_dispatch(
                 attempt_id=aid,
-                provider="scrapecreators",
-                operation=LimitOperation.SEARCH,
-                auth_mode=AuthMode.KEYED,
-                route_id="google.search.search",
+                request_id=aid,
                 project_id=proj_a,
+                pool_id=pid,
+                operation=CredentialOperation.SEARCH,
+                actor_type=ActorType.HUMAN,
+                actor_id=admin.id,
                 credential_id=k_a1.id,
-                upstream_pool_id=team_a.id,
-                native_pool_id=native_a,
-                grant_window_start="2026-06-01T00:00:00+00:00",
-                key_pool_id=kp_roll.id,
-                budget_window_start="2026-06-01",
-                reserved_native=Decimal("1"),
-                reserved_crd=Decimal("1"),
-                reserved_micros=0,
-                sync_generation=0,
-                created_at=JUNE_END,
             )
-        )
-
-    # Simulate process restart -> orphaned crash_aid & expired_aid become pending; live_aid stays!
-    recovered = await settlements.recover_on_restart()
-    assert crash_aid in recovered and expired_aid in recovered
-    assert live_aid not in recovered
-    rec_row = await settlements.get(crash_aid)
-    live_row = await settlements.get(live_aid)
-    assert rec_row is not None and rec_row.state is SettlementState.PENDING
-    assert live_row is not None and live_row.state is SettlementState.RESERVED
-    async with repo.session() as session:
-        live_json = (
+        # Stop background renewal tasks so test clocks remain deterministic without vacating leases
+        for auth in (live_authority, expired_authority, stale_authority):
+            if auth._renewal is not None:
+                auth._renewal.cancel()
+                with suppress(asyncio.CancelledError):
+                    await auth._renewal
+                auth._renewal = None
+        async with repo.session() as session:
+            # Verify the real ExecutionAuthority schema split (vacant ledger anchor + pool lease)
+            live_dispatch_key = (
+                await session.execute(
+                    text("SELECT authority_key FROM execution_dispatches WHERE attempt_id = :aid"),
+                    {"aid": live_aid},
+                )
+            ).scalar_one()
+            assert live_dispatch_key == AUTHORITY_KEY
+            lease_rows = dict(
+                (
+                    await session.execute(
+                        text(
+                            "SELECT authority_key, state FROM execution_authority_leases "
+                            "WHERE authority_key IN (:base, :pool_key)"
+                        ),
+                        {"base": AUTHORITY_KEY, "pool_key": f"{AUTHORITY_KEY}:{team_a.id}"},
+                    )
+                ).all()
+            )
+            assert lease_rows == {
+                AUTHORITY_KEY: "vacant",
+                f"{AUTHORITY_KEY}:{team_a.id}": "active",
+            }
+            # Advance team_stale's active lease fencing_token 1 -> 2 while stale_aid stays at 1
             await session.execute(
                 text(
-                    "SELECT rate_reservations_json FROM provider_limit_admissions "
-                    "WHERE attempt_id = :aid"
+                    "UPDATE execution_authority_leases SET fencing_token = 2 "
+                    "WHERE authority_key = :pool_key"
                 ),
-                {"aid": live_aid},
+                {"pool_key": f"{AUTHORITY_KEY}:{team_stale.id}"},
             )
-        ).scalar_one()
-        assert '"dispatch_completed":false' in str(live_json)
+            for aid, pid in (
+                (live_aid, team_a.id),
+                (expired_aid, team_exp.id),
+                (stale_aid, team_stale.id),
+            ):
+                await session.execute(
+                    text(
+                        "INSERT INTO provider_limit_admissions "
+                        "(attempt_id, provider, operation, auth_mode, pool_id, "
+                        "reserved_native_text, reserved_crd_text, grant_window_start, "
+                        "rate_reservations_json, state, created_at, expires_at, "
+                        "upstream_pool_id, local_only, actor_type, actor_id) "
+                        "VALUES (:aid, 'scrapecreators', 'search', 'keyed', :npid, '1', '1', "
+                        "'2026-06-01T00:00:00+00:00', :rjson, 'reserved', :now, :live_exp, "
+                        ":pool, 0, 'human', :uid)"
+                    ),
+                    {
+                        "aid": aid,
+                        "npid": native_a,
+                        "rjson": '{"kind":"strict","dispatch_completed":false}',
+                        "now": now_ts,
+                        "live_exp": live_exp,
+                        "pool": str(pid),
+                        "uid": str(admin.id),
+                    },
+                )
+            await session.commit()
+        for aid, pid in (
+            (live_aid, team_a.id),
+            (expired_aid, team_exp.id),
+            (stale_aid, team_stale.id),
+        ):
+            await settlements.record_reserved(
+                SettlementReserveInput(
+                    attempt_id=aid,
+                    provider="scrapecreators",
+                    operation=LimitOperation.SEARCH,
+                    auth_mode=AuthMode.KEYED,
+                    route_id="google.search.search",
+                    project_id=proj_a,
+                    credential_id=k_a1.id,
+                    upstream_pool_id=pid,
+                    native_pool_id=native_a,
+                    grant_window_start="2026-06-01T00:00:00+00:00",
+                    key_pool_id=kp_roll.id,
+                    budget_window_start="2026-06-01",
+                    reserved_native=Decimal("1"),
+                    reserved_crd=Decimal("1"),
+                    reserved_micros=0,
+                    sync_generation=0,
+                    created_at=JUNE_END,
+                )
+            )
+
+        # Simulate process restart -> orphan, expired, and stale-token recover; live_aid stays!
+        recovered = await settlements.recover_on_restart()
+        assert {crash_aid, expired_aid, stale_aid}.issubset(set(recovered))
+        assert live_aid not in recovered
+        rec_row = await settlements.get(crash_aid)
+        live_row = await settlements.get(live_aid)
+        stale_row = await settlements.get(stale_aid)
+        assert rec_row is not None and rec_row.state is SettlementState.PENDING
+        assert stale_row is not None and stale_row.state is SettlementState.PENDING
+        assert live_row is not None and live_row.state is SettlementState.RESERVED
+        async with repo.session() as session:
+            live_json = (
+                await session.execute(
+                    text(
+                        "SELECT rate_reservations_json FROM provider_limit_admissions "
+                        "WHERE attempt_id = :aid"
+                    ),
+                    {"aid": live_aid},
+                )
+            ).scalar_one()
+            assert '"dispatch_completed":false' in str(live_json)
+    finally:
+        await live_authority.aclose()
+        await expired_authority.aclose()
+        await stale_authority.aclose()
 
     # Reconciling expired_aid via refund transitions execution_dispatches -> 'failed' (resolved_at)
     rel_exp = await settlements.reconcile_pending(expired_aid, {"kind": "vendor_refund_confirmed"})
@@ -1166,7 +1243,7 @@ async def test_uncertain_pending_restart_recovery_window_rollover_and_reconcilia
                 "(attempt_id, request_id, project_id, pool_id, credential_id, binding_id, "
                 "operation, actor_type, actor_id, authority_key, fencing_token, state, "
                 "dispatched_at, resolved_at) VALUES "
-                "(:aid, :aid, :pid, :pool, :cid, NULL, 'search', 'human', :uid, 'auth-expired', 1, "
+                "(:aid, :aid, :pid, :pool, :cid, NULL, 'search', 'human', :uid, :akey, 1, "
                 "'uncertain', :now, NULL)"
             ),
             {
@@ -1175,6 +1252,7 @@ async def test_uncertain_pending_restart_recovery_window_rollover_and_reconcilia
                 "pool": str(team_a.id),
                 "cid": str(k_a1.id),
                 "uid": str(admin.id),
+                "akey": AUTHORITY_KEY,
                 "now": now_ts,
             },
         )
