@@ -26,10 +26,11 @@ from polyweb.adapters._scrapecreators_fetch_render import (
 )
 from polyweb.adapters._scrapecreators_support import (
     ScrapeCreatorsNormalizedFetch,
-    ScrapeCreatorsNotFoundError,
     ScrapeCreatorsPayloadError,
     bound_public_metadata,
     canonicalize_public_url,
+    check_upstream_errors,
+    extract_next_cursor,
     safe_public_http_url,
 )
 from polyweb.models.contracts import FetchedDocument
@@ -110,24 +111,6 @@ _COLLECTION_RESOURCES: Final[frozenset[str]] = frozenset(
         "videos",
     }
 )
-_TERMINAL_FLAGS: Final[tuple[str, ...]] = (
-    "has_more",
-    "hasMore",
-    "has_next_page",
-    "more_available",
-)
-_FALLBACK_CURSOR_KEYS: Final[tuple[str, ...]] = (
-    "cursor",
-    "continuationToken",
-    "after",
-    "next_max_id",
-    "max_cursor",
-    "max_id",
-    "pageToken",
-    "next_page_id",
-    "next_page",
-    "min_time",
-)
 
 
 def _select_renderer(resource: str) -> _Renderer:
@@ -155,72 +138,6 @@ def _unwrap_payload(payload: Any, descriptor: ScrapeCreatorsRouteDescriptor) -> 
     if not isinstance(payload, Mapping):
         raise ScrapeCreatorsPayloadError("malformed ScrapeCreators fetch payload")
     return payload
-
-
-def _check_upstream_errors(
-    payload: Mapping[str, Any], descriptor: ScrapeCreatorsRouteDescriptor
-) -> None:
-    err = payload.get("error")
-    err_status = payload.get("errorStatus")
-    if isinstance(err, str) and err.strip():
-        if err.strip().lower() == "not_found" or err_status == 404:
-            raise ScrapeCreatorsNotFoundError("target resource not found")
-        raise ScrapeCreatorsPayloadError("ScrapeCreators returned an error response")
-    if payload.get("success") is False:
-        raise ScrapeCreatorsPayloadError("ScrapeCreators returned an unsuccessful response")
-    if (
-        descriptor.route_id == "twitter.profile"
-        and "userId" in payload
-        and payload.get("userId") is None
-        and not payload.get("legacy")
-        and not payload.get("core")
-    ):
-        raise ScrapeCreatorsNotFoundError("target profile not found")
-
-
-def _coerce_cursor(value: object) -> str | None:
-    if isinstance(value, bool) or value is None:
-        return None
-    if isinstance(value, int):
-        return str(value) if value > 0 else None
-    if isinstance(value, str):
-        text = value.strip()
-        return text or None
-    return None
-
-
-def extract_next_cursor(
-    payload: Mapping[str, Any],
-    descriptor: ScrapeCreatorsRouteDescriptor,
-) -> str | None:
-    """Extract the opaque continuation cursor when the route supports pagination."""
-    if descriptor.cursor is None:
-        return None
-    if any(payload.get(flag) is False for flag in _TERMINAL_FLAGS):
-        return None
-    if descriptor.route_id in {"reddit.comments", "reddit.comments.post"}:
-        more = payload.get("more")
-        if isinstance(more, Mapping):
-            if more.get("has_more") is False:
-                return None
-            if (cur := _coerce_cursor(more.get("cursor"))) is not None:
-                return cur
-    primary_key = (
-        "next_page" if descriptor.cursor.wire_param == "page" else descriptor.cursor.wire_param
-    )
-    candidate_keys = (
-        primary_key,
-        *descriptor.cursor.alias_wire_params,
-        *_FALLBACK_CURSOR_KEYS,
-    )
-    seen: set[str] = set()
-    for key in candidate_keys:
-        if key in seen or key == "page":
-            continue
-        seen.add(key)
-        if (cur := _coerce_cursor(payload.get(key))) is not None:
-            return cur
-    return None
 
 
 def _candidate_urls(payload: Mapping[str, Any], platform: str) -> list[str]:
@@ -295,7 +212,7 @@ def normalize_scrapecreators_fetch_response(
     ):
         raise ValueError("max_chars must be a positive integer")
     mapping = _unwrap_payload(payload, descriptor)
-    _check_upstream_errors(mapping, descriptor)
+    check_upstream_errors(mapping, descriptor)
 
     next_cursor = extract_next_cursor(mapping, descriptor)
     canonical_url = resolve_canonical_fetch_url(mapping, descriptor, requested_url)

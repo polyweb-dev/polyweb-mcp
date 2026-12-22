@@ -35,10 +35,13 @@ __all__ = [
     "resolve_fetch_descriptor",
     "resolve_fetch_platform_for_url",
     "resolve_search_descriptor",
+    "resolve_search_request_filters",
     "validate_options_for_descriptor",
     "validate_raw_fetch_url",
     "validate_standalone_fetch_options",
 ]
+
+_SEARCH_GEO_OPTIONS: tuple[str, ...] = ("region", "country", "countries")
 
 
 def _parse_int_cursor(raw: str, spec: CursorSpec) -> None:
@@ -251,6 +254,38 @@ def validate_options_for_descriptor(
     _validate_ranges(values)
     if descriptor.route_id == "tiktok.ad_library.search":
         _validate_tiktok_ad_library(values, provided)
+
+
+def resolve_search_request_filters(
+    descriptor: ScrapeCreatorsRouteDescriptor,
+    values: Mapping[str, object],
+    *,
+    country_code: str | None = None,
+    language: str | None = None,
+) -> dict[str, object]:
+    """Merge top-level ``SearchRequest`` locale filters fail-closed for one route."""
+    effective: dict[str, object] = {k: v for k, v in values.items() if v is not None}
+    changed = False
+    if country_code is not None:
+        geo_opt = next(
+            (opt for opt in _SEARCH_GEO_OPTIONS if opt in descriptor.allowed_options), None
+        )
+        if geo_opt is None:
+            raise ValueError(
+                f"country_code filter is not supported by route {descriptor.route_id!r}"
+            )
+        if geo_opt not in effective:
+            effective[geo_opt] = country_code.upper()
+            changed = True
+    if language is not None:
+        if "language" not in descriptor.allowed_options:
+            raise ValueError(f"language filter is not supported by route {descriptor.route_id!r}")
+        if "language" not in effective:
+            effective["language"] = language
+            changed = True
+    if changed:
+        validate_options_for_descriptor(descriptor, effective)
+    return effective
 
 
 def resolve_search_descriptor(
