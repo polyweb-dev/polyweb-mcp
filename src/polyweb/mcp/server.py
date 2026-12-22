@@ -12,6 +12,7 @@ attribution the REST transport stamps.
 
 import asyncio
 import inspect
+import json
 import logging
 import sys
 import time
@@ -23,7 +24,8 @@ from typing import Any, Literal, TypedDict, cast
 
 import httpx
 from mcp.server.fastmcp import Context, FastMCP
-from pydantic import SecretStr
+from mcp.server.fastmcp.utilities.func_metadata import FuncMetadata
+from pydantic import SecretStr, ValidationError
 
 from polyweb.adapters.base import ProviderAdapter
 from polyweb.adapters.registry import (
@@ -55,6 +57,7 @@ from polyweb.infrastructure.observability import (
 from polyweb.infrastructure.observability_asgi import flush_traces
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.runtime_gc import freeze_startup_gc
+from polyweb.infrastructure.schema_compact import compact_json_schema
 from polyweb.infrastructure.secrets import AsyncSecretStore
 from polyweb.infrastructure.trace_payloads import (
     _annotate_cache_miss_root,
@@ -92,6 +95,8 @@ from polyweb.models.provider_limits import LimitDeniedError
 from polyweb.persistence.database_migrations import exit_if_database_reset_required
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.persistence.trace_policy import METADATA_ONLY_POLICY as _ZDR
+from polyweb.services import provider_options_catalog as po_catalog
+from polyweb.services import provider_options_hints as po_hints
 from polyweb.services import result_replay as rr_s
 from polyweb.services.api_keys import DEFAULT_USE_RECORDER
 from polyweb.services.cache_runtime import CacheOnlyMissError
@@ -749,6 +754,137 @@ async def _get_result_body(
     return found.model_dump(mode="json")
 
 
+def _parse_discovery_operation(operation: str) -> po_catalog.Operation:
+    if operation not in ("search", "fetch"):
+        raise ValueError(f"Unsupported operation {operation!r}; choose 'search' or 'fetch'.")
+    return cast(po_catalog.Operation, operation)
+
+
+def _register_discovery_tools(
+    server: FastMCP, *, state: _ServerState, stdio_key: SecretStr | None
+) -> None:
+    """Register progressive-discovery tool and resources for providerOptions."""
+
+    async def _verify_discovery_access(
+        ctx: Context[Any, Any, Any] | None, *, operation: po_catalog.Operation
+    ) -> None:
+        dl = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
+        act = (
+            PermissionAction.SEARCH_EXECUTE
+            if operation == "search"
+            else PermissionAction.FETCH_EXECUTE
+        )
+        try:
+            async with asyncio.timeout(max(0.001, (dl - int(time.time() * 1000)) / 1000.0)):
+                repo = state["repository"]
+                pr = await resolve_tool_principal(ctx, stdio_key=stdio_key, repository=repo)
+                if repo is None:
+                    raise RuntimeError("execution is temporarily unavailable")
+                await resolve_execution_boundary(repo, pr, project_id=None, action=act)
+        except ExecutionScopeError as err:
+            raise _execution_tool_error(err) from err
+        except TimeoutError as err:
+            raise deadline_expired_error() from err
+
+    @server.tool()
+    async def describe_provider_options(
+        ctx: Context[Any, Any, Any],
+        operation: po_catalog.Operation,
+        provider: str | None = None,
+        query: str | None = None,
+    ) -> dict[str, Any]:
+        """Inspect valid providerOptions schemas on demand before calling search or fetch.
+
+        Pass provider for one provider's strict snake_case schema; add query='<keyword>' to
+        filter large providers or route catalogs (e.g. 'actions', 'tiktok ad') in one call;
+        omit provider to list all providers and option names.
+        """
+        op = _parse_discovery_operation(operation)
+        await _verify_discovery_access(ctx, operation=op)
+        try:
+            return po_catalog.describe_provider_options(
+                op, provider=provider, query=query, surface="mcp"
+            )
+        except ValueError as err:
+            failure = te.ToolFailure("request_rejected", str(err), False, billed=False)
+            raise te.McpToolError(failure) from err
+
+    @server.resource(
+        "polyweb://provider-options/{operation}",
+        mime_type="application/json",
+    )
+    async def provider_options_overview_resource(operation: str) -> str:
+        """Compact overview of all providers and providerOptions keys for an operation."""
+        op = _parse_discovery_operation(operation)
+        await _verify_discovery_access(server.get_context(), operation=op)
+        payload = po_catalog.describe_provider_options(op, surface="mcp")
+        return json.dumps(payload, separators=(",", ":"))
+
+    @server.resource(
+        "polyweb://provider-options/{operation}/{provider}",
+        mime_type="application/json",
+    )
+    async def provider_options_detail_resource(operation: str, provider: str) -> str:
+        """Compacted providerOptions schema for one provider and operation."""
+        op = _parse_discovery_operation(operation)
+        await _verify_discovery_access(server.get_context(), operation=op)
+        payload = po_catalog.describe_provider_options(op, provider=provider, surface="mcp")
+        return json.dumps(payload, separators=(",", ":"))
+
+
+class _ActionableFuncMetadata(FuncMetadata):
+    """Wrap FastMCP arg validation to emit concise, actionable, secret-safe error hints."""
+
+    operation: po_catalog.Operation
+
+    async def call_fn_with_arg_validation(
+        self,
+        fn: Callable[..., Any | Awaitable[Any]],
+        fn_is_async: bool,
+        arguments_to_validate: dict[str, Any],
+        arguments_to_pass_directly: dict[str, Any] | None,
+    ) -> Any:
+        try:
+            return await super().call_fn_with_arg_validation(
+                fn, fn_is_async, arguments_to_validate, arguments_to_pass_directly
+            )
+        except ValidationError as exc:
+            msg = po_hints.format_request_validation_error(
+                exc, operation=self.operation, surface="mcp"
+            )
+            raise ValueError(msg) from None
+
+
+def _finalize_tool_schemas(server: FastMCP) -> None:
+    """Compact advertised tool schemas and install actionable validation error hints."""
+    for tool in server._tool_manager.list_tools():
+        if tool.name in ("search", "fetch"):
+            op = cast(po_catalog.Operation, tool.name)
+            tool.parameters = po_catalog.build_compact_tool_schema(
+                op,
+                tool.parameters,
+                discovery_hint=(
+                    f"Call describe_provider_options(operation={op!r}, provider='<id>') "
+                    "for valid keys."
+                ),
+            )
+            meta = tool.fn_metadata
+            tool.fn_metadata = _ActionableFuncMetadata(
+                arg_model=meta.arg_model,
+                output_schema=meta.output_schema,
+                output_model=meta.output_model,
+                wrap_output=meta.wrap_output,
+                operation=op,
+            )
+        else:
+            tool.parameters = compact_json_schema(tool.parameters, drop_object_defaults=True)
+        # Omit vacuous dict[str, Any] outputSchema from tools/list while keeping
+        # fn_metadata.output_schema intact for call_tool structured output parity.
+        tool.output_schema = None
+        if tool.description:
+            tool.description = inspect.cleandoc(tool.description)
+
+
 def _register_replay_tool(
     server: FastMCP, *, state: _ServerState, stdio_key: SecretStr | None
 ) -> None:
@@ -823,13 +959,15 @@ def _register_tools(
         request: SearchRequest,
         ctx: Context,  # ty: ignore[missing-type-argument]
     ) -> dict[str, Any]:
-        """Search the web. Select providers with routing:
-        {"mode": "require" or "prefer", "providers": ["keenable"]}.
+        """Search the web. Route with routing:
+        {"mode": "require" | "prefer", "providers": ["keenable"]}.
 
-        Recency is provider-specific under providerOptions, e.g. {"tavily": {"time_range": "week"}}
-        or {"tinyfish": {"recency_minutes": 60}}. Set cache_mode to "auto" (default), "live", or
-        "cached". Unknown request fields are rejected.
-        Example arguments: {"request": {"query": "weather"}}
+        Common filters: limit, mode, domains, language, country_code, max_chars_per_result,
+        max_chars_total, cache_mode ("auto" | "live" | "cached"). Provider-native options
+        (e.g. recency: {"tavily": {"time_range": "week"}} or {"tinyfish": {"recency_minutes": 60}})
+        belong under providerOptions (strict snake_case): always call describe_provider_options
+        first before setting providerOptions keys. Unknown fields are rejected.
+        Example: {"request": {"query": "weather"}}
         """
         deadline_ms = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
         try:
@@ -859,12 +997,14 @@ def _register_tools(
         request: FetchRequest,
         ctx: Context,  # ty: ignore[missing-type-argument]
     ) -> dict[str, Any]:
-        """Fetch a URL. Select providers with routing:
-        {"mode": "require" or "prefer", "providers": ["keenable"]}.
+        """Fetch a URL. Route with routing:
+        {"mode": "require" | "prefer", "providers": ["keenable"]}.
 
-        Provider-specific options belong under providerOptions. Set cache_mode to "auto" (default),
-        "live", or "cached". Unknown request fields are rejected.
-        Example arguments: {"request": {"url": "https://example.com"}}
+        Common flags: max_chars, pdf_pages, json_extract, enhanced, zero_data_retention,
+        cache_mode ("auto" | "live" | "cached"). Provider-native options (formats, actions,
+        selectors, highlights) belong under providerOptions (strict snake_case): always call
+        describe_provider_options first before setting providerOptions keys. Unknown fields are
+        rejected. Example: {"request": {"url": "https://example.com"}}
         """
         deadline_ms = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
         try:
@@ -890,38 +1030,8 @@ def _register_tools(
         )
 
     _register_replay_tool(server, state=state, stdio_key=stdio_key)
-
-    # FastMCP's argument model remains the validation authority. Only its
-    # separately stored advertised schema is expanded for clients lacking $ref support.
-    for tool in server._tool_manager.list_tools():
-        tool.parameters = _inline_schema_refs(tool.parameters)
-        if tool.description:
-            tool.description = inspect.cleandoc(tool.description)
-
-
-def _inline_schema_refs(schema: dict[str, Any]) -> dict[str, Any]:
-    """Expand local definitions, rejecting recursive or unsupported references."""
-    definitions = schema.get("$defs", {})
-
-    def expand(value: Any, active: tuple[str, ...] = ()) -> Any:
-        if isinstance(value, list):
-            return [expand(item, active) for item in value]
-        if not isinstance(value, dict):
-            return value
-        if "$ref" in value:
-            ref = value["$ref"]
-            if not ref.startswith("#/$defs/") or ref[8:] in active:
-                raise ValueError(f"Unsupported or recursive tool schema reference: {ref}")
-            name = ref[8:]
-            if name not in definitions:
-                raise ValueError(f"Undefined tool schema reference: {ref}")
-            return {
-                **expand(definitions[name], (*active, name)),
-                **{key: expand(item, active) for key, item in value.items() if key != "$ref"},
-            }
-        return {key: expand(item, active) for key, item in value.items() if key != "$defs"}
-
-    return cast(dict[str, Any], expand(schema))
+    _register_discovery_tools(server, state=state, stdio_key=stdio_key)
+    _finalize_tool_schemas(server)
 
 
 def _local_execution(

@@ -29,7 +29,7 @@ Unknown fields are rejected.
 | `project_id` | UUID | no | the key's project | Must be the key's own project if you set it. |
 | `routing` | object | no | `{"mode": "auto"}` | Same object as in the [`search` tool](/mcp/search-tool/): `mode`, `providers`, `allow_fallback`, `binding_id`. |
 | `cache_mode` | `auto`, `live`, or `cached` | no | `auto` | Cache lookup policy (`live` skips read/write; `cached` returns `cache_only_miss` on miss). See [Caching and result replay](/concepts/caching/). |
-| `providerOptions` | object | no | none | Per-provider settings. They never change routing. See [Request options](/providers/request-options/). |
+| `providerOptions` | object | no | none | Per-provider settings (strict `snake_case`). Advertised compactly in `tools/list`; call `describe_provider_options(operation="fetch", provider="<id>")` or read `polyweb://provider-options/fetch/{provider}` to inspect valid keys on demand. They never change routing. See [Request options](/providers/request-options/). |
 | `url_count` | integer | no | `1` | URLs to try, 1 to 10000. |
 | `pdf_pages` | integer | no | `0` | PDF pages to read, 0 to 10000. |
 | `json_extract` | boolean | no | `false` | Ask for parsed output, for providers that support it. |

@@ -5,7 +5,7 @@ description: Point Codex, Claude Code, OpenCode, Cursor, Claude Desktop, or any 
 
 import ConnectAgent from '../../../components/ConnectAgent.mdx';
 
-The MCP server gives an agent three tools: `search`, `fetch`, and `get_result`. They use the same request and response shapes as the [REST API](/api/overview/), run the same routing, caching, and limit checks, and write the same traces. Use MCP when an agent does the work, REST when your own code does, and [`polyweb`](/cli/search-and-fetch/) from the terminal.
+The MCP server gives an agent four tools: `search`, `fetch`, `get_result`, and `describe_provider_options` (plus JSON resource templates `polyweb://provider-options/{operation}` and `polyweb://provider-options/{operation}/{provider}` for on-demand `providerOptions` schema discovery). They use the same request and response shapes as the [REST API](/api/overview/), run the same routing, caching, and limit checks, and write the same traces. Use MCP when an agent does the work, REST when your own code does, and [`polyweb`](/cli/search-and-fetch/) from the terminal.
 
 You need a running Polyweb stack ([Quick start](/quick-start/)) and a project API key with the `search.execute` and `fetch.execute` scopes ([Project API keys](/dashboard/api-keys/)).
 
@@ -92,9 +92,9 @@ The MCP server forwards each call to the API server at `POLYWEB_EXECUTION_AUTHOR
 
 ## Check the connection
 
-Ask your agent to list its tools. It should see three: `search`, `fetch`, and `get_result`. Then ask it a question that needs the web, such as the prompt below.
+Ask your agent to list its tools. It should see four: `search`, `fetch`, `get_result`, and `describe_provider_options`. Then ask it a question that needs the web, such as the prompt below.
 
-> You have Polyweb tools including `search`, `fetch`, and `get_result`. To answer "What is new in solar panels?", call `search` with that question and `limit` 5. Then call `fetch` on the best result URL. Quote the source URL in your answer.
+> You have Polyweb tools including `search`, `fetch`, `get_result`, and `describe_provider_options`. To answer "What is new in solar panels?", call `search` with that question and `limit` 5. Then call `fetch` on the best result URL. Quote the source URL in your answer.
 
 To test the key without an agent, send the same search over REST. A `200` response means the key and your provider setup work.
 
@@ -125,7 +125,7 @@ The server verifies the key on every tool call, not only when the session starts
 | --- | --- | --- |
 | HTTP `401` on `/mcp` | No key, a malformed `Authorization` header, or an invalid key. | Send one `Authorization: Bearer fs_live_...` header with a valid key. |
 | Tool error `authentication is required` | The key is invalid, expired, or revoked (or, over stdio, `POLYWEB_MCP_BEARER_TOKEN` is unset). | Create a fresh project API key. |
-| Tool error `execution is not permitted` | The key lacks `search.execute` or `fetch.execute` for that tool. | Create a key with both scopes. |
+| Tool error `execution is not permitted` | The key lacks `search.execute` or `fetch.execute` for that tool or discovery operation. | Create a key with both scopes. |
 | Tool error `project is unavailable` | You passed a `project_id` that is not the key's project. | Omit `project_id`. |
 | Tool error `project is archived` | The key's project is archived. | Ask a project admin to unarchive it. |
 

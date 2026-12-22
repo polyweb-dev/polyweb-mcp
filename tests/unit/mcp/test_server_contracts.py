@@ -74,30 +74,73 @@ def _contains_ref(value: Any) -> bool:
 async def test_advertised_tool_schemas_are_fully_inlined() -> None:
     server = mcp_server.create_server([])
     tools = {tool.name: tool for tool in await server.list_tools()}
+    assert set(tools) == {"search", "fetch", "get_result", "describe_provider_options"}
     for name, field in (("search", "query"), ("fetch", "url")):
         schema = tools[name].inputSchema
+        serialized = json.dumps(schema)
         assert not _contains_ref(schema)
+        assert '"title"' not in serialized
+        assert '"default": null' not in serialized
+        assert tools[name].outputSchema is None
         request = schema["properties"]["request"]
         assert {field, "routing", "providerOptions"} <= request["properties"].keys()
         assert request["additionalProperties"] is False
+        # providerOptions is advertised compactly for progressive discovery instead of inlined.
+        po_schema = request["properties"]["providerOptions"]
+        assert po_schema["type"] == "object" and "properties" not in po_schema
+        assert "describe_provider_options" in po_schema["description"]
         # Descriptions are dedented so clients do not see docstring indentation.
         description = tools[name].description or ""
         assert not any(line.startswith(" ") for line in description.splitlines())
     gr = tools["get_result"]
     assert not _contains_ref(gr.inputSchema)
+    assert gr.outputSchema is None
     assert gr.inputSchema["required"] == ["request_id"]
     assert gr.inputSchema["properties"]["view"]["default"] == "summary"
     assert set(gr.inputSchema["properties"]["view"]["enum"]) == {"full", "summary"}
     assert not any(line.startswith(" ") for line in (gr.description or "").splitlines())
+    dpo = tools["describe_provider_options"]
+    assert not _contains_ref(dpo.inputSchema)
+    assert dpo.outputSchema is None
+    assert dpo.inputSchema["required"] == ["operation"]
+    assert set(dpo.inputSchema["properties"]["operation"]["enum"]) == {"search", "fetch"}
     with pytest.raises(ToolError):
         await server.call_tool("get_result", {"request_id": "abc", "view": "bogus"})
-    # FastMCP's argument validator remains independent of the advertised schema.
-    for name, invalid in (
-        ("search", {"query": "x", "provider": "keenable"}),
-        ("fetch", {"url": "https://example.com", "recency": "day"}),
+    # FastMCP's argument validator remains strict and emits actionable, secret-safe hints.
+    for name, invalid, expected_hint in (
+        ("search", {"query": "x", "provider": "keenable"}, 'routing={"mode":"require"|"prefer"'),
+        ("fetch", {"url": "https://example.com", "recency": "day"}, "providerOptions"),
+        (
+            "fetch",
+            {
+                "url": "https://example.com",
+                "providerOptions": {"firecrawl": {"onlyMainContent": True}},
+            },
+            "did you mean 'only_main_content'?",
+        ),
     ):
-        with pytest.raises(ToolError, match=r"extra_forbidden|Extra inputs"):
+        with pytest.raises(ToolError, match=r"extra_forbidden|Extra inputs") as raised:
             await server.call_tool(name, {"request": invalid})
+        assert expected_hint in str(raised.value)
+        assert "errors.pydantic.dev" not in str(raised.value)
+    # Omitting the top-level "request" wrapper yields a crisp self-correcting hint.
+    with pytest.raises(ToolError, match=r"required wrapper missing.*\{\"request\":"):
+        await server.call_tool("search", {"query": "weather"})
+    # Secrets passed as unexpected keys in MCP arguments are redacted from validation errors.
+    secret_key = "fs_live_SUPERSECRET_999"
+    jwt_key = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.sig_abc123"
+    with pytest.raises(ToolError) as leaked:
+        await server.call_tool(
+            "search", {"request": {"query": "x", "providerOptions": {secret_key: {}}, jwt_key: 1}}
+        )
+    assert secret_key not in str(leaked.value) and jwt_key not in str(leaked.value)
+    assert "[REDACTED]" in str(leaked.value)
+    # Unauthenticated discovery calls are rejected just like execution tools.
+    with pytest.raises(ToolError, match=MCP_AUTH_ERROR):
+        await server.call_tool("describe_provider_options", {"operation": "search"})
+    # REST / Pydantic models retain full strict typed schemas independent of MCP compaction.
+    assert "firecrawl" in json.dumps(SearchRequest.model_json_schema())
+    assert "firecrawl" in json.dumps(FetchRequest.model_json_schema())
 
 
 async def test_tool_description_examples_validate() -> None:
@@ -119,45 +162,6 @@ async def test_tool_description_examples_validate() -> None:
     assert '"recency_minutes": 60' in tools["search"]
     assert '"providers": ["keenable"]' in tools["search"]
     assert '{"url": "https://example.com"}' in tools["fetch"]
-
-
-def test_inline_schema_refs_preserves_siblings_and_nullable_unions() -> None:
-    schema = {
-        "type": "object",
-        "properties": {
-            "mode": {"$ref": "#/$defs/Mode", "default": "auto", "description": "routing"},
-            "maybe": {"anyOf": [{"$ref": "#/$defs/Mode"}, {"type": "null"}]},
-        },
-        "$defs": {"Mode": {"enum": ["auto", "require"], "type": "string", "description": "def"}},
-    }
-    inlined = mcp_server._inline_schema_refs(schema)
-    assert "$defs" not in inlined
-    assert "$ref" not in json.dumps(inlined)
-    assert inlined["properties"]["mode"] == {
-        "enum": ["auto", "require"],
-        "type": "string",
-        "description": "routing",
-        "default": "auto",
-    }
-    assert inlined["properties"]["maybe"]["anyOf"][1] == {"type": "null"}
-    assert inlined["properties"]["maybe"]["anyOf"][0]["enum"] == ["auto", "require"]
-
-
-@pytest.mark.parametrize(
-    "schema",
-    [
-        {
-            "$ref": "#/$defs/Node",
-            "$defs": {"Node": {"properties": {"next": {"$ref": "#/$defs/Node"}}}},
-        },
-        {"properties": {"x": {"$ref": "#/$defs/Missing"}}, "$defs": {}},
-        {"properties": {"x": {"$ref": "https://example.com/schema"}}},
-    ],
-    ids=["recursive", "missing", "remote"],
-)
-def test_inline_schema_refs_rejects_unsupported_refs(schema: dict[str, Any]) -> None:
-    with pytest.raises(ValueError):
-        mcp_server._inline_schema_refs(schema)
 
 
 async def test_tool_root_flushes_after_exception(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -559,6 +563,86 @@ async def test_trace_root_records_the_original_failure_not_its_projection(
     # The root span keeps the provider code as its error type.
     assert seen == [failure]
     assert caught.value.__cause__ is failure
+
+
+async def test_describe_provider_options_authenticated_tool_and_resource(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from polyweb.models.projects import PermissionAction, ProjectApiKeyPrincipal
+    from polyweb.services.execution_scope import ExecutionForbidden
+
+    principal = ProjectApiKeyPrincipal(
+        api_key_id=uuid4(), project_id=uuid4(), scopes=frozenset({"search.execute"})
+    )
+    monkeypatch.setattr(mcp_server, "resolve_tool_principal", AsyncMock(return_value=principal))
+
+    # Fail closed when repository is None (even if resolve_tool_principal returned a principal).
+    no_repo_server = mcp_server.create_server([])
+    async with create_connected_server_and_client_session(no_repo_server) as session:
+        await session.initialize()
+        denied = await session.call_tool("describe_provider_options", {"operation": "search"})
+        assert denied.isError is True
+        assert "execution is temporarily unavailable" in denied.content[0].text
+
+    seen_actions: list[PermissionAction] = []
+
+    async def _boundary(_repo: Any, _pr: Any, *, project_id: Any, action: PermissionAction) -> Any:
+        del project_id
+        seen_actions.append(action)
+        if action is PermissionAction.FETCH_EXECUTE and "fetch.execute" not in _pr.scopes:
+            raise ExecutionForbidden()
+        return MagicMock()
+
+    monkeypatch.setattr(mcp_server, "resolve_execution_boundary", _boundary)
+    stub_repo = MagicMock(database_path="stub-unit.db")
+    server = mcp_server.create_server([], repository=cast(Any, stub_repo))
+
+    async with create_connected_server_and_client_session(server) as session:
+        await session.initialize()
+        res = await session.call_tool(
+            "describe_provider_options", {"operation": "search", "provider": "tavily"}
+        )
+        assert res.isError is not True
+        payload = json.loads(res.content[0].text)
+        assert payload["provider"] == "tavily" and "time_range" in payload["schema"]["properties"]
+        assert res.structuredContent == payload
+
+        # search.execute-only key cannot inspect fetch providerOptions.
+        forbidden = await session.call_tool(
+            "describe_provider_options", {"operation": "fetch", "provider": "tavily"}
+        )
+        assert forbidden.isError is True
+        assert "execution is not permitted" in forbidden.content[0].text
+
+        # Grant both scopes and verify error handling, mime_type, and fetch resource reads.
+        full_principal = ProjectApiKeyPrincipal(
+            api_key_id=uuid4(),
+            project_id=uuid4(),
+            scopes=frozenset({"search.execute", "fetch.execute"}),
+        )
+        monkeypatch.setattr(
+            mcp_server, "resolve_tool_principal", AsyncMock(return_value=full_principal)
+        )
+        bad = await session.call_tool(
+            "describe_provider_options", {"operation": "fetch", "provider": "brave"}
+        )
+        assert bad.isError is True
+        assert "supports 'search', not 'fetch'" in bad.content[0].text
+
+        tpls = await session.list_resource_templates()
+        uris = {t.uriTemplate for t in tpls.resourceTemplates}
+        assert "polyweb://provider-options/{operation}" in uris
+        assert "polyweb://provider-options/{operation}/{provider}" in uris
+        read = await session.read_resource("polyweb://provider-options/fetch/tavily")
+        assert read.contents[0].mimeType == "application/json"
+        rpayload = json.loads(read.contents[0].text)
+        assert (
+            rpayload["provider"] == "tavily" and "extract_depth" in rpayload["schema"]["properties"]
+        )
+    assert PermissionAction.SEARCH_EXECUTE in seen_actions
+    assert PermissionAction.FETCH_EXECUTE in seen_actions
 
 
 async def test_mcp_initialize_handshake_reports_polyweb_version() -> None:

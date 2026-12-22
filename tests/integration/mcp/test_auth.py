@@ -982,3 +982,97 @@ async def test_http_mcp_handshake_version_auth_diagnosis_and_delegated_session(
                     isinstance(out["usage"]["latency_ms"], int) and out["usage"]["latency_ms"] >= 0
                 )
     assert adapter.search_calls == 2
+
+
+async def test_http_discovery_auth_scopes_archive_and_fail_closed(
+    repository: SQLiteRepository,
+) -> None:
+    """Streamable HTTP discovery enforces scopes, archive/revoke cutoffs, and fails closed."""
+
+    from mcp.shared.exceptions import McpError
+
+    from polyweb.configuration.config import get_settings
+
+    adapter = _RecordingAdapter("stubby")
+    full_key = await issue_project_key(repository, prefix="mcp-disc-full")
+    search_only = await issue_project_key(
+        repository, prefix="mcp-disc-so", scopes=("search.execute",)
+    )
+
+    async with _http_app(repository, adapter) as (http_app, base_url):
+        factory, _ = _http_factory(http_app, int(base_url.rsplit(":", 1)[1]))
+        # Operation-level scope enforcement on tool & resource.
+        async with (
+            streamablehttp_client(
+                f"{base_url}/mcp", headers=search_only.headers(), httpx_client_factory=factory
+            ) as (read, write, _),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            ok = await session.call_tool(
+                "describe_provider_options", {"operation": "search", "provider": "tavily"}
+            )
+            assert ok.isError is not True
+            assert ok.structuredContent == json.loads(ok.content[0].text)
+            denied = await session.call_tool(
+                "describe_provider_options", {"operation": "fetch", "provider": "tavily"}
+            )
+            assert denied.isError is True and "execution is not permitted" in denied.content[0].text
+            with pytest.raises(McpError, match="execution is not permitted"):
+                await session.read_resource("polyweb://provider-options/fetch/tavily")
+
+        # Valid full-scope session: resource mimeType + archive cutoff + revocation 401.
+        async with (
+            streamablehttp_client(
+                f"{base_url}/mcp", headers=full_key.headers(), httpx_client_factory=factory
+            ) as (read, write, get_sid),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            r = await session.read_resource("polyweb://provider-options/fetch/tavily")
+            assert r.contents[0].mimeType == "application/json"
+            assert json.loads(r.contents[0].text)["provider"] == "tavily"
+            sid = get_sid()
+            assert sid
+            await archive_project(repository, full_key.project_id)
+            archived_resp = await _raw_tool_call(
+                http_app,
+                base_url,
+                headers=full_key.headers(),
+                session_id=sid,
+                name="describe_provider_options",
+                arguments={"operation": "search"},
+            )
+            assert archived_resp.status_code == 200 and "project is archived" in archived_resp.text
+            await ApiKeyService(repository).revoke(
+                full_key.owner, full_key.project_id, full_key.api_key_id
+            )
+            revoked_resp = await _raw_tool_call(
+                http_app,
+                base_url,
+                headers=full_key.headers(),
+                session_id=sid,
+                name="describe_provider_options",
+                arguments={"operation": "search"},
+            )
+            assert revoked_resp.status_code == 401
+
+    # Fail-closed when HTTP server has repository=None behind BearerAuthMiddleware.
+    archived_key = await issue_project_key(repository, prefix="mcp-disc-norepo")
+    await archive_project(repository, archived_key.project_id)
+    no_repo_srv = create_server([adapter], repository=None)
+    no_repo_app = build_http_app(
+        no_repo_srv, auth_service=auth_service_for(repository), settings=get_settings()
+    )
+    async with no_repo_app.router.lifespan_context(no_repo_app):
+        nr_factory, nr_url = _http_factory(no_repo_app, None)
+        async with (
+            streamablehttp_client(
+                f"{nr_url}/mcp", headers=archived_key.headers(), httpx_client_factory=nr_factory
+            ) as (read, write, _),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            fail = await session.call_tool("describe_provider_options", {"operation": "search"})
+            assert fail.isError is True
+            assert "execution is temporarily unavailable" in fail.content[0].text
