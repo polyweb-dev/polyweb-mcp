@@ -190,6 +190,9 @@ from polyweb.services.execution_capacity import (
     verify_live_pool_placement,
 )
 from polyweb.services.execution_capacity import _AllocationScope as _AllocationScope
+from polyweb.services.execution_capacity import (
+    _check_allocation_scope as _check_allocation_scope,
+)
 from polyweb.services.execution_legs import (
     _ADMISSION_GATE,
     _DEFAULT_ADAPTER_CACHE_SIZE,

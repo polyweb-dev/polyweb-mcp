@@ -420,6 +420,7 @@ __all__ = [
     "is_scrapecreators_error_billing_gap",
     "is_scrapecreators_post_send",
     "is_scrapecreators_pre_send",
+    "is_scrapecreators_proven_free_2xx_error",
     "record_scrapecreators_key_402_quota",
     "record_scrapecreators_pending_hold",
     "scrapecreators_billing_gap_reason",
@@ -506,6 +507,8 @@ def is_proven_free_failure(error: BaseException | None) -> bool:
     pe = getattr(error, "error", None)
     if not isinstance(pe, ProviderError):
         return False
+    if pe.details.get("charged_document") or pe.details.get("billing_gap") is not None:
+        return False
     status = pe.status_code
     if isinstance(status, int) and 400 <= status < 500 and status != 408:
         return True
@@ -513,9 +516,22 @@ def is_proven_free_failure(error: BaseException | None) -> bool:
         return False
     if pe.details.get("dispatch_phase") == "pre_send":
         return True
-    if pe.details.get("charged_document") or pe.details.get("billing_gap") is not None:
-        return False
     return isinstance(status, int) and ((500 <= status < 600) or (200 <= status < 300))
+
+
+def is_scrapecreators_proven_free_2xx_error(error: BaseException | None) -> bool:
+    """Return True only when a ScrapeCreators 2xx-envelope failure proves zero billable credits.
+
+    Non-ScrapeCreators providers (such as Firecrawl returning a scraped target-404
+    inside HTTP 200) must never have their pool hold refunded on a 2xx transport send.
+    """
+
+    from polyweb.models.contracts import ProviderError
+
+    pe = getattr(error, "error", None)
+    if not isinstance(pe, ProviderError) or pe.provider != SCRAPECREATORS_PROVIDER:
+        return False
+    return not (pe.details.get("charged_document") or pe.details.get("billing_gap") is not None)
 
 
 async def _ensure_settlement_reserved(

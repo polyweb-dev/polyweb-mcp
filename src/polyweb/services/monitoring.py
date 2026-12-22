@@ -918,9 +918,9 @@ class _CapacityCharger:
         error: BaseException | None,
     ) -> None:
         from polyweb.services.settlement import (
-            is_proven_free_failure,
             is_scrapecreators_billing_gap,
             is_scrapecreators_error_billing_gap,
+            is_scrapecreators_proven_free_2xx_error,
             scrapecreators_billing_gap_reason,
         )
 
@@ -940,7 +940,9 @@ class _CapacityCharger:
             and isinstance(error, ProviderOperationError)
             and error.error.status_code is not None
         ):
-            await self._failure(winner, error, refused=is_proven_free_failure(error))
+            await self._failure(
+                winner, error, refused=is_scrapecreators_proven_free_2xx_error(error)
+            )
             await self._resolve(winner, "failed")
             return
         await self._success(winner, response)
