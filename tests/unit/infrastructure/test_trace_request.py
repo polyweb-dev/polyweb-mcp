@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import time
-import uuid
 
 import pytest
 
@@ -27,10 +26,42 @@ from polyweb.models.contracts import FetchRequest, SearchRequest
         ("call 415-555-0100 today", "call 415-555-0100 today"),
         ("host 192.168.10.4 and ::1", "host 192.168.10.4 and ::1"),
         ("v6 fe80::1ff:fe23:4567:890a", "v6 fe80::1ff:fe23:4567:890a"),
-        # The scheme word stays: it tells an operator which credential was
-        # sent, and only the credential itself is secret.
         ("Bearer abc.def and api_key=s3cr3t", "Bearer [REDACTED] and api_key=[REDACTED]"),
         ("key pw_abcdefgh123 and sk-abcdefghijkl", "key [REDACTED] and [REDACTED]"),
+        ("https://alice:s3cr3t!pass@example.com/path", "https://[REDACTED]@example.com/path"),
+        ("SSN 123-45-6789", "SSN 123-45-6789"),
+        ("max_tokens=500", "max_tokens=500"),
+        ("maximum_number_of_tokens_per_url=500", "maximum_number_of_tokens_per_url=500"),
+        ("Cookie: a=1; b=secret2", "Cookie: [REDACTED]"),
+        ('password="multi word secret" ok', 'password="[REDACTED]" ok'),
+        ("refresh_token=abc&user_password=x", "refresh_token=[REDACTED]&user_password=[REDACTED]"),
+        ("keys AKIAABCDEFGHIJKLMNOP ghp_" + "a" * 24, "keys [REDACTED] [REDACTED]"),
+        ('{"api_key": "SUPER_SECRET_123"}', '{"api_key": "[REDACTED]"}'),
+        ('{"Authorization": "Basic dXNlcjpwYXNz"}', '{"Authorization": "[REDACTED]"}'),
+        ("{'x-api-key': 'XKEY_SECRET'}", "{'x-api-key': '[REDACTED]'}"),
+        ("https://user:p@ss@localhost:8080/path", "https://[REDACTED]@localhost:8080/path"),
+        ("https://" + "u" * 400 + ":pw@h/x", "https://[REDACTED]@h/x"),
+        ("?cookie=abc&q=hello", "?cookie=[REDACTED]&q=hello"),
+        ("Authorization: ApiKey SECRETKEY99", "Authorization: ApiKey [REDACTED]"),
+        ("key FC-ABCDEF0123456789ABCDEF01", "key [REDACTED]"),
+        ("auth_tokens=a1 refresh_tokens=b2", "auth_tokens=[REDACTED] refresh_tokens=[REDACTED]"),
+        ("max_output_tokens=500", "max_output_tokens=500"),
+        ("what does a browser put after Set-Cookie:", "what does a browser put after Set-Cookie:"),
+        ('password: "my secret phrase', 'password: "[REDACTED]'),
+        ('api_key = "unterminated secret value', 'api_key = "[REDACTED]'),
+        ('{"Cookie": "a=1", "q": "hello"}', '{"Cookie": "[REDACTED]", "q": "hello"}'),
+        (r"{\"api_key\": \"SUPER_SECRET_123\"}", r"{\"api_key\": \"[REDACTED]\"}"),
+        (r"password=\"my_secret_password\"", r"password=\"[REDACTED]\""),
+        (r"{\"Authorization\": \"Basic dXNlcjpwYXNz\"}", r"{\"Authorization\": \"[REDACTED]\"}"),
+        (r"{\"x-api-key\": \"XKEY_SECRET\"}", r"{\"x-api-key\": \"[REDACTED]\"}"),
+        ("api key: SUPER_SECRET_123", "api key: [REDACTED]"),
+        ("secret key: SUPER_SECRET_123", "secret key: [REDACTED]"),
+        ("2fa_token=987654", "2fa_token=[REDACTED]"),
+        ("2fa_secret=JBSWY3DPEHPK3PXP", "2fa_secret=[REDACTED]"),
+        ('Authorization: Bearer "my_secret_token_12345"', 'Authorization: Bearer "[REDACTED]"'),
+        ('Bearer "my_secret_token_12345"', 'Bearer "[REDACTED]"'),
+        ('{"api_key": "unterminated secret value', '{"api_key": "[REDACTED]'),
+        ('{"api_key": "line1\\nSECRET_LINE2"}', '{"api_key": "[REDACTED]"}'),
     ],
 )
 def test_mask_text_masks_only_credentials(text: str, expected: str) -> None:
@@ -126,32 +157,6 @@ def test_mask_text_preserves_uuidv4_and_ordinary_prose_and_urls(text: str) -> No
     assert mask_text(text) == text
 
 
-def test_masked_request_json_caps_oversized_payloads() -> None:
-    request = SearchRequest(
-        query="polyweb",
-        domains=[f"site-{index}.example.com" for index in range(3000)],
-    )
-    encoded = masked_request_json(request)
-    assert len(encoded) <= 32_768
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("https://alice:s3cr3t!pass@example.com/path", "https://[REDACTED]@example.com/path"),
-        ("SSN 123-45-6789", "SSN 123-45-6789"),
-        ("max_tokens=500", "max_tokens=500"),
-        ("maximum_number_of_tokens_per_url=500", "maximum_number_of_tokens_per_url=500"),
-        ("Cookie: a=1; b=secret2", "Cookie: [REDACTED]"),
-        ('password="multi word secret" ok', 'password="[REDACTED]" ok'),
-        ("refresh_token=abc&user_password=x", "refresh_token=[REDACTED]&user_password=[REDACTED]"),
-        ("keys AKIAABCDEFGHIJKLMNOP ghp_" + "a" * 24, "keys [REDACTED] [REDACTED]"),
-    ],
-)
-def test_mask_text_review_round_cases(text: str, expected: str) -> None:
-    assert mask_text(text) == expected
-
-
 def _growth(unit: str, small: int, large: int) -> float:
     """How much masking slows down when the input grows by ``large / small``.
 
@@ -179,11 +184,6 @@ def test_mask_text_is_linear_on_adversarial_input(unit: str) -> None:
     assert _growth(unit, 12_500, 50_000) < 8.0
 
 
-def test_mask_text_leaves_every_uuid_alone() -> None:
-    values = [str(uuid.uuid4()) for _ in range(2_000)]
-    assert [mask_text(value) for value in values] == values
-
-
 def test_mask_value_masks_keys_tuples_and_non_finite_numbers() -> None:
     masked = mask_value({"ada@example.com": (1.5, float("nan")), "total_max_tokens": 9})
     assert masked == {"ada@example.com": [1.5, "nan"], "total_max_tokens": 9}
@@ -191,27 +191,10 @@ def test_mask_value_masks_keys_tuples_and_non_finite_numbers() -> None:
 
 def test_masked_request_json_cuts_long_lists_and_stays_valid_json() -> None:
     request = SearchRequest(query="polyweb", domains=[f"s{i}.example.com" for i in range(3000)])
-    body = json.loads(masked_request_json(request))
+    encoded = masked_request_json(request)
+    assert len(encoded) <= MAX_REQUEST_JSON_CHARS
+    body = json.loads(encoded)
     assert body["domains"][-1] == "[2900 more items]" and len(body["domains"]) == 101
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ('{"api_key": "SUPER_SECRET_123"}', '{"api_key": "[REDACTED]"}'),
-        ('{"Authorization": "Basic dXNlcjpwYXNz"}', '{"Authorization": "[REDACTED]"}'),
-        ("{'x-api-key': 'XKEY_SECRET'}", "{'x-api-key': '[REDACTED]'}"),
-        ("https://user:p@ss@localhost:8080/path", "https://[REDACTED]@localhost:8080/path"),
-        ("https://" + "u" * 400 + ":pw@h/x", "https://[REDACTED]@h/x"),
-        ("?cookie=abc&q=hello", "?cookie=[REDACTED]&q=hello"),
-        ("Authorization: ApiKey SECRETKEY99", "Authorization: ApiKey [REDACTED]"),
-        ("key FC-ABCDEF0123456789ABCDEF01", "key [REDACTED]"),
-        ("auth_tokens=a1 refresh_tokens=b2", "auth_tokens=[REDACTED] refresh_tokens=[REDACTED]"),
-        ("max_output_tokens=500", "max_output_tokens=500"),
-    ],
-)
-def test_mask_text_review_round_two_cases(text: str, expected: str) -> None:
-    assert mask_text(text) == expected
 
 
 @pytest.mark.parametrize(
@@ -248,7 +231,8 @@ def test_mask_text_does_not_crash_on_a_trailing_cookie_header_name(text: str) ->
 
 def test_masked_request_json_records_a_query_ending_in_a_cookie_header_name() -> None:
     request = SearchRequest(
-        project_id=uuid.uuid4(), query="what does a browser put after Set-Cookie:"
+        project_id="00000000-0000-4000-8000-000000000001",
+        query="what does a browser put after Set-Cookie:",
     )
     body = json.loads(masked_request_json(request))
     assert body["query"].startswith("what does a browser put after Set-Cookie:")
@@ -257,19 +241,6 @@ def test_masked_request_json_records_a_query_ending_in_a_cookie_header_name() ->
 def test_masked_options_json_handles_an_option_ending_in_a_cookie_header_name() -> None:
     options = json.loads(masked_options_json({"location": "Cookie:"}))
     assert options["location"].startswith("Cookie:")
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("what does a browser put after Set-Cookie:", "what does a browser put after Set-Cookie:"),
-        ('password: "my secret phrase', 'password: "[REDACTED]'),
-        ('api_key = "unterminated secret value', 'api_key = "[REDACTED]'),
-        ('{"Cookie": "a=1", "q": "hello"}', '{"Cookie": "[REDACTED]", "q": "hello"}'),
-    ],
-)
-def test_mask_text_review_round_three_cases(text: str, expected: str) -> None:
-    assert mask_text(text) == expected
 
 
 def test_mask_value_does_not_split_a_marker_at_the_cut() -> None:
@@ -357,29 +328,6 @@ def test_mask_text_masks_url_encoded_and_presigned_credentials(text: str, expect
     assert mask_text(text) == expected
 
 
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        # Embedded JSON arrives inside a query or a provider option with every
-        # quote backslash-escaped.
-        (r"{\"api_key\": \"SUPER_SECRET_123\"}", r"{\"api_key\": \"[REDACTED]\"}"),
-        (r"password=\"my_secret_password\"", r"password=\"[REDACTED]\""),
-        (r"{\"Authorization\": \"Basic dXNlcjpwYXNz\"}", r"{\"Authorization\": \"[REDACTED]\"}"),
-        (r"{\"x-api-key\": \"XKEY_SECRET\"}", r"{\"x-api-key\": \"[REDACTED]\"}"),
-        # Multi-word and digit-prefixed names.
-        ("api key: SUPER_SECRET_123", "api key: [REDACTED]"),
-        ("secret key: SUPER_SECRET_123", "secret key: [REDACTED]"),
-        ("2fa_token=987654", "2fa_token=[REDACTED]"),
-        ("2fa_secret=JBSWY3DPEHPK3PXP", "2fa_secret=[REDACTED]"),
-        # A quoted token after an auth scheme.
-        ('Authorization: Bearer "my_secret_token_12345"', 'Authorization: Bearer "[REDACTED]"'),
-        ('Bearer "my_secret_token_12345"', 'Bearer "[REDACTED]"'),
-    ],
-)
-def test_mask_text_review_round_four_cases(text: str, expected: str) -> None:
-    assert mask_text(text) == expected
-
-
 def test_mask_text_redacts_a_pem_private_key_block() -> None:
     pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEoQIBAAKCAQ\n-----END RSA PRIVATE KEY-----"
     assert mask_text(f"key: {pem} rest") == "key: [REDACTED] rest"
@@ -397,13 +345,6 @@ def test_mask_text_keeps_a_neighbouring_json_field_out_of_url_userinfo() -> None
 
 def test_mask_text_does_not_cross_a_line_after_a_header_name() -> None:
     assert mask_text("Set-Cookie:\nHost: example.com") == "Set-Cookie:\nHost: example.com"
-
-
-def test_mask_text_is_linear_on_repeated_field_prefixes() -> None:
-    # Thousands of ``name:`` prefixes once cost 35s for 25_000 of them, because
-    # the multi-word name check sliced the whole text for every one. That is
-    # quadratic, so growth -- not wall-clock -- is what pins the fix.
-    assert _growth("a:", 12_500, 50_000) < 8.0
 
 
 def test_masked_options_json_preserves_noncredential_text() -> None:
@@ -467,14 +408,3 @@ def test_fetch_url_userinfo_is_redacted_structurally(password: str) -> None:
         masked_request_json(FetchRequest(url=f"https://demo:{password}@example.test/x"))
     )
     assert body["url"] == "https://[REDACTED]@example.test/x"
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ('{"api_key": "unterminated secret value', '{"api_key": "[REDACTED]'),
-        ('{"api_key": "line1\\nSECRET_LINE2"}', '{"api_key": "[REDACTED]"}'),
-    ],
-)
-def test_incomplete_and_multiline_json_credentials(text, expected):
-    assert mask_text(text) == expected
