@@ -22,25 +22,14 @@ from polyweb.models.contracts import FetchRequest
 from polyweb.models.scrapecreators.descriptor import ScrapeCreatorsRouteDescriptor
 from polyweb.models.scrapecreators.options import ScrapeCreatorsFetchOptions, resolve_fetch_route
 from polyweb.models.scrapecreators.url_matchers import (
+    _EXPLICIT_ANCHOR_OPTS,
+    _TWITCH_RESERVED,
     infer_default_fetch_resource,
     validate_raw_fetch_url,
 )
 
 __all__ = ["build_scrapecreators_fetch_request"]
 
-_EXPLICIT_ANCHOR_OPTS: Final[frozenset[str]] = frozenset(
-    {
-        "handle",
-        "subreddit",
-        "user_id",
-        "channel_id",
-        "feedback_id",
-        "page_id",
-        "group_id",
-        "product_id",
-        "item_id",
-    }
-)
 _TWITTER_RESERVED: Final[frozenset[str]] = frozenset(
     {"i", "home", "explore", "search", "notifications", "messages", "settings", "intent", "share"}
 )
@@ -72,9 +61,6 @@ _GITHUB_RESERVED: Final[frozenset[str]] = frozenset(
 )
 _PINTEREST_RESERVED: Final[frozenset[str]] = frozenset(
     {"pin", "ideas", "search", "settings", "today"}
-)
-_TWITCH_RESERVED: Final[frozenset[str]] = frozenset(
-    {"videos", "directory", "downloads", "jobs", "p", "settings", "search", "u", "clip", "clips"}
 )
 _CLIP_ID_SUFFIX_RE: Final[re.Pattern[str]] = re.compile(r"(?:^|-)(\d+)$")
 
@@ -363,7 +349,11 @@ def _validate_linkedin_company_posts(rid: str, segs: tuple[str, ...]) -> None:
 
 
 def _validate_reddit_subreddit_details(rid: str, segs: tuple[str, ...]) -> None:
-    if len(segs) < 2 or segs[0].lower() != "r" or (len(segs) >= 3 and segs[2] == "comments"):
+    if (
+        len(segs) < 2
+        or segs[0].lower() != "r"
+        or (len(segs) >= 3 and segs[2].lower() == "comments")
+    ):
         raise ValueError(f"{rid} requires an /r/{{subreddit}} URL")
 
 
@@ -454,10 +444,6 @@ def _collect_anchor_entries(
         return []
     explicit_allowed = _EXPLICIT_ANCHOR_OPTS & descriptor.allowed_options
     if any(opt in values for opt in explicit_allowed):
-        if descriptor.route_id == "tiktok.videos":
-            segs = _segs(urlsplit(canonical_url).path or "")
-            if segs and segs[0].startswith("@") and len(segs[0]) > 1:
-                return [("handle", "handle", _clean_handle(segs[0], descriptor.route_id))]
         return []
     if wire == "url":
         if not descriptor.matcher.default_for_url:
@@ -493,6 +479,8 @@ def build_scrapecreators_fetch_request(
         wire_name = descriptor.wire_param_for(opt_name)
         if wire_name is None:
             raise ValueError(f"option {opt_name!r} has no wire mapping on {descriptor.route_id!r}")
+        if opt_name == "handle" and isinstance(raw_val, str):
+            raw_val = _clean_handle(raw_val, descriptor.route_id)
         wire_entries.append((opt_name, wire_name, raw_val))
 
     return build_wire_request(

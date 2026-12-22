@@ -28,6 +28,7 @@ __all__ = [
 
 _MAX_MARKDOWN_ITEMS: Final[int] = 50
 _MAX_METADATA_ITEMS: Final[int] = 20
+_MAX_TITLE_CHARS: Final[int] = 200
 _PLATFORM_LABELS: Final[dict[str, str]] = {
     "apple_music": "Apple Music",
     "github": "GitHub",
@@ -41,6 +42,10 @@ _PLATFORM_LABELS: Final[dict[str, str]] = {
 
 def _platform_label(platform: str) -> str:
     return _PLATFORM_LABELS.get(platform, platform.replace("_", " ").title())
+
+
+def _cap_title(value: str) -> str:
+    return value[:_MAX_TITLE_CHARS].rstrip() if len(value) > _MAX_TITLE_CHARS else value
 
 
 def _default_title(descriptor: ScrapeCreatorsRouteDescriptor) -> str:
@@ -182,7 +187,10 @@ def render_transcript(
         if isinstance(raw_tracks, list)
         else []
     )
-    title = _first_str(payload, "title") or f"{_platform_label(descriptor.platform)} Transcript"
+    title = (
+        _first_str(payload, "title", max_chars=_MAX_TITLE_CHARS)
+        or f"{_platform_label(descriptor.platform)} Transcript"
+    )
     facts = [
         ("Language", language),
         ("Video ID", video_id),
@@ -357,10 +365,19 @@ def render_profile(
     """Render profiles, channels, companies, groups, communities, and artists."""
     src = _unwrap_profile(payload, descriptor.platform)
     handle = _first_str(src, "handle", "username", "screen_name", "uniqueId", "login", "acct")
-    title = (
-        _first_str(src, "name", "displayName", "display_name", "full_name", "nickname", "title")
+    title = _cap_title(
+        _first_str(
+            src,
+            "name",
+            "displayName",
+            "display_name",
+            "full_name",
+            "nickname",
+            "title",
+            max_chars=_MAX_TITLE_CHARS,
+        )
         or (f"@{handle}" if handle else None)
-        or f"{_platform_label(descriptor.platform)} {descriptor.resource.replace('_', ' ').title()}"
+        or _default_title(descriptor)
     )
     bio = _first_str(
         src,
@@ -436,10 +453,13 @@ def render_link_in_bio(
 ) -> RenderedDocument:
     """Render Linktree/Komi/Pillar/Linkbio/Linkme pages with sanitized public links."""
     username = _first_str(payload, "username", "handle", "name")
-    title = _first_str(payload, "title", "name") or (
-        f"@{username} ({_platform_label(descriptor.platform)})"
-        if username
-        else _platform_label(descriptor.platform)
+    title = _cap_title(
+        _first_str(payload, "title", "name", max_chars=_MAX_TITLE_CHARS)
+        or (
+            f"@{username} ({_platform_label(descriptor.platform)})"
+            if username
+            else _platform_label(descriptor.platform)
+        )
     )
     desc = _first_str(payload, "description", "bio")
     raw_links_val = payload.get("links")
@@ -611,7 +631,7 @@ def render_item(
     )
     price = _item_price(src)
     ad_active = _first_bool(src, "isActive", "is_active")
-    inline_tr = _first_str(payload, "transcript")
+    inline_tr, _, _ = _extract_transcript_body(payload)
 
     item_id = _first_str(
         src,
@@ -738,7 +758,10 @@ def render_collection(
     payload: Mapping[str, Any], descriptor: ScrapeCreatorsRouteDescriptor
 ) -> RenderedDocument:
     """Render feeds, subreddits, events, playlists, shops, repositories, and trending lists."""
-    title = _first_str(payload, "title", "name", "display_name") or _default_title(descriptor)
+    title = _cap_title(
+        _first_str(payload, "title", "name", "display_name", max_chars=_MAX_TITLE_CHARS)
+        or _default_title(descriptor)
+    )
     desc = _first_str(payload, "description", "bio")
     raw_items = _first_collection_list(payload)
     summaries, lines = _collect_item_summaries(raw_items)

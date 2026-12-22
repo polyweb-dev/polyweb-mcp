@@ -89,6 +89,16 @@ _TRACKING_QUERY_KEYS: Final[frozenset[str]] = frozenset(
 _SCRAPECREATORS_KEY_RE: Final[re.Pattern[str]] = re.compile(
     r"\bsc_(?:live_|mock|test_)?[A-Za-z0-9_-]{16,}\b"
 )
+_URL_IN_TEXT_RE: Final[re.Pattern[str]] = re.compile(
+    r"https?://(?:(?!https?://|\]\(|\]\[|\)\()[^\s'\"<>`|])+",
+    re.IGNORECASE,
+)
+_INLINE_INTERNAL_HOST_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?<![a-z0-9.-])(?:metadata\.goog|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9-]+)*"
+    r"\.(?:internal|local|localhost|corp|lan|home\.arpa|intranet))(?![a-z0-9-]|\.[a-z0-9])",
+    re.IGNORECASE,
+)
+_TRAILING_URL_PUNCT: Final[str] = ".,;:!?*_~"
 _EMAIL_RE: Final[re.Pattern[str]] = re.compile(
     r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,16}[A-Za-z]{2,63}\b"
 )
@@ -336,6 +346,7 @@ def safe_public_http_url(value: object) -> str | None:
         return None
     try:
         parsed = urlsplit(text)
+        _ = parsed.port
     except ValueError:
         return None
     if parsed.scheme.lower() not in {"http", "https"}:
@@ -359,8 +370,22 @@ def is_forbidden_metadata_key(key: str) -> bool:
     return any(tok in normalized for tok in _FORBIDDEN_METADATA_SUBSTRINGS)
 
 
+def _redact_url_match(match: re.Match[str]) -> str:
+    raw = match.group(0)
+    trimmed = raw.rstrip(_TRAILING_URL_PUNCT)
+    suffix = raw[len(trimmed) :]
+    if safe_public_http_url(trimmed) is None:
+        return f"{REDACTED}{suffix}"
+    return raw
+
+
+def _redact_sensitive_urls_in_text(text: str) -> str:
+    text = _URL_IN_TEXT_RE.sub(_redact_url_match, text)
+    return _INLINE_INTERNAL_HOST_RE.sub(REDACTED, text)
+
+
 def clean_public_text(value: object, *, max_chars: int | None = None) -> str | None:
-    """Strip HTML tags, normalize whitespace, and redact embedded credentials from public text."""
+    """Strip HTML tags, normalize whitespace, and redact credentials/PII/private URLs."""
     if not isinstance(value, str):
         return None
     plain = strip_markup(value)
@@ -370,6 +395,10 @@ def clean_public_text(value: object, *, max_chars: int | None = None) -> str | N
         return None
     cleaned = redact_credentials(cleaned)
     cleaned = _SCRAPECREATORS_KEY_RE.sub(REDACTED, cleaned)
+    cleaned = _redact_sensitive_urls_in_text(cleaned)
+    cleaned = _SSN_RE.sub(REDACTED, cleaned)
+    cleaned = _EMAIL_RE.sub(REDACTED, cleaned)
+    cleaned = _PHONE_RE.sub(REDACTED, cleaned)
     if max_chars is not None and len(cleaned) > max_chars:
         cleaned = cleaned[:max_chars].rstrip()
     return cleaned or None

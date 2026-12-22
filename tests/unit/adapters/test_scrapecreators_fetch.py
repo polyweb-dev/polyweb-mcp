@@ -23,6 +23,7 @@ from polyweb.adapters._scrapecreators_support import (
     build_wire_request,
     encode_wire_body_value,
     encode_wire_query_value,
+    safe_public_http_url,
 )
 from polyweb.adapters.registry import adapter_factory
 from polyweb.models.contracts import FetchRequest
@@ -240,10 +241,25 @@ def _req(url: str, opts: dict[str, Any] | None = None, **extra: Any) -> FetchReq
             1,
         ),
         (
+            "https://www.facebook.com/acme/reels/",
+            {"resource": "reels"},
+            "/v1/facebook/profile/reels",
+            {"url": "https://www.facebook.com/acme/reels/"},
+            1,
+        ),
+        (
             "https://www.facebook.com/acme/posts/123",
             {"resource": "comment_replies", "feedback_id": "f1", "expansion_token": "e1"},
             "/v1/facebook/post/comment/replies",
             {"feedback_id": "f1", "expansion_token": "e1"},
+            1,
+        ),
+        # Explicit handle normalization strips leading '@'
+        (
+            "https://www.youtube.com/",
+            {"resource": "channel", "handle": "@acme"},
+            "/v1/youtube/channel",
+            {"handle": "acme"},
             1,
         ),
         # TikTok (profile, video, transcript string-bool, song clipId, ad_id, user_live, audience)
@@ -263,9 +279,16 @@ def _req(url: str, opts: dict[str, Any] | None = None, **extra: Any) -> FetchReq
         ),
         (
             "https://www.tiktok.com/@acme",
+            {"resource": "videos", "include_pinned": False},
+            "/v3/tiktok/profile/videos",
+            {"handle": "acme", "include_pinned": "false"},
+            1,
+        ),
+        (
+            "https://www.tiktok.com/@otheruser",
             {"resource": "videos", "user_id": "u42", "include_pinned": False},
             "/v3/tiktok/profile/videos",
-            {"handle": "acme", "user_id": "u42", "include_pinned": "false"},
+            {"user_id": "u42", "include_pinned": "false"},
             1,
         ),
         (
@@ -535,6 +558,17 @@ def test_fetch_dispatch_covers_all_families_and_wire_serialization(
         ("https://www.pinterest.com/alice/my-board/", {"resource": "pins"}, r"Pinterest board"),
         ("https://www.cosmos.so/alice/my-cluster", {"resource": "posts"}, r"Cosmos cluster"),
         ("https://www.facebook.com/groups/123", {"resource": "posts"}, r"Facebook page/profile"),
+        (
+            "https://www.facebook.com/acme/posts/123",
+            {"resource": "posts"},
+            r"Facebook page/profile",
+        ),
+        (
+            "https://www.facebook.com/acme/unknown_tab",
+            {"resource": "posts"},
+            r"Facebook page/profile",
+        ),
+        ("https://www.youtube.com/", {"resource": "channel", "handle": "@"}, r"extract handle"),
         ("https://www.flickr.com/photos/alice/999", {"resource": "posts"}, r"/photos/\{handle\}"),
         ("https://soundcloud.com/acme/my-track", {"resource": "artist_tracks"}, r"tracks"),
         ("https://www.tiktok.com/music/no-digits-here", {}, r"numeric clipId"),
@@ -542,6 +576,11 @@ def test_fetch_dispatch_covers_all_families_and_wire_serialization(
         ("https://truthsocial.com/@alice/posts/123", {"resource": "posts"}, r"post URL"),
         (
             "https://www.reddit.com/r/python/comments/1/t/",
+            {"resource": "subreddit_details"},
+            r"/r/",
+        ),
+        (
+            "https://www.reddit.com/r/python/COMMENTS/123/slug/",
             {"resource": "subreddit_details"},
             r"/r/",
         ),
@@ -745,12 +784,17 @@ def test_normalizer_privacy_redaction_caps_and_canonical_url_safety() -> None:
         "credits_remaining": 24999,
         "creditCount": 24999,
         "id": "7370375686554782506",
-        "name": "Acme Creator",
+        "name": "Acme Creator 123-45-6789 https://user:pass@internal.example/title",
         "handle": "acme",
         "url": "https://evil.example/phish",
         "description": (
             "<p>Contact API key=sk-live-SUPERSECRETVALUE123456 and "
-            "sc_mockABCDEFGHIJKLMNOPQRSTUVWXYZ123456. Safe: a &lt; b &amp; CAPTCHA.</p>"
+            "sc_mockABCDEFGHIJKLMNOPQRSTUVWXYZ123456. "
+            "URLs: https://user:pass@internal.example/api, "
+            "http://169.254.169.254/latest/meta-data/, "
+            "https://acme.example.com/docs. "
+            "PII: 123-45-6789, inline@acme.example, +1-555-019-2834. "
+            "Safe: a &lt; b &amp; CAPTCHA.</p>"
         ),
         "email": "private@acme.example",
         "email_address": "alt@acme.example",
@@ -762,12 +806,19 @@ def test_normalizer_privacy_redaction_caps_and_canonical_url_safety() -> None:
         "website": "https://acme.example.com",
         "links": [
             "https://acme.example.com/docs",
+            "https://example.com:99999/bad-port",
             "http://169.254.169.254/latest/meta-data/",
             "javascript:alert(1)",
             "https://user:pass@acme.example.com/private",
         ],
         "followers": 12000,
     }
+    full_res = normalize_scrapecreators_fetch_response(
+        leaky_profile,
+        descriptor=ROUTE_BY_ID["facebook.profile"],
+        requested_url="https://www.facebook.com/acme?fbclid=123",
+        fetched_at=FIXED_NOW,
+    )
     res = normalize_scrapecreators_fetch_response(
         leaky_profile,
         descriptor=ROUTE_BY_ID["facebook.profile"],
@@ -783,17 +834,23 @@ def test_normalizer_privacy_redaction_caps_and_canonical_url_safety() -> None:
     # 19-digit platform ID survives (not falsely dropped as credit card)
     assert res.document.metadata["id"] == "7370375686554782506"
     assert res.document.metadata["links"] == ["https://acme.example.com/docs"]
+    # Legitimate public prose & public URL survive in full Markdown content
+    assert "a < b & CAPTCHA" in full_res.document.content
+    assert "https://acme.example.com/docs" in full_res.document.content
 
-    # Zero billing, private contact, secret, or diagnostic leakage in metadata or content
-    meta_blob = json.dumps(res.document.metadata)
-    prov_blob = json.dumps(res.provider_metadata)
+    # Zero billing, private contact, secret, URL userinfo, IMDS, SSN, or diagnostic leakage
+    meta_blob = json.dumps(full_res.document.metadata)
+    prov_blob = json.dumps(full_res.provider_metadata)
+    title_text = full_res.document.title or ""
     for forbidden in (
         "credits_charged",
         "credits_remaining",
         "creditCount",
         "private@acme.example",
         "alt@acme.example",
+        "inline@acme.example",
         "555-019-2834",
+        "123-45-6789",
         "123 Secret St",
         "tok_secret_value",
         "auth_blob",
@@ -801,14 +858,18 @@ def test_normalizer_privacy_redaction_caps_and_canonical_url_safety() -> None:
         "SUPERSECRETVALUE",
         "sc_mock",
         "169.254.169.254",
+        "user:pass",
+        "internal.example",
+        ":99999",
         "javascript:",
     ):
         assert forbidden not in meta_blob
         assert forbidden not in prov_blob
-        assert forbidden not in res.document.content
+        assert forbidden not in full_res.document.content
+        assert forbidden not in title_text
 
     assert len(meta_blob.encode("utf-8")) <= MAX_METADATA_BYTES
-    assert "next_cursor" not in res.provider_metadata
+    assert "next_cursor" not in full_res.provider_metadata
 
 
 def test_normalizer_cursors_errors_and_disabled_provider_registration() -> None:
@@ -847,6 +908,21 @@ def test_normalizer_cursors_errors_and_disabled_provider_registration() -> None:
             ROUTE_BY_ID["tiktok.comments"],
         )
         == "42"
+    )
+    # Page-paginated routes prefer next_page and never echo bare current page
+    assert (
+        extract_next_cursor(
+            {"page": 1, "next_page": 2},
+            ROUTE_BY_ID["linkedin.company_posts"],
+        )
+        == "2"
+    )
+    assert (
+        extract_next_cursor(
+            {"page": 1},
+            ROUTE_BY_ID["linkedin.company_posts"],
+        )
+        is None
     )
 
     # Error payloads & live quirks
@@ -899,15 +975,24 @@ def test_normalizer_cursors_errors_and_disabled_provider_registration() -> None:
     assert clip_res.document.title == "Epic Play"
     assert "extensions" not in clip_res.document.metadata
 
-    # Canonical URL resolver ignores non-HTTPS or off-host URLs
-    assert (
-        resolve_canonical_fetch_url(
-            {"url": "http://x.com/alice"},
-            ROUTE_BY_ID["twitter.profile"],
-            "https://x.com/alice",
+    # Canonical URL resolver ignores non-HTTPS, bad/non-443 ports, dot-segments, encoded separators
+    assert safe_public_http_url("https://example.com:99999/foo") is None
+    for bad_canonical in (
+        "http://www.facebook.com/acme",
+        "https://www.facebook.com:99999/acme",
+        "https://www.facebook.com:8443/acme",
+        "https://www.facebook.com/a/../secret",
+        "https://www.facebook.com/a%2fb",
+        "https://evil.example/acme",
+    ):
+        assert (
+            resolve_canonical_fetch_url(
+                {"url": bad_canonical},
+                ROUTE_BY_ID["facebook.profile"],
+                "https://www.facebook.com/acme",
+            )
+            == "https://www.facebook.com/acme"
         )
-        == "https://x.com/alice"
-    )
 
     # Delivery 05 boundary: ScrapeCreators stays unregistered and disabled
     assert "scrapecreators" not in {p.value for p in ProviderName}
@@ -1069,9 +1154,9 @@ def test_normalizer_renders_link_in_bio_audience_collection_and_items() -> None:
                     "desc": "TT clip",
                     "statistics": {"play_count": 99},
                 },
-                "transcript": "Spoken words.",
+                "transcript": [{"text": "Spoken words.", "startTimeText": "0:01"}],
             },
-            "Spoken words.",
+            "[0:01] Spoken words.",
         ),
         (
             "twitter.post",
@@ -1144,3 +1229,16 @@ def test_normalizer_renders_link_in_bio_audience_collection_and_items() -> None:
         fetched_at=FIXED_NOW,
     )
     assert "No comments returned." in cm_empty.document.content
+
+    # Uniform 200-char title cap across profile, transcript, link-in-bio, and collection renderers
+    long_title = "A" * 260
+    for rid, url, payload in (
+        ("linkedin.profile", "https://www.linkedin.com/in/acme", {"name": long_title}),
+        ("youtube.transcript", "https://www.youtube.com/watch?v=1", {"title": long_title}),
+        ("linktree.link_in_bio", "https://linktr.ee/acme", {"title": long_title}),
+        ("reddit.subreddit", "https://www.reddit.com/r/acme", {"title": long_title, "posts": []}),
+    ):
+        capped = normalize_scrapecreators_fetch_response(
+            payload, descriptor=ROUTE_BY_ID[rid], requested_url=url, fetched_at=FIXED_NOW
+        )
+        assert capped.document.title is not None and len(capped.document.title) == 200

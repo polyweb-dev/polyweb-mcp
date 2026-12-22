@@ -34,6 +34,7 @@ from polyweb.adapters._scrapecreators_support import (
 )
 from polyweb.models.contracts import FetchedDocument
 from polyweb.models.scrapecreators.descriptor import ScrapeCreatorsRouteDescriptor
+from polyweb.models.scrapecreators.url_matchers import validate_raw_fetch_url
 
 __all__ = [
     "extract_next_cursor",
@@ -204,14 +205,17 @@ def extract_next_cursor(
                 return None
             if (cur := _coerce_cursor(more.get("cursor"))) is not None:
                 return cur
+    primary_key = (
+        "next_page" if descriptor.cursor.wire_param == "page" else descriptor.cursor.wire_param
+    )
     candidate_keys = (
-        descriptor.cursor.wire_param,
+        primary_key,
         *descriptor.cursor.alias_wire_params,
         *_FALLBACK_CURSOR_KEYS,
     )
     seen: set[str] = set()
     for key in candidate_keys:
-        if key in seen:
+        if key in seen or key == "page":
             continue
         seen.add(key)
         if (cur := _coerce_cursor(payload.get(key))) is not None:
@@ -245,6 +249,25 @@ def _candidate_urls(payload: Mapping[str, Any], platform: str) -> list[str]:
     return urls
 
 
+def _safe_canonical_candidate(raw: str, allowed_hosts: frozenset[str]) -> str | None:
+    safe = safe_public_http_url(raw)
+    if safe is None:
+        return None
+    try:
+        validate_raw_fetch_url(safe)
+        parsed = urlsplit(safe)
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        parsed.scheme.lower() != "https"
+        or port not in (None, 443)
+        or (parsed.hostname or "").lower() not in allowed_hosts
+    ):
+        return None
+    return canonicalize_public_url(safe)
+
+
 def resolve_canonical_fetch_url(
     payload: Mapping[str, Any],
     descriptor: ScrapeCreatorsRouteDescriptor,
@@ -253,12 +276,8 @@ def resolve_canonical_fetch_url(
     """Resolve a safe, allowlisted canonical HTTPS URL for ``FetchedDocument.url``."""
     allowed_hosts = frozenset(descriptor.matcher.hosts)
     for raw in _candidate_urls(payload, descriptor.platform):
-        safe = safe_public_http_url(raw)
-        if safe is None:
-            continue
-        parsed = urlsplit(safe)
-        if parsed.scheme.lower() == "https" and (parsed.hostname or "").lower() in allowed_hosts:
-            return canonicalize_public_url(safe)
+        if (canonical := _safe_canonical_candidate(raw, allowed_hosts)) is not None:
+            return canonical
     return canonicalize_public_url(requested_url)
 
 
