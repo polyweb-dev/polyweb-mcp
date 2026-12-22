@@ -35,10 +35,14 @@ from polyweb.configuration.provider_config import (
     system_support_mask,
 )
 from polyweb.infrastructure.dates import month_start
+from polyweb.infrastructure.observability import suppress_payload_capture
 from polyweb.infrastructure.secrets import AsyncSecretStore, ProviderName
+from polyweb.infrastructure.trace_payloads import _request_could_route_to_scrapecreators
 from polyweb.models.contracts import (
+    FetchRequest,
     QuotaSnapshot,
     RoutingConfigResponse,
+    SearchRequest,
     UsageEvent,
     UsageOperation,
 )
@@ -938,6 +942,22 @@ def schedule_quota_refresh(
         return None
 
 
+async def suppress_capture_if_scrapecreators_eligible(
+    repository: SQLiteRepository | None,
+    request: SearchRequest | FetchRequest,
+) -> None:
+    """Downgrade trace capture on pre-dispatch errors when ScrapeCreators is eligible."""
+
+    if not _request_could_route_to_scrapecreators(request):
+        return
+    operation = (
+        UsageOperation.SEARCH if isinstance(request, SearchRequest) else UsageOperation.FETCH
+    )
+    config = await effective_provider_config(repository, ProviderName.SCRAPECREATORS)
+    if config.allows(operation):
+        suppress_payload_capture()
+
+
 __all__ = [
     "_BACKGROUND_TASKS",
     "build_adapter_with_secret",
@@ -956,4 +976,5 @@ __all__ = [
     "routing_policy_from_raw",
     "schedule_quota_refresh",
     "store_get",
+    "suppress_capture_if_scrapecreators_eligible",
 ]

@@ -8,6 +8,7 @@ and disabled trace/replay content capture on both successes and errors.
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import httpx
@@ -44,6 +45,8 @@ class _ScriptedScrapeCreatorsWire:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if request.url.host == "google.serper.dev":
+            return httpx.Response(503, json={"message": "serper unavailable"})
         if request.url.host != "api.scrapecreators.com":
             return httpx.Response(404, json={"error": "unexpected_host"})
         if self.scripted:
@@ -105,13 +108,19 @@ async def repository(tmp_path: Path):
         await repo.close()
 
 
-def _bind_scrapecreators_key(
-    client: TestClient, headers: dict[str, str], project_id: str, secret: str
+def _bind_provider_key(
+    client: TestClient,
+    headers: dict[str, str],
+    project_id: str,
+    secret: str,
+    *,
+    provider_type: str = "scrapecreators",
+    label: str = "SC Vault Key",
 ) -> str:
     created = client.post(
         "/api/v1/account/vault/keys",
         headers=headers,
-        json={"provider_type": "scrapecreators", "label": "SC Vault Key", "secret": secret},
+        json={"provider_type": provider_type, "label": label, "secret": secret},
     )
     assert created.status_code == 201, created.text
     assert_no_sentinels(created.text, (secret,), "vault key create")
@@ -120,7 +129,7 @@ def _bind_scrapecreators_key(
         f"/api/v1/account/vault/keys/{key_id}/pools",
         headers=headers,
         json={
-            "label": "SC Project Pool",
+            "label": f"{label} Pool",
             "project_id": project_id,
             "rate": {"limit": None, "window_seconds": 60},
             "operations": ["search", "fetch"],
@@ -129,6 +138,12 @@ def _bind_scrapecreators_key(
     assert pool.status_code == 201, pool.text
     assert_no_sentinels(pool.text, (secret,), "pool create")
     return key_id
+
+
+def _bind_scrapecreators_key(
+    client: TestClient, headers: dict[str, str], project_id: str, secret: str
+) -> str:
+    return _bind_provider_key(client, headers, project_id, secret)
 
 
 @pytest.mark.asyncio
@@ -329,6 +344,42 @@ async def test_execution_retries_503_rest_errors_and_disables_trace_capture(
         assert retried.json()["provider"] == "scrapecreators"
         assert len(wire.requests) == 2
 
+        # 1b. Fallback sibling span (Serper 503 -> ScrapeCreators 200) & auto cache-only miss
+        _bind_provider_key(
+            client,
+            headers,
+            pid,
+            "serper-test-key-0000000000000001",
+            provider_type="serper",
+            label="Serper Fallback Key",
+        )
+        fallback_query = "never-persist-fallback-sibling-needle-88"
+        fallback_resp = client.post(
+            "/search",
+            headers=headers,
+            json={
+                "project_id": pid,
+                "query": fallback_query,
+                "routing": {"mode": "prefer", "providers": ["serper"], "allow_fallback": True},
+            },
+        )
+        assert fallback_resp.status_code == 200, fallback_resp.text
+        assert fallback_resp.json()["provider"] == "scrapecreators"
+
+        cache_miss_query = "never-persist-auto-cache-miss-needle-99"
+        cache_miss = client.post(
+            "/search",
+            headers=headers,
+            json={
+                "project_id": pid,
+                "query": cache_miss_query,
+                "cache_mode": "cached",
+                "routing": {"mode": "auto"},
+            },
+        )
+        assert cache_miss.status_code == 504, cache_miss.text
+        assert cache_miss.json()["code"] == "cache_only_miss"
+
         # 2. Per-key 402 vs 429 Retry-After vs team 402 (followed by local funds denial)
         wire.scripted.extend(
             [
@@ -337,7 +388,7 @@ async def test_execution_retries_503_rest_errors_and_disables_trace_capture(
                     json={
                         "success": False,
                         "credits_charged": 0,
-                        "credits_remaining": 25000,
+                        "credits_remaining": 0,
                         "error": "api_key_credit_limit_exceeded",
                     },
                 ),
@@ -369,6 +420,7 @@ async def test_execution_retries_503_rest_errors_and_disables_trace_capture(
         )
         assert key_402.status_code == 402, key_402.text
         assert key_402.json()["code"] == "api_key_credit_limit_exceeded"
+        assert "scope" not in key_402.json()
 
         # Per-key 402 did NOT zero shared team balance, so subsequent request still reaches wire
         rate_429 = client.post(
@@ -410,11 +462,20 @@ async def test_execution_retries_503_rest_errors_and_disables_trace_capture(
         assert blocked.json()["code"] == "budget_exhausted"
         assert len(wire.requests) == calls_after_team_402
 
-        # 3. Verify persisted traces and replay store contain ZERO queries, responses, or secrets
+        # 3. Verify persisted traces (API + raw trace_spans) & replay store have ZERO leaks
         traces = client.get(f"/api/v1/projects/{pid}/traces", headers=headers)
         assert traces.status_code == 200, traces.text
         items = traces.json()["items"]
-        assert len(items) >= 4
+        assert len(items) >= 6
+        forbidden_needles = (
+            secret_query,
+            err_query,
+            fallback_query,
+            cache_miss_query,
+            "Synthetic Social Result",
+            "Synthetic snippet payload",
+            _KEY_V1,
+        )
         for item in items:
             detail = client.get(
                 f"/api/v1/projects/{pid}/traces/{item['trace_id']}", headers=headers
@@ -425,14 +486,16 @@ async def test_execution_retries_503_rest_errors_and_disables_trace_capture(
             assert detail_json["output"] is None
             assert detail_json["request_options"] is None
             blob = detail.text
-            for needle in (
-                secret_query,
-                err_query,
-                "Synthetic Social Result",
-                "Synthetic snippet payload",
-                _KEY_V1,
-            ):
+            for needle in forbidden_needles:
                 assert needle not in blob
+        with sqlite3.connect(repository.database_path) as conn:
+            raw_spans = conn.execute(
+                "SELECT input_text, output_json, attributes_json, events_json FROM trace_spans"
+            ).fetchall()
+        assert raw_spans
+        raw_blob = repr(raw_spans)
+        for needle in forbidden_needles:
+            assert needle not in raw_blob
         assert app.state.result_replay.entry_count == 0
 
 

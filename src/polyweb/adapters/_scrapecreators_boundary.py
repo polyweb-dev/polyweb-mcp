@@ -50,6 +50,7 @@ __all__ = [
     "parse_retry_after_seconds",
     "parse_scrapecreators_credit_balance",
     "parse_scrapecreators_response",
+    "payload_billing_details",
     "scrapecreators_error",
     "scrapecreators_payload_error",
     "scrapecreators_redirect_error",
@@ -506,9 +507,10 @@ def scrapecreators_validation_error(
     )
 
 
-def _payload_billing_details(
+def payload_billing_details(
     scope: str, billing: ScrapeCreatorsBillingObservation
 ) -> dict[str, Any]:
+    """Build error details preserving confirmed credit charges or billing gaps."""
     details: dict[str, Any] = {"scope": scope}
     if billing.credits_charged is not None and billing.credits_charged > 0:
         details["native_credits"] = billing.credits_charged
@@ -538,7 +540,7 @@ def scrapecreators_payload_error(
         message,
         retryable=False,
         status_code=status_code,
-        details=_payload_billing_details(scope, billing),
+        details=payload_billing_details(scope, billing),
     )
 
 

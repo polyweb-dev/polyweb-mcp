@@ -11,8 +11,10 @@ single-attempt non-looping dispatch, quota hooks, and content-capture suppressio
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -39,6 +41,7 @@ from polyweb.configuration.provider_config import (
 )
 from polyweb.infrastructure.observability import (
     OtelObservability,
+    SpanKindName,
     _AttributionSpanProcessor,
     bind_execution_attribution,
     bind_trace_capture,
@@ -60,6 +63,7 @@ from polyweb.models.observability import (
     ActorType,
     ExecutionAttribution,
     TraceAttribute,
+    TraceRootSpan,
     TraceSpanName,
 )
 from polyweb.models.projects import ProjectTracePolicy, TraceDetailPolicy
@@ -69,7 +73,10 @@ from polyweb.models.scrapecreators.options import (
     ScrapeCreatorsFetchOptions,
     ScrapeCreatorsSearchOptions,
 )
+from polyweb.persistence.otel_exporter import SQLiteSpanExporter
+from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services.result_replay import ResultReplayStore, should_suppress_replay
+from tests.fixtures.execution import seed_execution_project
 
 _PID = UUID("00000000-0000-4000-8000-0000000000aa")
 _ACTOR = UUID("00000000-0000-4000-8000-0000000000bb")
@@ -573,7 +580,9 @@ async def test_snapchat_404_with_success_true_and_x_200_with_null_userid() -> No
     ],
 )
 async def test_2xx_payload_errors_preserve_charge_or_billing_gap(
-    payload: dict[str, Any], expected_details: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch,
+    payload: dict[str, Any],
+    expected_details: dict[str, Any],
 ) -> None:
     adapter, client = _make_adapter(lambda _: httpx.Response(200, json=payload))
     try:
@@ -584,6 +593,18 @@ async def test_2xx_payload_errors_preserve_charge_or_billing_gap(
         assert err.status_code == 200
         assert err.retryable is False
         assert err.details == expected_details
+
+        # Unexpected non-ScrapeCreatorsPayloadError normalizer crashes also preserve billing details
+        def _boom(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("unexpected parser crash")
+
+        monkeypatch.setattr(
+            "polyweb.adapters.scrapecreators.normalize_scrapecreators_search_response", _boom
+        )
+        with pytest.raises(ProviderOperationError) as crash_exc:
+            await adapter.search(SearchRequest(project_id=_PID, query="charged-crash-check"))
+        assert crash_exc.value.error.code == "invalid_response"
+        assert crash_exc.value.error.details == expected_details
     finally:
         await client.aclose()
 
@@ -764,7 +785,7 @@ async def test_quota_after_error_distinguishes_per_key_team_and_unknown_402() ->
                 json={
                     "success": False,
                     "credits_charged": 0,
-                    "credits_remaining": 500,
+                    "credits_remaining": 0,
                     "error": "api_key_credit_limit_exceeded",
                 },
             ),
@@ -786,15 +807,53 @@ async def test_quota_after_error_distinguishes_per_key_team_and_unknown_402() ->
                     "error": "insufficient_credits",
                 },
             ),
+            # 200 OK Fetch omitting credits_remaining after team 402 -> no stale exhaustion leak
+            httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "credits_charged": 1,
+                    "legacy": {"name": "Acme", "screen_name": "acme", "description": "Bio"},
+                },
+            ),
+            # 200 OK Search omitting credits_remaining -> quota_after_success returns None
+            httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "credits_charged": 1,
+                    "results": [{"title": "NoQuota", "url": "https://example.com/nq"}],
+                },
+            ),
+            # 200 OK Fetch WITH credits_remaining followed by team 402 -> isolated per response
+            httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "credits_charged": 1,
+                    "credits_remaining": 420,
+                    "legacy": {"name": "Acme", "screen_name": "acme", "description": "Bio"},
+                },
+            ),
+            httpx.Response(
+                402,
+                json={
+                    "success": False,
+                    "credits_charged": 0,
+                    "credits_remaining": 0,
+                    "error": "insufficient_credits",
+                },
+            ),
         ]
     )
     adapter, client = _make_adapter(lambda _: next(responses))
     req = SearchRequest(project_id=_PID, query="q")
+    fetch_req = FetchRequest(project_id=_PID, url=AnyHttpUrl("https://x.com/acme"))
     try:
         await adapter.search(req)
         assert (await adapter.quota()).remaining == Decimal("500")  # type: ignore[union-attr]
 
-        # Per-key 402 MUST NOT zero shared team balance
+        # Per-key 402 (even with credits_remaining=0) MUST NOT zero shared team balance
         with pytest.raises(ProviderOperationError) as key_exc:
             await adapter.search(req)
         assert adapter.quota_after_error(402, error=key_exc.value.error) is None
@@ -814,6 +873,21 @@ async def test_quota_after_error_distinguishes_per_key_team_and_unknown_402() ->
         assert team_snap.remaining == Decimal("0")
         assert team_snap.metadata["vendor_402"] is True
         assert team_snap.metadata["scope"] == "team"
+
+        # Succeeding Fetch/Search omitting credits_remaining never inherits stale 402 exhaustion
+        fetch_no_quota = await adapter.fetch(fetch_req)
+        assert adapter.quota_after_success(fetch_no_quota) is None
+        assert await adapter.quota() is None
+        search_no_quota = await adapter.search(req)
+        assert adapter.quota_after_success(search_no_quota) is None
+
+        # Per-response Fetch quota stays isolated even if a concurrent/later call hits team 402
+        fetch_with_quota = await adapter.fetch(fetch_req)
+        with pytest.raises(ProviderOperationError) as later_team_exc:
+            await adapter.search(req)
+        assert adapter.quota_after_error(402, error=later_team_exc.value.error) is not None
+        isolated = adapter.quota_after_success(fetch_with_quota)
+        assert isolated is not None and isolated.remaining == Decimal("420")
     finally:
         await client.aclose()
 
@@ -882,7 +956,9 @@ def test_parse_retry_after_edge_cases() -> None:
 # ------------------------------------ content capture & replay suppression
 
 
-async def test_content_capture_disabled_on_success_and_error_even_under_full_policy() -> None:
+async def test_content_capture_disabled_on_success_and_error_even_under_full_policy(
+    tmp_path: Path,
+) -> None:
     secret_query = "confidential-search-needle-991"
     secret_url = "https://x.com/confidential_handle_991"
     responses = iter(
@@ -946,6 +1022,50 @@ async def test_content_capture_disabled_on_success_and_error_even_under_full_pol
                 _SECRET,
             ):
                 assert needle not in blob
+
+        # 3. Sibling fallback span (Serper -> ScrapeCreators) scrubbed both in-batch and cross-batch
+        repo = await SQLiteRepository.open(tmp_path / "cross-batch.db")
+        try:
+            seeded = await seed_execution_project(repo)
+            exporter.clear()
+            sibling_needle = "sibling-fallback-query-needle-992"
+            with use_observability(rt):
+                bind_execution_attribution(seeded)
+                bind_trace_capture(full_policy)
+                with rt.span(TraceRootSpan.SEARCH, kind=SpanKindName.SERVER):
+                    with rt.span(
+                        TraceSpanName.PROVIDER, attributes={TraceAttribute.PROVIDER: "serper"}
+                    ) as serper_span:
+                        serper_span.add_event("polyweb.provider.request", {"query": sibling_needle})
+                    with rt.span(
+                        TraceSpanName.PROVIDER,
+                        attributes={TraceAttribute.PROVIDER: "scrapecreators"},
+                    ):
+                        pass
+            sibling_spans = exporter.get_finished_spans()
+            rows, skipped = SQLiteSpanExporter._render_rows(sibling_spans)
+            assert skipped == 0 and len(rows) == 3
+            assert sibling_needle not in json.dumps(rows)
+
+            # Cross-batch: earlier Serper span persisted in batch 1 is scrubbed when SC span exports
+            sql_exporter = SQLiteSpanExporter(repo.database_path)
+            serper_only = [
+                s
+                for s in sibling_spans
+                if (s.attributes or {}).get(TraceAttribute.PROVIDER) == "serper"
+            ]
+            rest = [s for s in sibling_spans if s not in serper_only]
+            sql_exporter.export(serper_only)
+            sql_exporter.export(rest)
+            sql_exporter.shutdown()
+            with sqlite3.connect(repo.database_path) as conn:
+                persisted = conn.execute(
+                    "SELECT input_text, output_json, attributes_json, events_json FROM trace_spans"
+                ).fetchall()
+            assert len(persisted) == 3
+            assert sibling_needle not in repr(persisted)
+        finally:
+            await repo.close()
 
         # Verify replay store suppresses both pinned and auto-routed ScrapeCreators responses
         replay = ResultReplayStore()

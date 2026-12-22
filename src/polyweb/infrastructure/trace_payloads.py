@@ -32,6 +32,7 @@ from polyweb.models.cache import CacheMode, ResponseCacheInfo
 from polyweb.models.contracts import (
     FetchRequest,
     FetchResponse,
+    RoutingMode,
     SearchRequest,
     SearchResponse,
     SearchResult,
@@ -80,6 +81,18 @@ def _request_targets_scrapecreators(request: SearchRequest | FetchRequest) -> bo
 def _request_disables_content_capture(request: SearchRequest | FetchRequest) -> bool:
     """Return whether trace/replay content capture must be disabled for ``request``."""
     return _request_is_zdr(request) or _request_targets_scrapecreators(request)
+
+
+def _request_could_route_to_scrapecreators(request: SearchRequest | FetchRequest) -> bool:
+    """Return whether ``request`` routing permits ScrapeCreators as a candidate."""
+    if _request_targets_scrapecreators(request):
+        return True
+    routing = request.routing
+    if routing.mode is RoutingMode.AUTO:
+        return True
+    if routing.mode is RoutingMode.PREFER and routing.allow_fallback:
+        return True
+    return bool(getattr(request, "fanout", False) and not routing.providers)
 
 
 def _response_targets_scrapecreators(response: SearchResponse | FetchResponse) -> bool:
@@ -488,6 +501,7 @@ __all__ = [
     "_annotate_root_error",
     "_operation_name",
     "_request_attributes",
+    "_request_could_route_to_scrapecreators",
     "_request_disables_content_capture",
     "_response_targets_scrapecreators",
     "_search_results_payload",

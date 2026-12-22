@@ -10,6 +10,7 @@ owns retries; the default runner executes a single physical attempt.
 
 from __future__ import annotations
 
+import weakref
 from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -26,6 +27,7 @@ from polyweb.adapters._scrapecreators_boundary import (
     build_scrapecreators_usage_and_gap,
     parse_scrapecreators_credit_balance,
     parse_scrapecreators_response,
+    payload_billing_details,
     scrapecreators_error,
     scrapecreators_payload_error,
     scrapecreators_redirect_error,
@@ -94,6 +96,7 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
         self._last_billing: ScrapeCreatorsBillingObservation | None = None
         self._last_quota: ScrapeCreatorsQuotaObservation | None = None
         self._last_quota_snapshot: QuotaSnapshot | None = None
+        self._fetch_quotas: dict[int, tuple[weakref.ref[FetchResponse], QuotaSnapshot]] = {}
 
     @property
     def name(self) -> str:
@@ -140,11 +143,29 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
             extensions={"timeout": timeout},
         )
 
+    def _bind_fetch_quota(self, response: FetchResponse, snapshot: QuotaSnapshot) -> None:
+        key = id(response)
+        self._fetch_quotas[key] = (weakref.ref(response), snapshot)
+        weakref.finalize(response, self._fetch_quotas.pop, key, None)
+
+    def _clear_stale_exhaustion(self) -> None:
+        if (
+            self._last_quota_snapshot is not None
+            and self._last_quota_snapshot.metadata.get("exhaustion") is True
+        ):
+            self._last_quota = None
+            self._last_quota_snapshot = None
+
     def _record_observations(self, parsed: ScrapeCreatorsParsedResponse) -> None:
         self._last_billing = parsed.billing
         if parsed.quota is None:
+            if parsed.error is None:
+                self._clear_stale_exhaustion()
             return
-        if parsed.error is not None and parsed.error.error.details.get("scope") == "unknown":
+        if parsed.error is not None and parsed.error.error.details.get("scope") not in {
+            "team",
+            "resource",
+        }:
             return
         self._last_quota = parsed.quota
         self._last_quota_snapshot = parsed.quota.to_quota_snapshot()
@@ -210,7 +231,7 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
                 "ScrapeCreators returned an invalid search response",
                 retryable=False,
                 status_code=parsed.status_code,
-                details={"scope": "upstream"},
+                details=payload_billing_details("upstream", parsed.billing),
             ) from None
 
         usage, usage_gap = build_scrapecreators_usage_and_gap(
@@ -264,7 +285,7 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
                 "ScrapeCreators returned an invalid fetch response",
                 retryable=False,
                 status_code=parsed.status_code,
-                details={"scope": "upstream"},
+                details=payload_billing_details("upstream", parsed.billing),
             ) from None
 
         usage, usage_gap = build_scrapecreators_usage_and_gap(
@@ -273,13 +294,16 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
             billing=parsed.billing,
             now=now,
         )
-        return FetchResponse(
+        response = FetchResponse(
             provider=self.name,
             document=normalized.document,
             usage=usage,
             usage_gap=usage_gap,
             provider_metadata=dict(normalized.provider_metadata),
         )
+        if parsed.quota is not None:
+            self._bind_fetch_quota(response, parsed.quota.to_quota_snapshot())
+        return response
 
     async def estimate_cost(self, request: SearchRequest | FetchRequest) -> CostEstimate:
         try:
@@ -308,10 +332,13 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
         return self._last_quota_snapshot
 
     def quota_after_success(self, response: SearchResponse | FetchResponse) -> QuotaSnapshot | None:
-        """Return the separated inline credit observation for a completed response."""
-        if isinstance(response, SearchResponse) and response.quota_snapshot is not None:
+        """Return the separated inline credit observation for ``response``, if present."""
+        if isinstance(response, SearchResponse):
             return response.quota_snapshot
-        return self._last_quota_snapshot
+        entry = self._fetch_quotas.get(id(response))
+        if entry is not None and entry[0]() is response:
+            return entry[1]
+        return None
 
     def quota_after_error(
         self,
