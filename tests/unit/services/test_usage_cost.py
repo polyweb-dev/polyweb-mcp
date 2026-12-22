@@ -316,3 +316,77 @@ def test_catalog_event_for_a_cost_estimate_operation_is_none() -> None:
         catalog_usage_event("firecrawl", UsageOperation.COST_ESTIMATE, AuthMode.KEYED, None, _AT)
         is None
     )
+
+
+def test_scrapecreators_decimal_estimates_and_actual_vs_estimated_usd() -> None:
+    from pydantic import AnyHttpUrl
+
+    from polyweb.configuration.provider_limits import scrapecreators_price_profile
+    from polyweb.models.contracts import SearchResponse
+    from polyweb.models.provider_options import (
+        FetchProviderOptions,
+        ScrapeCreatorsFetchOptions,
+    )
+    from polyweb.services.monitoring import resolve_response_usage
+
+    # Default Freelance ($0.00188/cr) — always ESTIMATED (native credits authoritative)
+    one_credit = _event("scrapecreators", "1", UnitKind.CREDIT)
+    twenty_six = _event("scrapecreators", "26", UnitKind.CREDIT, operation=UsageOperation.FETCH)
+    zero_credit = _event("scrapecreators", "0", UnitKind.CREDIT)
+    assert usage_cost(one_credit) == _estimated("0.00188")
+    assert usage_cost(twenty_six) == _estimated("0.04888")
+    assert usage_cost(zero_credit) == _estimated("0.00000")
+
+    # Business ($0.000994/cr) and explicit Enterprise pricing
+    biz = scrapecreators_price_profile("business")
+    ent = scrapecreators_price_profile("enterprise", enterprise_usd_per_credit="0.0005")
+    ent_unknown = scrapecreators_price_profile("enterprise")
+    assert usage_cost(one_credit, conversion_profile=biz) == _estimated("0.000994")
+    assert usage_cost(twenty_six, conversion_profile=biz) == _estimated("0.025844")
+    assert usage_cost(one_credit, conversion_profile=ent) == _estimated("0.0005")
+    assert usage_cost(one_credit, conversion_profile=ent_unknown) is None
+    assert usage_cost(zero_credit, conversion_profile=ent_unknown) == _estimated("0")
+
+    # Reported actual USD remains REPORTED, contrasting with ScrapeCreators ESTIMATED USD
+    actual_usd = usage_cost(_event("exa", "0.00188", UnitKind.USD))
+    est_usd = usage_cost(one_credit)
+    assert actual_usd is not None and actual_usd.source is CostSource.REPORTED
+    assert est_usd is not None and est_usd.source is CostSource.ESTIMATED
+    assert actual_usd.usd == est_usd.usd
+
+    # Catalog fallback and CREDIT usage_gap stay in CREDIT units (never mispriced as USD)
+    ig_req = FetchRequest(
+        url=AnyHttpUrl("https://www.instagram.com/p/ABC123/"),
+        provider_options=FetchProviderOptions(
+            scrapecreators=ScrapeCreatorsFetchOptions(resource="comments", include_replies=True)
+        ),
+    )
+    fallback = catalog_usage_event(
+        "scrapecreators", UsageOperation.FETCH, AuthMode.KEYED, ig_req, _AT
+    )
+    assert fallback is not None
+    assert (fallback.units, fallback.unit_kind, fallback.display_unit) == (
+        Decimal("15"),
+        UnitKind.CREDIT,
+        "credits",
+    )
+    assert usage_cost(fallback) == _estimated("0.02820")
+
+    gap_resp = SearchResponse(
+        query="q",
+        provider="scrapecreators",
+        results=[],
+        total_results=0,
+        usage=None,
+        usage_gap={
+            "reason": "missing-credits-charged",
+            "estimated": True,
+            "units": 25,
+            "currency": "CREDIT",
+        },
+    )
+    resolved_event, resolved_cost = resolve_response_usage(gap_resp, auth_mode=AuthMode.KEYED)
+    assert resolved_event is not None
+    assert resolved_event.unit_kind is UnitKind.CREDIT
+    assert resolved_event.units == Decimal("25")
+    assert resolved_cost == _estimated("0.04700")

@@ -78,9 +78,10 @@ from polyweb.persistence.fast_reads import (
 from polyweb.persistence.limit_ledger import (
     _MIN_UTC,
     _WINDOW_SECONDS,
+    SCRAPECREATORS_PROVIDER,
+    VENDOR_INLINE_SOURCE,
     _admission_values,
     _attribution_values,
-    _debited,
     _decimal,
     _instant,
     _load_tiers,
@@ -88,6 +89,8 @@ from polyweb.persistence.limit_ledger import (
     _text,
     is_expired_keenable_402,
     is_parallel_estimated_overage_pool,
+    pool_sync_generation_sync,
+    reconcile_pool_debit,
     safe_window_cutoff,
     safe_window_expires_at,
 )
@@ -192,6 +195,7 @@ class NativeCapacitySpec:
     base_daily_pool_id: str | None
     rate_windows: tuple[RateWindow, ...]
     evaluate: Callable[[NativePrecheckInputs], NativePrecheckResult]
+    credential_generation: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -868,6 +872,7 @@ def _resolve_scoped_native_pool_sync(
             native_unit=spec.default_native_unit,
             source="credential_scope",
             confidence=Confidence.UNKNOWN,
+            credential_generation=spec.credential_generation,
         ),
     )
 
@@ -1392,6 +1397,10 @@ def _evaluate_and_reserve_capacity(
         _check_strict_capacity_sync(conn, req.strict_spec, operation=req.operation, created=created)
     if native_admission is not None and core is not None:
         _check_native_funds_sync(conn, core, scoped_pool=scoped_pool)
+        if core.provider == SCRAPECREATORS_PROVIDER and core.pool_id is not None:
+            core = core.model_copy(
+                update={"sync_generation": pool_sync_generation_sync(conn, core.pool_id)}
+            )
     if core is not None:
         _insert_attempt_and_rates_sync(
             conn,
@@ -1462,7 +1471,9 @@ def pre_dispatch_sync(conn: sqlite3.Connection, req: PreDispatchRequest) -> PreD
 # ----------------------------------------------------- post-dispatch settlement
 
 
-def _finalize_debit_sync(conn: sqlite3.Connection, debit: LimitDebit, *, now: datetime) -> bool:
+def _finalize_debit_sync(
+    conn: sqlite3.Connection, debit: LimitDebit, *, now: datetime
+) -> tuple[bool, bool]:
     row = conn.execute(
         """
         SELECT state, pool_id, reserved_crd_text, grant_window_start, rate_reservations_json
@@ -1472,7 +1483,7 @@ def _finalize_debit_sync(conn: sqlite3.Connection, debit: LimitDebit, *, now: da
         (debit.attempt_id,),
     ).fetchone()
     if row is None or row["state"] != "reserved":
-        return False
+        return False, False
     raw_json = row["rate_reservations_json"]
     payload = _strict_spec_payload_of(raw_json)
     if payload is not None and debit.reason == "local_uncertain":
@@ -1484,7 +1495,7 @@ def _finalize_debit_sync(conn: sqlite3.Connection, debit: LimitDebit, *, now: da
     if pool_id is not None:
         pool_row = conn.execute(
             """
-            SELECT remaining_text, version, actual_spend_usd_text
+            SELECT remaining_text, version, actual_spend_usd_text, source, confidence
             FROM provider_native_pools
             WHERE pool_id = ?
             """,
@@ -1492,16 +1503,31 @@ def _finalize_debit_sync(conn: sqlite3.Connection, debit: LimitDebit, *, now: da
         ).fetchone()
         if pool_row is not None:
             old_native = _decimal(pool_row["remaining_text"])
-    new_native, overspend = _debited(old_native, debit)
+    pool_sync_gen = (
+        pool_sync_generation_sync(conn, pool_id) if debit.provider == SCRAPECREATORS_PROVIDER else 0
+    )
+    new_native, overspend, used_inline, stale_inline = reconcile_pool_debit(
+        provider=debit.provider,
+        old_native=old_native,
+        debit=debit,
+        pool_sync_generation=pool_sync_gen,
+        old_source=str(pool_row["source"]) if pool_row is not None else None,
+    )
     if pool_id is not None and pool_row is not None:
         actual_spend = pool_row["actual_spend_usd_text"]
         if debit.actual_usd is not None:
             current = _decimal(actual_spend) or Decimal("0")
             actual_spend = _text(current + debit.actual_usd)
+        source_val = str(pool_row["source"])
+        confidence_val = str(pool_row["confidence"])
+        if used_inline and source_val in ("declared", "credential_scope"):
+            source_val = VENDOR_INLINE_SOURCE
+            confidence_val = Confidence.OBSERVED.value
         conn.execute(
             """
             UPDATE provider_native_pools
-            SET remaining_text = ?, version = ?, observed_at = ?, actual_spend_usd_text = ?
+            SET remaining_text = ?, version = ?, observed_at = ?, actual_spend_usd_text = ?,
+                source = ?, confidence = ?
             WHERE pool_id = ?
             """,
             (
@@ -1509,6 +1535,8 @@ def _finalize_debit_sync(conn: sqlite3.Connection, debit: LimitDebit, *, now: da
                 int(pool_row["version"]) + 1,
                 _timestamp(now),
                 actual_spend,
+                source_val,
+                confidence_val,
                 pool_id,
             ),
         )
@@ -1529,6 +1557,15 @@ def _finalize_debit_sync(conn: sqlite3.Connection, debit: LimitDebit, *, now: da
         """,
         (raw_json, debit.attempt_id),
     )
+    detail: dict[str, Any] = {
+        "outcome": debit.outcome,
+        "charged_document": debit.charged_document,
+        "clamped": overspend is not None,
+        "overspend": _text(overspend),
+    }
+    if debit.provider == SCRAPECREATORS_PROVIDER:
+        detail["used_inline_remaining"] = used_inline
+        detail["stale_inline_discarded"] = stale_inline
     _insert_limit_event_sync(
         conn,
         LimitAuditEvent.model_construct(
@@ -1549,15 +1586,10 @@ def _finalize_debit_sync(conn: sqlite3.Connection, debit: LimitDebit, *, now: da
             actual_usd=debit.actual_usd,
             confidence=Confidence.OBSERVED,
             local_attempt_id=debit.attempt_id,
-            detail={
-                "outcome": debit.outcome,
-                "charged_document": debit.charged_document,
-                "clamped": overspend is not None,
-                "overspend": _text(overspend),
-            },
+            detail=detail,
         ),
     )
-    return True
+    return True, stale_inline
 
 
 def _settle_strict_sync(
@@ -1704,8 +1736,9 @@ def _insert_quota_savepoint_sync(conn: sqlite3.Connection, spec: QuotaWriteSpec)
 def settle_success_sync(conn: sqlite3.Connection, req: SettleSuccessRequest) -> None:
     """Finalize capacity, budget, dispatch resolution, and telemetry in one commit."""
 
+    stale_inline = False
     if req.debit is not None:
-        _finalize_debit_sync(conn, req.debit, now=req.now)
+        _, stale_inline = _finalize_debit_sync(conn, req.debit, now=req.now)
     elif req.strict_attempt_id is not None:
         _settle_strict_sync(conn, req.strict_attempt_id, outcome="completed")
 
@@ -1747,7 +1780,7 @@ def settle_success_sync(conn: sqlite3.Connection, req: SettleSuccessRequest) -> 
         _insert_usage_savepoint_sync(conn, req.usage)
     if req.health is not None:
         _insert_health_savepoint_sync(conn, req.health, req.health_credential_id)
-    if req.quota is not None:
+    if req.quota is not None and not stale_inline:
         _insert_quota_savepoint_sync(conn, req.quota)
 
 

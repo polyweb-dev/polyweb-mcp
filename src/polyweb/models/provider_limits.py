@@ -602,6 +602,7 @@ class LimitAdmission(ContractModel):
     request_id: str | None = None
     actor_type: ActorType | None = None
     actor_id: UUID | None = None
+    sync_generation: int | None = None
 
     @property
     def finalized(self) -> bool:
@@ -628,6 +629,8 @@ class LimitDebit(ContractModel):
     native_unit: UnitKind | None = None
     reason: str = "local_success"
     audit_source: str = "local"
+    observed_remaining: OptionalExactDecimal = None
+    sync_generation: int | None = None
 
 
 class LimitAuditEvent(ContractModel):

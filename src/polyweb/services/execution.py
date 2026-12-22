@@ -68,6 +68,7 @@ from polyweb.infrastructure.resilience import (
     set_retry_budget,
 )
 from polyweb.infrastructure.secrets import ProviderName
+from polyweb.infrastructure.singleflight import SingleFlightCoalescer
 from polyweb.infrastructure.trace_payloads import (
     _annotate_root,
     _operation_name,
@@ -244,7 +245,13 @@ from polyweb.services.execution_legs import (
     _provider_response_event as _provider_response_event,
 )
 from polyweb.services.execution_scope import execution_attribution
-from polyweb.services.limits_sync import LimitSyncService
+from polyweb.services.limits_sync import (
+    combined_sync_result,
+    group_credentials_by_pool,
+    make_scoped_sync_members,
+    sync_scoped_group,
+    visible_scoped_pool,
+)
 from polyweb.services.monitoring import (
     ProviderTiming,
     _adapter_auth_mode,
@@ -285,18 +292,7 @@ from polyweb.services.provider_runtime import (
 
 logger = logging.getLogger(__name__)
 _DEFAULT_EFFECTIVE_CONFIG_FOR_NAME = effective_config_for_name
-
-
-def _combined_sync_result(results: Sequence[SyncResult]) -> SyncResult:
-    """Fold per-credential syncs into the provider result: synced wins, then failed."""
-
-    for status in ("synced", "failed"):
-        matching = [result for result in results if result.status == status]
-        if matching:
-            return matching[0].model_copy(
-                update={"changed": any(result.changed for result in matching)}
-            )
-    return results[0]
+_combined_sync_result = combined_sync_result
 
 
 def _limit_operation(operation: UsageOperation) -> LimitOperation:
@@ -384,6 +380,7 @@ class ExecutionService:
         self._admission_locks: dict[UUID, asyncio.Lock] = {}
         self._quota_tasks: set[asyncio.Task[Any]] = set()
         self._quota_inflight: set[tuple[UUID, int]] = set()
+        self._sync_coalescer = SingleFlightCoalescer()
         self._owns_client = client is None
         self._cache_service = cache_service
         if cache_service is None and enable_cache:
@@ -411,6 +408,7 @@ class ExecutionService:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await self._sync_coalescer.aclose()
         cache = self._cache_service
         self._cache_service = None
         if cache is not None:
@@ -463,68 +461,9 @@ class ExecutionService:
 
         self._adapter_cache.retire_credentials(credential_ids)
 
-    async def sync_system_limits(self, provider: str, now: datetime) -> SyncResult:
-        """Refresh one provider's native usage through active vault credentials.
-
-        Each credential syncs under its own observation scope with the cached
-        adapter its executions lease, so local ledgers and vendor-header
-        counters carry over. The installation-wide card projects those scoped
-        observations. ``no_credential`` names a provider without an active
-        vault credential whose secret material loads.
-        """
-
-        if self._closed or self._limits is None:
-            return _sync_skipped(provider, now, "no_limit_service")
-        try:
-            credentials = await self._credentials.system_materials(provider)
-        except (CredentialStorageUnavailable, ProjectStorageUnavailable):
-            return _sync_skipped(provider, now, "credential_store_unavailable")
-        if not credentials:
-            return _sync_skipped(provider, now, "no_credential")
-        results = [await self._sync_credential_limits(item, now) for item in credentials]
-        return _combined_sync_result(results)
-
-    async def _sync_credential_limits(
-        self, credential: ResolvedCredential, now: datetime
-    ) -> SyncResult:
-        """Run one scoped usage sync with the credential's leased adapter."""
-
-        try:
-            config = await effective_config_for_name(
-                self._repository, credential.provider_type, strict=True
-            )
-            lease = await self._lease_adapter(credential, config)
-        except Exception:
-            logger.warning("limit sync could not build a credential adapter")
-            return SyncResult(
-                provider=credential.provider_type,
-                status="failed",
-                observed_at=now,
-                error_code="adapter_unavailable",
-            )
-        try:
-            adapter = lease.adapter
-            scope = ProviderObservationScope(
-                credential_id=credential.credential_id,
-                upstream_pool_id=await self._observation_upstream_pool(credential.credential_id),
-                credential_generation=credential.generation,
-            )
-            sync = LimitSyncService(
-                self._repository.limits,
-                self._limits,
-                lambda: [adapter],
-                scope=scope,
-                quota_repository=self._repository,
-            )
-            return await sync.sync_provider(credential.provider_type, now)
-        finally:
-            lease.release()
-
-    async def sync_vault_key_limits(
-        self, provider: str, credential_id: UUID, now: datetime
-    ) -> SyncResult:
-        """Poll one previously authorized vault key without changing it."""
-
+    async def _sync_materials(
+        self, provider: str, now: datetime, *, credential_id: UUID | None = None
+    ) -> list[ResolvedCredential] | SyncResult:
         if self._closed or self._limits is None:
             return _sync_skipped(provider, now, "no_limit_service")
         try:
@@ -533,9 +472,68 @@ class ExecutionService:
             )
         except (CredentialStorageUnavailable, ProjectStorageUnavailable):
             return _sync_skipped(provider, now, "credential_store_unavailable")
-        if not credentials:
-            return _sync_skipped(provider, now, "no_credential")
-        return await self._sync_credential_limits(credentials[0], now)
+        return list(credentials) if credentials else _sync_skipped(provider, now, "no_credential")
+
+    async def sync_system_limits(self, provider: str, now: datetime) -> SyncResult:
+        """Refresh one provider's native usage through active vault credentials."""
+
+        materials = await self._sync_materials(provider, now)
+        if isinstance(materials, SyncResult):
+            return materials
+        groups = await group_credentials_by_pool(
+            materials,
+            resolve_pool_id=lambda item: self._observation_upstream_pool(item.credential_id),
+            credential_id_of=lambda item: item.credential_id,
+        )
+        results = [
+            await self._sync_credential_group(provider, members, pool_id, now)
+            for pool_id, members in groups
+        ]
+        return combined_sync_result(results)
+
+    async def _lease_for_sync(self, cred: ResolvedCredential) -> Any:
+        cfg = await effective_config_for_name(self._repository, cred.provider_type, strict=True)
+        return await self._lease_adapter(cred, cfg)
+
+    async def _sync_credential_group(
+        self,
+        provider: str,
+        credentials: Sequence[ResolvedCredential],
+        upstream_pool_id: UUID | None,
+        now: datetime,
+    ) -> SyncResult:
+        """Run one single-flight claimed sync across a team's eligible sibling keys."""
+
+        assert self._limits is not None
+        return await sync_scoped_group(
+            repository=self._repository.limits,
+            limits=self._limits,
+            provider=provider,
+            members=make_scoped_sync_members(credentials, self._lease_for_sync),
+            upstream_pool_id=upstream_pool_id,
+            now=now,
+            coalescer=self._sync_coalescer,
+            quota_repository=self._repository,
+            retire_adapters=self.retire_credential_adapters,
+        )
+
+    async def _sync_credential_limits(
+        self, credential: ResolvedCredential, now: datetime
+    ) -> SyncResult:
+        pool_id = await self._observation_upstream_pool(credential.credential_id)
+        return await self._sync_credential_group(
+            credential.provider_type, [credential], pool_id, now
+        )
+
+    async def sync_vault_key_limits(
+        self, provider: str, credential_id: UUID, now: datetime
+    ) -> SyncResult:
+        """Poll one previously authorized vault key without changing it."""
+
+        materials = await self._sync_materials(provider, now, credential_id=credential_id)
+        if isinstance(materials, SyncResult):
+            return materials
+        return await self._sync_credential_limits(materials[0], now)
 
     async def _vault_usage_credentials(self, provider: str) -> list[UsagePollingCredential]:
         async with self._repository.session() as session:
@@ -563,6 +561,7 @@ class ExecutionService:
             for item in await self._vault_usage_credentials(provider)
             if item.owner_user_id == owner_id
         ]
+        identities = await self._repository.limits.observation_identities(provider)
         results = []
         for item in credentials:
             credential = item.credential
@@ -572,13 +571,13 @@ class ExecutionService:
                 upstream_pool_id=await self._observation_upstream_pool(credential.id),
                 credential_generation=credential.generation,
             )
-            pool = (
+            pool = visible_scoped_pool(
                 await self._repository.limits.get_pool(scope.native_pool_id(base))
                 if base is not None
-                else None
+                else None,
+                scope,
+                identities,
             )
-            if pool is not None and pool.credential_generation != credential.generation:
-                pool = None
             results.append(
                 VaultKeyUsage(
                     key_id=credential.id,

@@ -87,3 +87,43 @@ async def test_run_polls_across_timeouts_and_recovers_from_tick_errors(
     assert observed_times == [base, base + timedelta(seconds=60)]
     assert wait_calls == 2
     assert "limit sync tick failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_sync_credentials_coalesces_by_team_and_falls_back_on_key_error() -> None:
+    from polyweb.services.limits_sync import sync_credentials_coalesced
+
+    now = datetime(2026, 4, 1, 12, 0, tzinfo=UTC)
+    creds = [
+        ("k-alpha-1", "team-alpha"),
+        ("k-alpha-2", "team-alpha"),
+        ("k-beta-1", "team-beta"),
+        ("k-beta-2", "team-beta"),
+        ("k-unpooled-1", None),
+        ("k-unpooled-2", None),
+    ]
+    polled: list[str] = []
+
+    async def sync_one(item: tuple[str, str | None]) -> SyncResult:
+        cid, _ = item
+        polled.append(cid)
+        if cid == "k-beta-1":
+            return SyncResult(
+                provider="scrapecreators",
+                status="failed",
+                observed_at=now,
+                error_code="invalid_api_key",
+            )
+        return SyncResult(provider="scrapecreators", status="synced", observed_at=now)
+
+    results = await sync_credentials_coalesced(
+        creds,
+        resolve_pool_id=lambda item: asyncio.sleep(0, result=item[1]),
+        credential_id_of=lambda item: item[0],
+        sync_one=sync_one,
+    )
+    # Team alpha: 1 poll (k-alpha-2 skipped); Team beta: k-beta-1 failed with key error -> k-beta-2;
+    # Unpooled keys: independent polls (never grouped).
+    assert polled == ["k-alpha-1", "k-beta-1", "k-beta-2", "k-unpooled-1", "k-unpooled-2"]
+    assert len(results) == 4
+    assert all(r.status == "synced" for r in results)
