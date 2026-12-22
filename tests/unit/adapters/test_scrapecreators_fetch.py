@@ -26,6 +26,8 @@ from polyweb.adapters._scrapecreators_support import (
     safe_public_http_url,
 )
 from polyweb.adapters.registry import adapter_factory
+from polyweb.adapters.scrapecreators import ScrapeCreatorsAdapter
+from polyweb.configuration.provider_config import get_provider_configs
 from polyweb.models.contracts import FetchRequest
 from polyweb.models.provider_names import ProviderName
 from polyweb.models.scrapecreators import (
@@ -994,9 +996,10 @@ def test_normalizer_cursors_errors_and_disabled_provider_registration() -> None:
             == "https://www.facebook.com/acme"
         )
 
-    # Delivery 05 boundary: ScrapeCreators stays unregistered and disabled
-    assert "scrapecreators" not in {p.value for p in ProviderName}
-    assert adapter_factory("scrapecreators") is None
+    # Delivery 05: ScrapeCreators is registered in ProviderName/adapter_factory, disabled by default
+    assert ProviderName.SCRAPECREATORS.value in {p.value for p in ProviderName}
+    assert adapter_factory("scrapecreators") is ScrapeCreatorsAdapter
+    assert get_provider_configs()[ProviderName.SCRAPECREATORS].enabled is False
 
 
 def test_normalizer_renders_link_in_bio_audience_collection_and_items() -> None:
