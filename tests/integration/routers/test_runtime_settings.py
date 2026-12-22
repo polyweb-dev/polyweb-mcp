@@ -36,6 +36,7 @@ CANONICAL_ALPHA_ORDER = [
     "firecrawl",
     "keenable",
     "parallel",
+    "scrapecreators",
     "serper",
     "tavily",
     "tinyfish",
@@ -64,9 +65,12 @@ async def test_fresh_database_has_today_defaults_and_alphabetical_tie_break(
         assert providers.status_code == 200
         body = providers.json()
         assert [item["provider_id"] for item in body] == CANONICAL_ALPHA_ORDER
-        assert all(item["enabled"] is True and "priority" not in item for item in body)
-        assert all(item["enable_mask"] == 7 for item in body)
+        assert all("priority" not in item for item in body)
         for item in body:
+            expected_enabled = item["provider_id"] != "scrapecreators"
+            expected_enable_mask = 6 if item["provider_id"] == "scrapecreators" else 7
+            assert item["enabled"] is expected_enabled
+            assert item["enable_mask"] == expected_enable_mask
             expected_support = 3 if item["provider_id"] == "brave" else 7
             assert item["support_mask"] == expected_support
         assert all(item["circuit_breaker"]["state"] == "closed" for item in body)

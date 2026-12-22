@@ -26,6 +26,8 @@ from polyweb.adapters._scrapecreators_support import (
     extract_next_cursor,
 )
 from polyweb.adapters.registry import adapter_factory
+from polyweb.adapters.scrapecreators import ScrapeCreatorsAdapter
+from polyweb.configuration.provider_config import get_provider_configs
 from polyweb.models.contracts import SearchRequest
 from polyweb.models.provider_names import ProviderName
 from polyweb.models.scrapecreators import (
@@ -1717,7 +1719,8 @@ def test_search_normalizer_edge_cases_dedup_invalid_urls_caps_errors_and_sanitiz
         "See (http://127.0.0.1) and (https://en.wikipedia.org/wiki/Python_(lang))."
     ) == ("See ([REDACTED]) and (https://en.wikipedia.org/wiki/Python_(lang)).")
 
-    # 7. All 40 GET Search routes have collection specs & Delivery 05 stays disabled
+    # 7. All 40 GET Search routes exist; Delivery 05 registers ScrapeCreators disabled by default
     assert len(SEARCH_ROUTES) == 40
-    assert "scrapecreators" not in {p.value for p in ProviderName}
-    assert adapter_factory("scrapecreators") is None
+    assert ProviderName.SCRAPECREATORS.value in {p.value for p in ProviderName}
+    assert adapter_factory("scrapecreators") is ScrapeCreatorsAdapter
+    assert get_provider_configs()[ProviderName.SCRAPECREATORS].enabled is False

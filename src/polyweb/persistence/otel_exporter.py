@@ -45,6 +45,7 @@ from polyweb.models.observability import (
     TraceStatusCode,
     trace_outcome_for,
 )
+from polyweb.models.provider_names import ProviderName
 from polyweb.persistence.database_migrations import absolute_database_path
 from polyweb.persistence.sqlite_fast import active_fast_executor
 from polyweb.persistence.trace_policy import METADATA_ONLY_POLICY, apply_trace_policy
@@ -521,6 +522,92 @@ def _capture_decision(span: ReadableSpan) -> bool:
     return attributes.get(TraceAttribute.CAPTURE_PAYLOAD) is True
 
 
+def _span_suppresses_trace(span: ReadableSpan) -> bool:
+    """Return whether ``span`` mandates metadata-only storage for its entire trace."""
+
+    attributes = span.attributes or {}
+    provider = attributes.get(TraceAttribute.PROVIDER)
+    return attributes.get(TraceAttribute.CAPTURE_PAYLOAD) is False or (
+        isinstance(provider, str) and provider == ProviderName.SCRAPECREATORS.value
+    )
+
+
+def _suppressed_trace_ids(spans: Sequence[ReadableSpan]) -> frozenset[int]:
+    return frozenset(span.context.trace_id for span in spans if _span_suppresses_trace(span))
+
+
+def _scrapecreators_trace_ids(spans: Sequence[ReadableSpan]) -> frozenset[str]:
+    sc_id = ProviderName.SCRAPECREATORS.value
+    return frozenset(
+        format(span.context.trace_id, "032x")
+        for span in spans
+        if (span.attributes or {}).get(TraceAttribute.PROVIDER) == sc_id
+    )
+
+
+def _scrub_attr_payloads(raw_attrs_json: str) -> str:
+    attrs = json.loads(raw_attrs_json)
+    if not isinstance(attrs, dict):
+        return "{}"
+    safe = {str(k): v for k, v in attrs.items() if str(k) not in _CONTENT_ATTRIBUTES}
+    return json.dumps(safe, separators=(",", ":"), allow_nan=False, default=str)
+
+
+def _scrub_event_payloads(raw_events_json: str) -> str:
+    events = json.loads(raw_events_json)
+    if not isinstance(events, list):
+        return "[]"
+    scrubbed = [
+        {
+            **event,
+            "attributes": {
+                str(k): v
+                for k, v in (event.get("attributes") or {}).items()
+                if str(k) in TRACE_SAFE_EVENT_ATTRIBUTES
+            },
+        }
+        for event in events
+        if isinstance(event, dict)
+    ]
+    return json.dumps(scrubbed, separators=(",", ":"), allow_nan=False, default=str)
+
+
+def _scrub_prior_trace_rows(
+    connection: sqlite3.Connection, trace_ids: frozenset[str], written_span_ids: set[str]
+) -> None:
+    """Scrub sibling spans already persisted in an earlier batch for a suppressed trace."""
+
+    if not trace_ids:
+        return
+    placeholders = ",".join("?" for _ in trace_ids)
+    prior = connection.execute(
+        "SELECT span_id, attributes_json, events_json FROM trace_spans "
+        f"WHERE trace_id IN ({placeholders})",
+        tuple(trace_ids),
+    ).fetchall()
+    updates = [
+        (_scrub_attr_payloads(attrs_json), _scrub_event_payloads(events_json), span_id)
+        for span_id, attrs_json, events_json in prior
+        if span_id not in written_span_ids
+    ]
+    if updates:
+        connection.executemany(
+            "UPDATE trace_spans SET input_text = NULL, output_json = NULL, "
+            "attributes_json = ?, events_json = ? WHERE span_id = ?",
+            updates,
+        )
+
+
+def _write_rows_and_scrub(
+    connection: sqlite3.Connection,
+    rows: Sequence[dict[str, Any]],
+    scrub_traces: frozenset[str],
+) -> None:
+    connection.executemany(_INSERT, rows)
+    if scrub_traces:
+        _scrub_prior_trace_rows(connection, scrub_traces, {r["span_id"] for r in rows})
+
+
 class SQLiteSpanExporter(SpanExporter):
     """Persist finished spans into the local ``trace_spans`` table.
 
@@ -600,7 +687,7 @@ class SQLiteSpanExporter(SpanExporter):
                 logger.warning("trace export skipped %d unattributed span(s)", skipped)
             if not rows:
                 return SpanExportResult.SUCCESS
-            self._persist_rows(rows)
+            self._persist_rows(rows, scrub_traces=_scrapecreators_trace_ids(spans))
         except Exception as error:
             logger.warning(
                 "trace export failed for %d span(s): %s",
@@ -620,11 +707,12 @@ class SQLiteSpanExporter(SpanExporter):
             executor = active_fast_executor(self._database)
             if executor is not None:
                 try:
+                    scrub_traces = _scrapecreators_trace_ids(spans)
 
                     def _render_and_write(conn: sqlite3.Connection) -> int:
                         rows, skipped = self._render_rows(spans)
                         if rows:
-                            conn.executemany(_INSERT, rows)
+                            _write_rows_and_scrub(conn, rows, scrub_traces)
                         return skipped
 
                     skipped = await executor.write_tx(_render_and_write)
@@ -645,11 +733,13 @@ class SQLiteSpanExporter(SpanExporter):
 
     @staticmethod
     def _render_rows(spans: Sequence[ReadableSpan]) -> tuple[list[dict[str, Any]], int]:
+        suppressed = _suppressed_trace_ids(spans)
         if span_record is _DEFAULT_SPAN_RECORD and _record_rows is _DEFAULT_RECORD_ROWS:
             rows: list[dict[str, Any]] = []
             skipped = 0
             for span in spans:
-                row = _span_row_direct(span, captures_payload=_capture_decision(span))
+                captures = _capture_decision(span) and span.context.trace_id not in suppressed
+                row = _span_row_direct(span, captures_payload=captures)
                 if row is None:
                     skipped += 1
                 else:
@@ -658,28 +748,40 @@ class SQLiteSpanExporter(SpanExporter):
         retained: list[TraceSpanRecord] = []
         skipped = 0
         for span in spans:
-            captures_payload = _capture_decision(span)
+            captures = _capture_decision(span) and span.context.trace_id not in suppressed
             record = span_record(span)
             if record.project_id is None or record.actor_type is None or record.actor_id is None:
                 skipped += 1
                 continue
             retained.append(
-                record if captures_payload else apply_trace_policy(record, METADATA_ONLY_POLICY)
+                record if captures else apply_trace_policy(record, METADATA_ONLY_POLICY)
             )
         return _record_rows(retained), skipped
 
-    def _persist_rows(self, rows: Sequence[dict[str, Any]]) -> None:
+    def _persist_rows(
+        self,
+        rows: Sequence[dict[str, Any]],
+        *,
+        scrub_traces: frozenset[str] = frozenset(),
+    ) -> None:
         if _write_rows is _DEFAULT_WRITE_ROWS:
             executor = active_fast_executor(self._database)
             if executor is not None:
                 try:
-                    executor.write_tx_sync(lambda conn: conn.executemany(_INSERT, rows))
+                    executor.write_tx_sync(
+                        lambda conn: _write_rows_and_scrub(conn, rows, scrub_traces)
+                    )
                     return
                 except RuntimeError:
                     pass
         with self._lock:
             try:
-                _write_rows(self._connection_locked(), rows)
+                conn = self._connection_locked()
+                if _write_rows is _DEFAULT_WRITE_ROWS and scrub_traces:
+                    _write_rows_and_scrub(conn, rows, scrub_traces)
+                    conn.commit()
+                else:
+                    _write_rows(conn, rows)
             except BaseException:
                 # Discard the failed transaction before another batch can
                 # use this connection and commit any of its partial rows.

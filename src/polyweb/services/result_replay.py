@@ -15,7 +15,10 @@ from uuid import UUID
 from pydantic import TypeAdapter
 
 from polyweb.configuration.config import Settings
-from polyweb.infrastructure.trace_payloads import _request_is_zdr
+from polyweb.infrastructure.trace_payloads import (
+    _request_disables_content_capture,
+    _response_targets_scrapecreators,
+)
 from polyweb.models import contracts as ct
 from polyweb.models import result_replay as rr
 from polyweb.models.projects import PermissionAction, ProjectContext, ProjectTracePolicy
@@ -72,7 +75,11 @@ def should_suppress_replay(
     policy: ProjectTracePolicy | None = None,
     capture: bool = True,
 ) -> bool:
-    if not capture or _request_is_zdr(req) or (policy is not None and not policy.captures_payload):
+    if (
+        not capture
+        or _request_disables_content_capture(req)
+        or (policy is not None and not policy.captures_payload)
+    ):
         return True
     if isinstance(req, ct.SearchRequest):
         e = req.provider_options.exa if req.provider_options else None
@@ -171,6 +178,8 @@ class ResultReplayStore:
         fallback_id: str | None = None,
     ) -> bool:
         if should_suppress_replay(req, policy=policy, capture=capture):
+            return False
+        if _response_targets_scrapecreators(resp):
             return False
         rid = (resp.usage.request_id if resp.usage else None) or fallback_id
         return bool(rid) and self.record(project_id=pid, request_id=rid, response=resp)

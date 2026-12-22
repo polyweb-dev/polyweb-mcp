@@ -32,6 +32,7 @@ from polyweb.models.cache import CacheMode, ResponseCacheInfo
 from polyweb.models.contracts import (
     FetchRequest,
     FetchResponse,
+    RoutingMode,
     SearchRequest,
     SearchResponse,
     SearchResult,
@@ -42,6 +43,7 @@ from polyweb.models.observability import (
     TraceSearchResult,
     sanitize_cache_code,
 )
+from polyweb.models.provider_names import ProviderName
 
 type _Billing = tuple[bool | None, str | None]
 _INLINE_SECRET_RE = re.compile(
@@ -66,6 +68,40 @@ def _request_is_zdr(request: SearchRequest | FetchRequest) -> bool:
     fc_s = request.provider_options.firecrawl if request.provider_options else None
     z = bool(fc_s and fc_s.scrape_options and fc_s.scrape_options.zero_data_retention)
     return z or bool(fc_s and fc_s.enterprise and "zdr" in fc_s.enterprise)
+
+
+def _request_targets_scrapecreators(request: SearchRequest | FetchRequest) -> bool:
+    sc_id = ProviderName.SCRAPECREATORS.value
+    if sc_id in request.routing.providers:
+        return True
+    opts = request.provider_options
+    return opts is not None and opts.scrapecreators is not None
+
+
+def _request_disables_content_capture(request: SearchRequest | FetchRequest) -> bool:
+    """Return whether trace/replay content capture must be disabled for ``request``."""
+    return _request_is_zdr(request) or _request_targets_scrapecreators(request)
+
+
+def _request_could_route_to_scrapecreators(request: SearchRequest | FetchRequest) -> bool:
+    """Return whether ``request`` routing permits ScrapeCreators as a candidate."""
+    if _request_targets_scrapecreators(request):
+        return True
+    routing = request.routing
+    if routing.mode is RoutingMode.AUTO:
+        return True
+    if routing.mode is RoutingMode.PREFER and routing.allow_fallback:
+        return True
+    return bool(getattr(request, "fanout", False) and not routing.providers)
+
+
+def _response_targets_scrapecreators(response: SearchResponse | FetchResponse) -> bool:
+    sc_id = ProviderName.SCRAPECREATORS.value
+    if response.provider == sc_id:
+        return True
+    if isinstance(response, SearchResponse) and sc_id in response.participating_providers:
+        return True
+    return any(item.provider == sc_id for item in response.waterfall)
 
 
 def _routing_attributes(request: SearchRequest | FetchRequest) -> dict[str, object]:
@@ -229,7 +265,11 @@ def _annotate_root_error(
     attrs: dict[str, object] = {k: v for k, v in raw.items() if v is not None}
     if request is not None:
         attrs.update(_request_attributes(request))
-        if _should_project_payload(obs) and not _request_is_zdr(request):
+        if (
+            _should_project_payload(obs)
+            and not _request_disables_content_capture(request)
+            and prov != ProviderName.SCRAPECREATORS.value
+        ):
             s = isinstance(request, SearchRequest)
             k, v = (ta.REQUEST_QUERY, request.query) if s else (ta.REQUEST_URL, str(request.url))
             attrs.update({k: v, **_opt_attrs(request)})
@@ -274,7 +314,7 @@ def _annotate_cache_miss_root(
     if (
         _should_project_payload(observability)
         and cache_hit_tier != "bypass"
-        and not _request_is_zdr(request)
+        and not _request_disables_content_capture(request)
     ):
         if isinstance(request, SearchRequest):
             attributes[TraceAttribute.REQUEST_QUERY] = request.query
@@ -402,7 +442,11 @@ def _annotate_search_root(
         **_cache_root_attributes(response, request),
         **_response_billing_attributes(response),
     }
-    if _should_project_payload(observability) and not _request_is_zdr(request):
+    if (
+        _should_project_payload(observability)
+        and not _request_disables_content_capture(request)
+        and not _response_targets_scrapecreators(response)
+    ):
         output_dict: dict[str, object] = {
             "kind": "search_results",
             "query": response.query,
@@ -430,7 +474,11 @@ def _annotate_fetch_root(
         **_cache_root_attributes(response, request),
         **_response_billing_attributes(response),
     }
-    if _should_project_payload(observability) and not _request_is_zdr(request):
+    if (
+        _should_project_payload(observability)
+        and not _request_disables_content_capture(request)
+        and not _response_targets_scrapecreators(response)
+    ):
         document = response.document
         output_dict: dict[str, object] = {
             "kind": "fetch_document",
@@ -453,6 +501,9 @@ __all__ = [
     "_annotate_root_error",
     "_operation_name",
     "_request_attributes",
+    "_request_could_route_to_scrapecreators",
+    "_request_disables_content_capture",
+    "_response_targets_scrapecreators",
     "_search_results_payload",
     "resolve_failure_billed",
 ]

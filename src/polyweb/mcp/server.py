@@ -61,7 +61,7 @@ from polyweb.infrastructure.trace_payloads import (
     _annotate_root,
     _annotate_root_error,
     _request_attributes,
-    _request_is_zdr,
+    _request_disables_content_capture,
 )
 from polyweb.mcp import tool_errors as te
 from polyweb.mcp.auth import (
@@ -120,6 +120,7 @@ from polyweb.services.provider_limits import ProviderLimitsService
 from polyweb.services.provider_runtime import (
     clear_config_cache,
     initialize_provider_configs,
+    suppress_capture_if_scrapecreators_eligible,
 )
 from polyweb.services.rate_attempt_purge import RateAttemptPurgeService
 from polyweb.services.search_size_caps import cap_search_response
@@ -302,6 +303,7 @@ async def _tool_root(
     attribution: ExecutionAttribution,
     trace_policy: ProjectTracePolicy,
     request: SearchRequest | FetchRequest | None = None,
+    repository: SQLiteRepository | None = None,
 ) -> AsyncGenerator[None, None]:
     """Open one SERVER root around a tool body.
 
@@ -316,13 +318,15 @@ async def _tool_root(
 
     with use_observability(observability):
         bind_execution_attribution(attribution)
-        zdr = request is not None and _request_is_zdr(request)
-        bind_trace_capture(_ZDR if zdr else trace_policy)
+        no_capture = request is not None and _request_disables_content_capture(request)
+        bind_trace_capture(_ZDR if no_capture else trace_policy)
         try:
             with observability.span(name, kind=SpanKindName.SERVER, attributes=attributes):
                 try:
                     yield
                 except BaseException as error:
+                    if request is not None:
+                        await suppress_capture_if_scrapecreators_eligible(repository, request)
                     _annotate_tool_error(observability, request, error)
                     raise
         finally:
@@ -677,6 +681,7 @@ async def _tool_body(
             attribution=attribution,
             trace_policy=trace_policy,
             request=request,
+            repository=state.get("repository"),
         ):
             trace_id = observability.current_trace_id()
             if forwarder is not None:

@@ -71,6 +71,9 @@ REAL_CAPABILITIES: dict[str, ProviderCapabilities] = {
     "firecrawl": ProviderCapabilities(search=True, fetch=True, cost_estimate=True, quota=True),
     "keenable": ProviderCapabilities(search=True, fetch=True, cost_estimate=True, quota=False),
     "parallel": ProviderCapabilities(search=True, fetch=True, cost_estimate=True),
+    "scrapecreators": ProviderCapabilities(
+        search=True, fetch=True, cost_estimate=True, quota=False
+    ),
     "serper": ProviderCapabilities(search=True, fetch=True, cost_estimate=True, quota=False),
     "tavily": ProviderCapabilities(search=True, fetch=True, cost_estimate=True, quota=True),
     "tinyfish": ProviderCapabilities(search=True, fetch=True, cost_estimate=True, quota=False),
