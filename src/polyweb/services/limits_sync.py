@@ -20,6 +20,7 @@ import contextlib
 import logging
 import os
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -217,6 +218,7 @@ async def sync_scoped_group(
     retire_adapters: Callable[[set[UUID]], None] | None = None,
     interval_seconds: int | None = None,
     owner: str | None = None,
+    acquire_slot: Callable[[], AbstractAsyncContextManager[Any]] | None = None,
 ) -> SyncResult:
     """Coalesce and execute one claimed sync across a team's eligible sibling keys.
 
@@ -245,6 +247,7 @@ async def sync_scoped_group(
             retire_adapters=retire_adapters,
             interval_seconds=interval_seconds,
             owner=owner,
+            acquire_slot=acquire_slot,
         )
 
     result, _ = await coalescer.do(flight_key, _run_flight)
@@ -314,6 +317,7 @@ async def _try_member_snapshot(
     *,
     provider: str,
     now: datetime,
+    acquire_slot: Callable[[], AbstractAsyncContextManager[Any]] | None = None,
 ) -> tuple[str, NativeUsageSnapshot | None, ProviderAdapter | None, Exception | None, Any]:
     """Lease one candidate adapter and read its usage snapshot without completing the claim."""
 
@@ -336,7 +340,11 @@ async def _try_member_snapshot(
             credential_generation=member.credential_generation,
         )
         try:
-            snapshot = await snapshot_reader(request)
+            if acquire_slot is not None:
+                async with acquire_slot():
+                    snapshot = await snapshot_reader(request)
+            else:
+                snapshot = await snapshot_reader(request)
         except Exception as exc:
             return ("poll_error", None, None, exc, None)
         if snapshot is None:
@@ -395,6 +403,7 @@ async def _execute_scoped_group_flight(
     retire_adapters: Callable[[set[UUID]], None] | None,
     interval_seconds: int | None,
     owner: str | None,
+    acquire_slot: Callable[[], AbstractAsyncContextManager[Any]] | None = None,
 ) -> SyncResult:
     interval = interval_seconds or _sync_interval_seconds()
     lease_floor = (
@@ -427,6 +436,7 @@ async def _execute_scoped_group_flight(
             now=now,
             interval=interval,
             retire_adapters=retire_adapters,
+            acquire_slot=acquire_slot,
         )
     except asyncio.CancelledError:
         with contextlib.suppress(Exception):
@@ -472,10 +482,11 @@ async def _poll_claimed_members(
     now: datetime,
     interval: int,
     retire_adapters: Callable[[set[UUID]], None] | None,
+    acquire_slot: Callable[[], AbstractAsyncContextManager[Any]] | None = None,
 ) -> SyncResult:
     for idx, member in enumerate(members):
         kind, snapshot, adapter, error, lease = await _try_member_snapshot(
-            member, provider=provider, now=now
+            member, provider=provider, now=now, acquire_slot=acquire_slot
         )
         if kind == "ok":
             assert snapshot is not None and adapter is not None and lease is not None
@@ -606,11 +617,13 @@ class LimitSyncService:
         scope: ProviderObservationScope | None = None,
         quota_repository: SQLiteRepository | None = None,
         credential_sync: CredentialSync | None = None,
+        acquire_slot: Callable[[str], AbstractAsyncContextManager[Any]] | None = None,
     ) -> None:
         self._repository = repository
         self._limits = limits
         self._adapters = adapters
         self._credential_sync = credential_sync
+        self._acquire_slot = acquire_slot
         self._clock = clock or _utc_now
         self._interval = interval_seconds or _sync_interval_seconds()
         self._owner = owner or f"sync-{os.getpid()}"
@@ -752,7 +765,11 @@ class LimitSyncService:
                 reason="no_usage_endpoint",
             )
         try:
-            snapshot = await snapshot_reader(request)
+            if self._acquire_slot is not None:
+                async with self._acquire_slot(provider):
+                    snapshot = await snapshot_reader(request)
+            else:
+                snapshot = await snapshot_reader(request)
         except Exception as error:
             return await self._record_failure(provider, now, error)
         if snapshot is None:

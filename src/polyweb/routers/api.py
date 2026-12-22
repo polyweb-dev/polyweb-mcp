@@ -896,8 +896,22 @@ async def _start_limits(
         result: SyncResult = await execution.sync_system_limits(provider, now)
         return result
 
+    @asynccontextmanager
+    async def _noop_slot() -> AsyncGenerator[None, None]:
+        yield
+
+    def _acquire_sync_slot(provider: str) -> Any:
+        execution = getattr(app.state, "execution", None)
+        if execution is None:
+            return _noop_slot()
+        return execution.provider_concurrency_slot(provider)
+
     app.state.limits_sync = LimitSyncService(
-        repo.limits, limits, lambda: routes, credential_sync=sync_system_credentials
+        repo.limits,
+        limits,
+        lambda: routes,
+        credential_sync=sync_system_credentials,
+        acquire_slot=_acquire_sync_slot,
     )
     purger = RateAttemptPurgeService(repo.limits)
     app.state._limits_task = asyncio.create_task(
@@ -1207,7 +1221,8 @@ def _fetch_provider_error_response(exc: ProviderOperationError) -> JSONResponse:
     """Return the structured HTTP response for a fetch ProviderOperationError.
 
     Terminal out-of-credits errors map to HTTP 402 with detail and provider name.
-    Upstream rate limits map to HTTP 429. All other upstream provider rejections
+    Upstream rate limits map to HTTP 429. ScrapeCreators shares Search's exact
+    422/503/504/502 status mapping; all other upstream provider rejections
     (target site blocked, bot_blocked, fetch_failed, upstream 403/500) map to
     HTTP 502 Bad Gateway with structured diagnostics.
     """
@@ -1215,7 +1230,10 @@ def _fetch_provider_error_response(exc: ProviderOperationError) -> JSONResponse:
     common = _common_provider_error_response(exc)
     if common is not None:
         return common
-    return _structured_provider_error_response(exc, status_code=502)
+    status_code = (
+        _search_provider_error_status(exc) if exc.error.provider == "scrapecreators" else 502
+    )
+    return _structured_provider_error_response(exc, status_code=status_code)
 
 
 def _provider_rate_response(exc: ProviderOperationError) -> JSONResponse | None:

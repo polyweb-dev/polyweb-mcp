@@ -112,6 +112,10 @@ from polyweb.services.monitoring import (
     is_observed_402_exhaustion,
     resolve_response_usage,
 )
+from polyweb.services.scrapecreators_routing import (
+    scrapecreators_failover_action,
+    validate_scrapecreators_routing,
+)
 
 
 class _LegResolver(Protocol):
@@ -397,6 +401,8 @@ class _LegChain:
         self._legs: list[_Leg] = []
         self._prefetch: asyncio.Task[_Leg | None] | None = None
         self.skip_upstream_pools: set[UUID] = set()
+        self.skip_providers: set[str] = set()
+        self.skip_credentials: set[UUID] = set()
         self.resolved = 0
         self.capable = 0
         self.pinned_capable = 0
@@ -404,6 +410,21 @@ class _LegChain:
     @property
     def exhausted(self) -> bool:
         return self._next_index >= len(self._candidates)
+
+    def leg_skipped(self, leg: _Leg) -> bool:
+        """Return whether ``leg`` belongs to a provider, credential, or pool skipped on failover."""
+
+        if leg.provider in self.skip_providers:
+            return True
+        if self.skip_credentials:
+            cred = getattr(leg, "credential", None)
+            if cred is not None and cred.credential_id in self.skip_credentials:
+                return True
+        return (
+            leg.provider == ProviderName.SCRAPECREATORS.value
+            and leg.pool is not None
+            and leg.pool.id in self.skip_upstream_pools
+        )
 
     async def next(self) -> _Leg | None:
         """Return the next qualifying leg in rank order, or ``None``."""
@@ -413,6 +434,11 @@ class _LegChain:
         while not self.exhausted:
             candidate = self._candidates[self._next_index]
             self._next_index += 1
+            if (
+                candidate.provider in self.skip_providers
+                or candidate.credential_id in self.skip_credentials
+            ):
+                continue
             leg = await service._resolve_leg(
                 self._context,
                 candidate.binding,
@@ -432,11 +458,7 @@ class _LegChain:
                 leg.lease.release()
                 continue
             self.pinned_capable += 1
-            if (
-                leg.provider == ProviderName.SCRAPECREATORS.value
-                and leg.pool is not None
-                and leg.pool.id in self.skip_upstream_pools
-            ):
+            if self.leg_skipped(leg):
                 leg.lease.release()
                 continue
             blocked, denial = await _check_block_state(
@@ -1377,40 +1399,21 @@ def _fast_usable_bindings(
     ]
 
 
-def _scrapecreators_blocks_failover(error: Exception) -> bool:
-    """Return True when a ScrapeCreators error must NOT trigger failover or retry."""
-
-    if isinstance(error, ProviderOperationError):
-        pe = error.error
-        if pe.provider != ProviderName.SCRAPECREATORS.value:
-            return False
-        return bool(pe.details.get("dispatch_phase") == "post_send")
-    return False
-
-
-def _record_scrapecreators_pool_skip(
-    chain: _LegChain, error: Exception, failed_leg: _Leg | None
+def _apply_scrapecreators_failover_skip(
+    chain: _LegChain, action: str, failed_leg: _Leg | None
 ) -> None:
-    """Skip same-team ScrapeCreators siblings after team/unknown 402 or team funds exhaustion."""
+    """Record provider, pool, or credential skips derived from failure scope."""
 
-    if (
-        failed_leg is None
-        or failed_leg.provider != ProviderName.SCRAPECREATORS.value
-        or failed_leg.pool is None
-    ):
+    if failed_leg is None or failed_leg.provider != ProviderName.SCRAPECREATORS.value:
         return
-    if isinstance(error, ProviderOperationError):
-        pe = error.error
-        if (
-            pe.provider == ProviderName.SCRAPECREATORS.value
-            and pe.status_code == 402
-            and pe.details.get("scope") in {"team", "unknown"}
-        ):
+    if action == "skip_provider":
+        chain.skip_providers.add(failed_leg.provider)
+    elif action == "skip_pool":
+        chain.skip_credentials.add(failed_leg.credential.credential_id)
+        if failed_leg.pool is not None:
             chain.skip_upstream_pools.add(failed_leg.pool.id)
-    elif isinstance(error, LimitDeniedError):
-        pe = error.error
-        if pe.provider == ProviderName.SCRAPECREATORS.value and "funds_exhausted" in error.reasons:
-            chain.skip_upstream_pools.add(failed_leg.pool.id)
+    elif action == "skip_credential":
+        chain.skip_credentials.add(failed_leg.credential.credential_id)
 
 
 async def _failover_leg(
@@ -1418,36 +1421,31 @@ async def _failover_leg(
 ) -> _Leg | None:
     """Return the next eligible leg after one failed attempt, or ``None`` to re-raise.
 
-    A provider failure fails over when a fallback leg exists, except when a
-    ScrapeCreators post-send transport failure leaves the upstream charge
-    uncertain (no duplicate attempt or fallback). A ScrapeCreators team or
-    unknown 402 skips sibling keys on the same upstream pool while still
-    allowing failover to independently funded teams or providers; a per-key 402
-    allows authorized same-team sibling failover. A local denial fails over
-    only for an exhausted vault-pool budget or an exhausted ScrapeCreators team
-    balance; policy, suspension, and mapping denials end the chain immediately.
+    Failover respects failure scope and send certainty: ambiguous/post-send
+    failures, 2xx billing-gap/charged/invalid payloads, 400/404/408/504, and
+    policy/suspension/mapping denials stop immediately with zero extra sends.
+    Per-key 402 and 401/403 skip only the failing credential; team/unknown 402
+    and 429 skip sibling keys on the same upstream pool while permitting
+    independently funded teams or allowed providers; confirmed-free 500/502/503
+    and pre-send failures skip ScrapeCreators without blind replay.
     """
 
     chain.failed.append(error)
-    if _scrapecreators_blocks_failover(error):
+    action = scrapecreators_failover_action(error)
+    if action == "stop":
         return None
-    _record_scrapecreators_pool_skip(chain, error, failed_leg)
+    _apply_scrapecreators_failover_skip(chain, action, failed_leg)
     if isinstance(error, LimitDeniedError):
-        sc_team_funds = (
+        sc_fallback = (
             failed_leg is not None
             and failed_leg.provider == ProviderName.SCRAPECREATORS.value
-            and failed_leg.pool is not None
-            and "funds_exhausted" in error.reasons
+            and action in {"skip_pool", "skip_credential"}
         )
-        if "budget_exhausted" not in error.reasons and not sc_team_funds:
+        if "budget_exhausted" not in error.reasons and not sc_fallback:
             return None
     candidate = await chain.following()
     while candidate is not None:
-        if (
-            candidate.provider == ProviderName.SCRAPECREATORS.value
-            and candidate.pool is not None
-            and candidate.pool.id in chain.skip_upstream_pools
-        ):
+        if chain.leg_skipped(candidate):
             candidate.lease.release()
             candidate = await chain.next()
             continue
@@ -1823,6 +1821,7 @@ def validate_requested_providers(
             raise ExecutionRequestInvalid(
                 f"unsupported provider {provider!r} for {operation.value!r}"
             )
+    validate_scrapecreators_routing(request, operation)
 
 
 def _missing_plan_error(

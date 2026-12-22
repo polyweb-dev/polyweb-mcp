@@ -228,6 +228,8 @@ def _provider_code(error: ProviderError) -> str:
         return "spend_exhausted"
     if error.status_code == 429 or error.code == "rate_limited":
         return "rate_limited"
+    if error.code == "bad_request" or error.status_code in (400, 422):
+        return "request_rejected"
     return "provider_error"
 
 

@@ -55,13 +55,15 @@ from polyweb.infrastructure.observability import (
 from polyweb.infrastructure.observability_asgi import flush_traces
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.runtime_gc import freeze_startup_gc
-from polyweb.infrastructure.secrets import AsyncSecretStore
+from polyweb.infrastructure.secrets import AsyncSecretStore, ProviderName
 from polyweb.infrastructure.trace_payloads import (
     _annotate_cache_miss_root,
     _annotate_root,
     _annotate_root_error,
     _request_attributes,
+    _request_could_route_to_scrapecreators,
     _request_disables_content_capture,
+    _request_targets_scrapecreators,
 )
 from polyweb.mcp import tool_errors as te
 from polyweb.mcp.auth import (
@@ -80,6 +82,7 @@ from polyweb.models.contracts import (
     FetchResponse,
     SearchRequest,
     SearchResponse,
+    UsageOperation,
 )
 from polyweb.models.observability import (
     TRACE_SCHEMA_VERSION,
@@ -119,10 +122,12 @@ from polyweb.services.monitoring import clear_quota_poll_cache, resolve_database
 from polyweb.services.provider_limits import ProviderLimitsService
 from polyweb.services.provider_runtime import (
     clear_config_cache,
+    effective_provider_config,
     initialize_provider_configs,
     suppress_capture_if_scrapecreators_eligible,
 )
 from polyweb.services.rate_attempt_purge import RateAttemptPurgeService
+from polyweb.services.scrapecreators_routing import scrapecreators_mcp_timeout_seconds
 from polyweb.services.search_size_caps import cap_search_response
 from polyweb.services.users import AuthService
 
@@ -176,7 +181,23 @@ async def _start_limits_generation(state: _ServerState, routes: Sequence[Provide
     limits = ProviderLimitsService(repository.limits)
     await limits.initialize()
     stop = asyncio.Event()
-    sync = LimitSyncService(repository.limits, limits, lambda: state["routes"] or [])
+
+    @asynccontextmanager
+    async def _noop_slot() -> AsyncGenerator[None, None]:
+        yield
+
+    def _acquire_sync_slot(provider: str) -> Any:
+        execution = state["execution"]
+        if execution is None:
+            return _noop_slot()
+        return execution.provider_concurrency_slot(provider)
+
+    sync = LimitSyncService(
+        repository.limits,
+        limits,
+        lambda: state["routes"] or [],
+        acquire_slot=_acquire_sync_slot,
+    )
     purger = RateAttemptPurgeService(repository.limits)
     state["limits"] = limits
     state["limits_sync"] = sync
@@ -575,6 +596,27 @@ def _monotonic_deadline(deadline_ms: int | None) -> float | None:
     return time.monotonic() + remaining
 
 
+async def _tool_timeout_seconds(
+    request: SearchRequest | FetchRequest,
+    operation: Literal["search", "fetch"],
+    *,
+    repository: SQLiteRepository | None = None,
+) -> float:
+    """Resolve the outer MCP timeout for ``request`` without extending caller overrides."""
+
+    settings = get_settings()
+    sc_enabled = False
+    if (
+        repository is not None
+        and not _request_targets_scrapecreators(request)
+        and _request_could_route_to_scrapecreators(request)
+    ):
+        with suppress(Exception):
+            cfg = await effective_provider_config(repository, ProviderName.SCRAPECREATORS)
+            sc_enabled = cfg.allows(UsageOperation(operation))
+    return scrapecreators_mcp_timeout_seconds(request, settings, scrapecreators_enabled=sc_enabled)
+
+
 async def _forward_call(
     forwarder: ExecutionForwarder,
     request: SearchRequest | FetchRequest,
@@ -590,7 +632,9 @@ async def _forward_call(
     if credential is None:
         raise McpAuthenticationError(MCP_AUTH_ERROR)
     if deadline_ms is None:
-        deadline_ms = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
+        deadline_ms = deadline_from_timeout(
+            scrapecreators_mcp_timeout_seconds(request, get_settings())
+        )
     forwarded: dict[str, Any] = {
         "credential": credential,
         "project_id": context.project_id,
@@ -845,7 +889,9 @@ def _register_tools(
         "cached". Unknown request fields are rejected.
         Example arguments: {"request": {"query": "weather"}}
         """
-        deadline_ms = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
+        deadline_ms = deadline_from_timeout(
+            await _tool_timeout_seconds(request, "search", repository=state.get("repository"))
+        )
         try:
             async with asyncio.timeout(
                 max(0.001, (deadline_ms - int(time.time() * 1000)) / 1000.0)
@@ -880,7 +926,9 @@ def _register_tools(
         "live", or "cached". Unknown request fields are rejected.
         Example arguments: {"request": {"url": "https://example.com"}}
         """
-        deadline_ms = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
+        deadline_ms = deadline_from_timeout(
+            await _tool_timeout_seconds(request, "fetch", repository=state.get("repository"))
+        )
         try:
             async with asyncio.timeout(
                 max(0.001, (deadline_ms - int(time.time() * 1000)) / 1000.0)

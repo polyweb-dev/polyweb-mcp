@@ -26,8 +26,10 @@ from polyweb.configuration.provider_limits import provider_limit_defaults
 from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
 from polyweb.infrastructure.observability import current_observability
 from polyweb.models.contracts import (
+    FetchRequest,
     FetchResponse,
     ProviderError,
+    SearchRequest,
     SearchResponse,
     UsageOperation,
 )
@@ -39,7 +41,9 @@ from polyweb.models.execution_failures import (
     ExecutionNotPermitted,
     ExecutionQueueExpired,
 )
+from polyweb.models.observability import ExecutionAttribution
 from polyweb.models.provider_limits import (
+    DEFAULT_ATTEMPT_LEASE_SECONDS,
     LimitAdmission,
     LimitDeniedError,
     LimitOperation,
@@ -58,7 +62,7 @@ from polyweb.persistence.fast_capacity import (
     pre_dispatch_sync,
 )
 from polyweb.persistence.fast_reads import is_active_scrapecreators_key_exhaustion
-from polyweb.persistence.limit_repository import LimitRepository
+from polyweb.persistence.limit_repository import LimitRepository, StrictWindowSpec
 from polyweb.persistence.limit_strict import (
     AttemptReservation,
     StrictAttemptSpec,
@@ -67,7 +71,12 @@ from polyweb.persistence.limit_strict import (
 from polyweb.persistence.pools import StoredAllocation, StoredPool
 from polyweb.persistence.sqlite_fast import is_unpatched_method
 from polyweb.persistence.storage import SQLiteRepository
-from polyweb.services.execution_authority import DispatchGrant, ExecutionAuthority
+from polyweb.services.execution_authority import (
+    DEFAULT_MAX_CONCURRENCY,
+    DispatchGrant,
+    ExecutionAuthority,
+    QueuePolicy,
+)
 from polyweb.services.monitoring import add_queue_wait
 from polyweb.services.pool_budget import actual_price, failure_price, price_micros, request_price
 from polyweb.services.pool_budget import settle_actual as settle_pool_budget
@@ -544,10 +553,8 @@ def _wrap_fast_reservation(
             record=budget_record,
             repository=repository,
         )
-    if grant is not None and reservation is not None:
-        return _GrantedReservation(reservation, grant, dispatch_project_id=dispatch_project_id)
     if grant is not None:
-        grant.finish()
+        return _GrantedReservation(reservation, grant, dispatch_project_id=dispatch_project_id)
     return reservation
 
 
@@ -945,4 +952,110 @@ async def try_fast_dispatch(
         repository=service._repository,
         grant=grant,
         dispatch_project_id=seam._attribution.project_id if seam._pool_id is not None else None,
+    )
+
+
+def build_strict_spec(
+    leg: Any,
+    operation: UsageOperation,
+    attribution: ExecutionAttribution,
+) -> StrictAttemptSpec | None:
+    """Build the strict pool/project reservation of one attempt, or ``None``."""
+
+    windows: list[StrictWindowSpec] = []
+    pool_id = leg.pool.id if leg.pool is not None else None
+    allocation = leg.allocation
+    if allocation is not None and allocation.base_rate is not None and pool_id is not None:
+        scope = leg.allocation_scope
+        if scope is not None and scope.key_pool_id is not None:
+            bucket = f"key-pool:{scope.key_pool_id}"
+            if scope.limit_scope == "operation":
+                bucket += f":{operation.value}"
+        else:
+            bucket = f"project:{allocation.project_id}:{pool_id}:{operation.value}"
+        ceiling = allocation.effective_max_rate
+        assert ceiling is not None
+        windows.append(
+            StrictWindowSpec(
+                bucket_id=f"{bucket}:ceiling",
+                window_seconds=allocation.rate_window_seconds,
+                limit_units=ceiling,
+            )
+        )
+    if pool_id is not None and leg.pool is not None:
+        for declared in _pool_rate_windows(leg.pool, operation):
+            windows.append(
+                StrictWindowSpec(
+                    bucket_id=declared.bucket_id,
+                    window_seconds=declared.window_seconds,
+                    limit_units=declared.limit_units,
+                )
+            )
+    if not windows and leg.pool is None:
+        return None
+    trace_id = current_observability().current_trace_id()
+    return StrictAttemptSpec(
+        project_id=attribution.project_id,
+        credential_id=leg.credential.credential_id,
+        binding_id=leg.binding.id,
+        pool_id=pool_id,
+        request_id=trace_id,
+        windows=tuple(windows),
+        pool_max_concurrency=(
+            DEFAULT_MAX_CONCURRENCY if leg.pool is None else leg.pool.max_concurrency
+        )
+        or DEFAULT_MAX_CONCURRENCY,
+        project_max_concurrency=(
+            DEFAULT_MAX_CONCURRENCY
+            if leg.allocation is None or leg.allocation.max_concurrency is None
+            else leg.allocation.max_concurrency
+        ),
+        units_per_attempt=Decimal("1"),
+        lease_seconds=DEFAULT_ATTEMPT_LEASE_SECONDS,
+        actor_type=attribution.actor_type,
+        actor_id=attribution.actor_id,
+    )
+
+
+def build_queue_policy(
+    leg: Any,
+    request: SearchRequest | FetchRequest,
+    operation: UsageOperation,
+    attribution: ExecutionAttribution,
+    *,
+    deadline: float | None,
+    gate: Any,
+    not_before: float | None,
+) -> QueuePolicy:
+    """Describe one attempt's queue bounds and fairness entitlement."""
+
+    allocation = leg.allocation
+    payload_bytes = (
+        gate.payload_bytes
+        if gate is not None and gate.payload_bytes is not None
+        else len(request.model_dump_json().encode("utf-8"))
+    )
+    return QueuePolicy(
+        provider=leg.provider,
+        project_id=attribution.project_id,
+        operation=CredentialOperation(operation.value),
+        weight=1 if allocation is None else max(1, allocation.weight),
+        base_rate=0 if allocation is None else max(0, allocation.base_rate or 0),
+        rate_window_seconds=3600 if allocation is None else allocation.rate_window_seconds,
+        max_rate=None if allocation is None else allocation.max_rate,
+        borrow_enabled=False if allocation is None else allocation.borrow_enabled,
+        best_effort=False if allocation is None else allocation.best_effort,
+        max_concurrency=None if allocation is None else allocation.max_concurrency,
+        max_queued_requests=None if allocation is None else allocation.max_queued_requests,
+        max_queued_bytes=None if allocation is None else allocation.max_queued_bytes,
+        max_queue_wait_ms=None if allocation is None else allocation.max_queue_wait_ms,
+        pool_max_concurrency=None if leg.pool is None else leg.pool.max_concurrency,
+        pool_max_queued_requests=None if leg.pool is None else leg.pool.max_queued_requests,
+        project_max_concurrency=leg.project_max_concurrency,
+        payload_bytes=payload_bytes,
+        deadline=deadline,
+        admitted_at=None if gate is None else gate.started_at,
+        not_before=not_before,
+        on_admitted=(None if gate is None or gate.released else gate.release),
+        admission_key=None if gate is None else gate.admission_key,
     )
