@@ -100,8 +100,34 @@ def _rate_window(pool: StoredKeyPool, operation: str) -> int:
     return pool.rate_window_seconds
 
 
+async def _explicit_upstream_pool_id(session: AsyncSession, credential_id: UUID) -> str | None:
+    """Return an explicitly mapped (non-generated) upstream pool ID for ``credential_id``."""
+
+    row = (
+        await session.execute(
+            text(
+                "SELECT p.id FROM credential_pool_links l "
+                "JOIN upstream_quota_pools p ON p.id = l.pool_id "
+                "WHERE l.credential_id = :credential AND p.pool_key NOT LIKE :prefix "
+                "ORDER BY l.operation_scope LIMIT 1"
+            ),
+            {"credential": str(credential_id), "prefix": f"{_POOL_PREFIX}%"},
+        )
+    ).first()
+    return str(row[0]) if row is not None else None
+
+
+async def _effective_pool_target(session: AsyncSession, pool: StoredKeyPool) -> tuple[str, bool]:
+    """Return ``(upstream_pool_id, is_explicit)`` preserving explicit team pool links."""
+
+    explicit = await _explicit_upstream_pool_id(session, pool.credential_id)
+    if explicit is not None:
+        return explicit, True
+    return _runtime_id("credential-pool", pool.credential_id), False
+
+
 async def _insert_pool(session: AsyncSession, account_id: str, pool: StoredKeyPool) -> None:
-    pool_id = _runtime_id("credential-pool", pool.credential_id)
+    pool_id, is_explicit = await _effective_pool_target(session, pool)
     operations = json.dumps(sorted(pool.operations))
     args = {
         "pool_id": pool_id,
@@ -122,16 +148,17 @@ async def _insert_pool(session: AsyncSession, account_id: str, pool: StoredKeyPo
         "rate_window": pool.rate_window_seconds,
         "limit_scope": "operation" if pool.operation_limits is not None else "pool",
     }
-    await session.execute(
-        text(
-            "INSERT INTO upstream_quota_pools "
-            "(id,account_id,provider_type,upstream_scope,pool_key,label,constraints,status,"
-            "created_at,updated_at,version) "
-            "VALUES (:pool_id,:account,:provider,'credential',:pool_key,:label,'[]','active',"
-            ":now,:now,1) ON CONFLICT(id) DO NOTHING"
-        ),
-        args,
-    )
+    if not is_explicit:
+        await session.execute(
+            text(
+                "INSERT INTO upstream_quota_pools "
+                "(id,account_id,provider_type,upstream_scope,pool_key,label,constraints,status,"
+                "created_at,updated_at,version) "
+                "VALUES (:pool_id,:account,:provider,'credential',:pool_key,:label,'[]','active',"
+                ":now,:now,1) ON CONFLICT(id) DO NOTHING"
+            ),
+            args,
+        )
     await session.execute(
         text(
             "INSERT INTO credential_project_grants "
@@ -162,16 +189,27 @@ async def _insert_pool(session: AsyncSession, account_id: str, pool: StoredKeyPo
             "rate_window": _rate_window(pool, operation),
             "best_effort": int(rate == 0),
         }
-        await session.execute(
-            text(
-                "INSERT INTO credential_pool_links "
-                "(credential_id,operation_scope,pool_id,provider_type,created_at,version) "
-                "VALUES (:credential,:operation,:pool_id,:provider,:now,1) "
-                "ON CONFLICT(credential_id,operation_scope) DO UPDATE SET "
-                "pool_id=excluded.pool_id,provider_type=excluded.provider_type"
-            ),
-            params,
-        )
+        if is_explicit:
+            await session.execute(
+                text(
+                    "INSERT INTO credential_pool_links "
+                    "(credential_id,operation_scope,pool_id,provider_type,created_at,version) "
+                    "VALUES (:credential,:operation,:pool_id,:provider,:now,1) "
+                    "ON CONFLICT(credential_id,operation_scope) DO NOTHING"
+                ),
+                params,
+            )
+        else:
+            await session.execute(
+                text(
+                    "INSERT INTO credential_pool_links "
+                    "(credential_id,operation_scope,pool_id,provider_type,created_at,version) "
+                    "VALUES (:credential,:operation,:pool_id,:provider,:now,1) "
+                    "ON CONFLICT(credential_id,operation_scope) DO UPDATE SET "
+                    "pool_id=excluded.pool_id,provider_type=excluded.provider_type"
+                ),
+                params,
+            )
         await session.execute(
             text(
                 "INSERT INTO project_pool_allocations "
@@ -256,11 +294,11 @@ async def materialize_pools(
         pools = await KeyPoolRepository(session).list_for_project(UUID(identifier))
         binding_ids = [_runtime_id("binding", pool.id) for pool in pools]
         credential_ids = [str(pool.credential_id) for pool in pools]
-        allocation_keys = [
-            (_runtime_id("credential-pool", pool.credential_id), operation)
-            for pool in pools
-            for operation in pool.operations
-        ]
+        allocation_keys: list[tuple[str, str]] = []
+        for pool in pools:
+            target_pool_id, _ = await _effective_pool_target(session, pool)
+            for operation in pool.operations:
+                allocation_keys.append((target_pool_id, operation))
         await session.execute(
             delete(ProjectBindingRow).where(
                 ProjectBindingRow.project_id == identifier, ProjectBindingRow.id.not_in(binding_ids)

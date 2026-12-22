@@ -669,6 +669,7 @@ def _prefetch_single_leg_sync(
         provider=credential.provider_type,
         pool_id=pool.id if pool is not None else None,
         credential_id=credential.id,
+        credential_generation=credential.generation,
     )
     return FastLegSnapshot(
         context=context,
@@ -986,13 +987,63 @@ class FastLegSnapshot:
     quota: QuotaSnapshot | None
 
 
+def _row_to_quota_snapshot(row: sqlite3.Row) -> QuotaSnapshot:
+    return QuotaSnapshot.model_construct(
+        provider=str(row["provider"]),
+        source=QuotaSource(str(row["source"])),
+        remaining=Decimal(row["remaining"]) if row["remaining"] is not None else None,
+        limit=Decimal(row["limit_units"]) if row["limit_units"] is not None else None,
+        reset_at=parse_optional_timestamp(row["reset_at"]),
+        observed_at=parse_timestamp(row["observed_at"]),
+        unit_kind=row["unit_kind"],
+        display_unit=row["display_unit"],
+        metadata=_decode_json_dict(row["metadata"]),
+    )
+
+
+def _active_scrapecreators_key_exhaustion(
+    snapshot: QuotaSnapshot, credential_generation: int | None
+) -> bool:
+    meta = snapshot.metadata
+    if (
+        snapshot.remaining != Decimal("0")
+        or meta.get("scope") != "key"
+        or meta.get("exhaustion") is not True
+    ):
+        return False
+    stored_gen = meta.get("credential_generation")
+    return not (
+        credential_generation is not None
+        and isinstance(stored_gen, int)
+        and not isinstance(stored_gen, bool)
+        and stored_gen != credential_generation
+    )
+
+
 def _latest_quota_sync(
     conn: sqlite3.Connection,
     *,
     provider: str,
     pool_id: UUID | None,
     credential_id: UUID | None,
+    credential_generation: int | None = None,
 ) -> QuotaSnapshot | None:
+    if provider == "scrapecreators" and credential_id is not None and pool_id is not None:
+        key_row = conn.execute(
+            """
+            SELECT provider, source, remaining, limit_units, reset_at,
+                   observed_at, unit_kind, display_unit, metadata
+            FROM quota_snapshots
+            WHERE provider = ? AND credential_id = ? AND pool_id IS NULL
+            ORDER BY observed_at DESC, id DESC
+            LIMIT 1
+            """,
+            (provider, str(credential_id)),
+        ).fetchone()
+        if key_row is not None:
+            key_snap = _row_to_quota_snapshot(key_row)
+            if _active_scrapecreators_key_exhaustion(key_snap, credential_generation):
+                return key_snap
     if pool_id is not None:
         row = conn.execute(
             """
@@ -1031,17 +1082,15 @@ def _latest_quota_sync(
         ).fetchone()
     if row is None:
         return None
-    return QuotaSnapshot.model_construct(
-        provider=str(row["provider"]),
-        source=QuotaSource(str(row["source"])),
-        remaining=Decimal(row["remaining"]) if row["remaining"] is not None else None,
-        limit=Decimal(row["limit_units"]) if row["limit_units"] is not None else None,
-        reset_at=parse_optional_timestamp(row["reset_at"]),
-        observed_at=parse_timestamp(row["observed_at"]),
-        unit_kind=row["unit_kind"],
-        display_unit=row["display_unit"],
-        metadata=_decode_json_dict(row["metadata"]),
-    )
+    snap = _row_to_quota_snapshot(row)
+    if (
+        provider == "scrapecreators"
+        and pool_id is None
+        and snap.metadata.get("scope") == "key"
+        and not _active_scrapecreators_key_exhaustion(snap, credential_generation)
+    ):
+        return None
+    return snap
 
 
 def _decode_joined_placement(
@@ -1340,6 +1389,7 @@ def read_leg_snapshot_sync(
         provider=credential.provider_type,
         pool_id=pool.id if pool is not None else None,
         credential_id=credential.id,
+        credential_generation=credential.generation,
     )
     return FastLegSnapshot(
         context=context,

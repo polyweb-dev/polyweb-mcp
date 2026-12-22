@@ -314,7 +314,7 @@ async def test_execution_retries_503_rest_errors_and_disables_trace_capture(
             ).status_code
             == 200
         )
-        _bind_scrapecreators_key(client, headers, pid, _KEY_V1)
+        key_id = _bind_scrapecreators_key(client, headers, pid, _KEY_V1)
 
         # Turn project trace capture to FULL so we prove ScrapeCreators forces metadata-only
         current_settings = client.get(f"/api/v1/projects/{pid}/settings", headers=headers)
@@ -380,9 +380,14 @@ async def test_execution_retries_503_rest_errors_and_disables_trace_capture(
         assert cache_miss.status_code == 504, cache_miss.text
         assert cache_miss.json()["code"] == "cache_only_miss"
 
-        # 2. Per-key 402 vs 429 Retry-After vs team 402 (followed by local funds denial)
+        # 2. 429 Retry-After vs per-key 402 (disables key only; rotation restores) vs team 402
         wire.scripted.extend(
             [
+                httpx.Response(
+                    429,
+                    headers={"Retry-After": "30"},
+                    json={"success": False, "error": "rate_limited"},
+                ),
                 httpx.Response(
                     402,
                     json={
@@ -391,11 +396,6 @@ async def test_execution_retries_503_rest_errors_and_disables_trace_capture(
                         "credits_remaining": 0,
                         "error": "api_key_credit_limit_exceeded",
                     },
-                ),
-                httpx.Response(
-                    429,
-                    headers={"Retry-After": "30"},
-                    json={"success": False, "error": "rate_limited"},
                 ),
                 httpx.Response(
                     402,
@@ -409,6 +409,18 @@ async def test_execution_retries_503_rest_errors_and_disables_trace_capture(
             ]
         )
         err_query = "never-persist-this-error-query-77"
+        rate_429 = client.post(
+            "/search",
+            headers=headers,
+            json={
+                "project_id": pid,
+                "query": err_query,
+                "routing": {"mode": "require", "providers": ["scrapecreators"]},
+            },
+        )
+        assert rate_429.status_code == 429, rate_429.text
+        assert rate_429.headers.get("retry-after") == "30"
+
         key_402 = client.post(
             "/search",
             headers=headers,
@@ -422,8 +434,9 @@ async def test_execution_retries_503_rest_errors_and_disables_trace_capture(
         assert key_402.json()["code"] == "api_key_credit_limit_exceeded"
         assert "scope" not in key_402.json()
 
-        # Per-key 402 did NOT zero shared team balance, so subsequent request still reaches wire
-        rate_429 = client.post(
+        # F06: per-key 402 disables ONLY that key generation without zeroing shared team balance
+        calls_after_key_402 = len(wire.requests)
+        key_locked = client.post(
             "/search",
             headers=headers,
             json={
@@ -432,8 +445,17 @@ async def test_execution_retries_503_rest_errors_and_disables_trace_capture(
                 "routing": {"mode": "require", "providers": ["scrapecreators"]},
             },
         )
-        assert rate_429.status_code == 429, rate_429.text
-        assert rate_429.headers.get("retry-after") == "30"
+        assert key_locked.status_code == 402, key_locked.text
+        assert key_locked.json()["code"] == "budget_exhausted"
+        assert len(wire.requests) == calls_after_key_402
+
+        # Rotating clears the per-key lockout; shared pool balance was NOT zeroed -> reaches wire
+        rotated = client.post(
+            f"/api/v1/account/vault/keys/{key_id}/rotate",
+            headers=headers,
+            json={"expected_generation": 1, "secret": _KEY_V2},
+        )
+        assert rotated.status_code == 200, rotated.text
 
         # Confirmed team 402 zeroes balance and blocks next attempt locally without vendor I/O
         team_402 = client.post(

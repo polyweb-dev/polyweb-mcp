@@ -396,6 +396,7 @@ class _LegChain:
         self._non_402_blocked = False
         self._legs: list[_Leg] = []
         self._prefetch: asyncio.Task[_Leg | None] | None = None
+        self.skip_upstream_pools: set[UUID] = set()
         self.resolved = 0
         self.capable = 0
         self.pinned_capable = 0
@@ -431,6 +432,13 @@ class _LegChain:
                 leg.lease.release()
                 continue
             self.pinned_capable += 1
+            if (
+                leg.provider == ProviderName.SCRAPECREATORS.value
+                and leg.pool is not None
+                and leg.pool.id in self.skip_upstream_pools
+            ):
+                leg.lease.release()
+                continue
             blocked, denial = await _check_block_state(
                 self._verified_blocked,
                 self._verified_denials,
@@ -1369,18 +1377,82 @@ def _fast_usable_bindings(
     ]
 
 
-async def _failover_leg(chain: _LegChain, error: Exception) -> _Leg | None:
-    """Return the next prefetched leg after one failed attempt, or ``None`` to re-raise.
+def _scrapecreators_blocks_failover(error: Exception) -> bool:
+    """Return True when a ScrapeCreators error must NOT trigger failover or retry."""
 
-    A provider failure always fails over when a fallback leg exists. A local
-    denial fails over only for an exhausted vault-pool budget; any other
-    denial ends the chain without awaiting the prefetch.
+    if isinstance(error, ProviderOperationError):
+        pe = error.error
+        if pe.provider != ProviderName.SCRAPECREATORS.value:
+            return False
+        return bool(pe.details.get("dispatch_phase") == "post_send")
+    return False
+
+
+def _record_scrapecreators_pool_skip(
+    chain: _LegChain, error: Exception, failed_leg: _Leg | None
+) -> None:
+    """Skip same-team ScrapeCreators siblings after team/unknown 402 or team funds exhaustion."""
+
+    if (
+        failed_leg is None
+        or failed_leg.provider != ProviderName.SCRAPECREATORS.value
+        or failed_leg.pool is None
+    ):
+        return
+    if isinstance(error, ProviderOperationError):
+        pe = error.error
+        if (
+            pe.provider == ProviderName.SCRAPECREATORS.value
+            and pe.status_code == 402
+            and pe.details.get("scope") in {"team", "unknown"}
+        ):
+            chain.skip_upstream_pools.add(failed_leg.pool.id)
+    elif isinstance(error, LimitDeniedError):
+        pe = error.error
+        if pe.provider == ProviderName.SCRAPECREATORS.value and "funds_exhausted" in error.reasons:
+            chain.skip_upstream_pools.add(failed_leg.pool.id)
+
+
+async def _failover_leg(
+    chain: _LegChain, error: Exception, *, failed_leg: _Leg | None = None
+) -> _Leg | None:
+    """Return the next eligible leg after one failed attempt, or ``None`` to re-raise.
+
+    A provider failure fails over when a fallback leg exists, except when a
+    ScrapeCreators post-send transport failure leaves the upstream charge
+    uncertain (no duplicate attempt or fallback). A ScrapeCreators team or
+    unknown 402 skips sibling keys on the same upstream pool while still
+    allowing failover to independently funded teams or providers; a per-key 402
+    allows authorized same-team sibling failover. A local denial fails over
+    only for an exhausted vault-pool budget or an exhausted ScrapeCreators team
+    balance; policy, suspension, and mapping denials end the chain immediately.
     """
 
     chain.failed.append(error)
-    if isinstance(error, LimitDeniedError) and "budget_exhausted" not in error.reasons:
+    if _scrapecreators_blocks_failover(error):
         return None
-    return await chain.following()
+    _record_scrapecreators_pool_skip(chain, error, failed_leg)
+    if isinstance(error, LimitDeniedError):
+        sc_team_funds = (
+            failed_leg is not None
+            and failed_leg.provider == ProviderName.SCRAPECREATORS.value
+            and failed_leg.pool is not None
+            and "funds_exhausted" in error.reasons
+        )
+        if "budget_exhausted" not in error.reasons and not sc_team_funds:
+            return None
+    candidate = await chain.following()
+    while candidate is not None:
+        if (
+            candidate.provider == ProviderName.SCRAPECREATORS.value
+            and candidate.pool is not None
+            and candidate.pool.id in chain.skip_upstream_pools
+        ):
+            candidate.lease.release()
+            candidate = await chain.next()
+            continue
+        return candidate
+    return None
 
 
 def _annotate_results(

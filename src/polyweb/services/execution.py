@@ -50,7 +50,6 @@ from polyweb.adapters.base import ProviderAdapter
 from polyweb.adapters.registry import adapter_factory
 from polyweb.configuration.config import get_settings
 from polyweb.configuration.provider_config import ProviderConfig, ProviderConfigError
-from polyweb.configuration.provider_limits import provider_limit_defaults
 from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
 from polyweb.infrastructure.http import create_async_client
 from polyweb.infrastructure.observability import (
@@ -173,15 +172,22 @@ from polyweb.services.execution_capacity import (
     _allocation_scope,
     _attempt_id,
     _AttemptCapacity,
+    _budget_inputs_for,
     _BudgetReservation,
-    _check_allocation_scope,
     _GrantedReservation,
     _noop_settle,
     _pool_rate_windows,
     _PoolPlacement,
     _release_capacity,
     can_fast_dispatch,
+    read_scrapecreators_leg_quota,
+    record_slow_scrapecreators_settlement,
+    refresh_project_cap,
+    release_scrapecreators_settlement,
+    require_priced_if_vault_pool_capped,
     try_fast_dispatch,
+    verify_live_credential,
+    verify_live_pool_placement,
 )
 from polyweb.services.execution_capacity import _AllocationScope as _AllocationScope
 from polyweb.services.execution_legs import (
@@ -266,7 +272,6 @@ from polyweb.services.oauth_refresh import VaultOAuthRefresher
 from polyweb.services.parallel_oauth_adapter import ParallelOAuthAdapter
 from polyweb.services.pool_budget import (
     pool_budget_exhausted_denial,
-    price_micros,
     request_price,
     reserve_with_window,
 )
@@ -288,6 +293,11 @@ from polyweb.services.provider_runtime import (
     routing_policy,
     routing_policy_from_raw,
     schedule_quota_refresh,
+)
+from polyweb.services.scrapecreators_policy import (
+    SCRAPECREATORS_PROVIDER,
+    enforce_scrapecreators_dispatch,
+    scrapecreators_route_plan,
 )
 
 logger = logging.getLogger(__name__)
@@ -1455,11 +1465,18 @@ class ExecutionService:
         """Read one leg's credential- or pool-scoped quota; reads degrade to None."""
 
         try:
-            latest_quota = await self._repository.latest_quota(
-                leg.provider,
-                credential_id=leg.credential.credential_id,
-                pool_id=leg.pool.id if leg.pool is not None else None,
-            )
+            pool_id = leg.pool.id if leg.pool is not None else None
+            if leg.provider == SCRAPECREATORS_PROVIDER:
+                latest_quota = await read_scrapecreators_leg_quota(
+                    self._repository,
+                    credential_id=leg.credential.credential_id,
+                    credential_generation=leg.credential.generation,
+                    pool_id=pool_id,
+                )
+            else:
+                latest_quota = await self._repository.latest_quota(
+                    leg.provider, credential_id=leg.credential.credential_id, pool_id=pool_id
+                )
         except Exception:
             return None
         return None if latest_quota is None else normalize_degenerate_quota(latest_quota)
@@ -1825,7 +1842,7 @@ class ExecutionService:
                         chain=chain,
                     )
                 except (ProviderOperationError, LimitDeniedError) as error:
-                    following = await _failover_leg(chain, error)
+                    following = await _failover_leg(chain, error, failed_leg=leg)
                     if following is None:
                         _annotate_leg_failure(request, leg.provider, chain.failed, error)
                         raise
@@ -2636,9 +2653,28 @@ class _AttemptSeam:
                     project_id=context.project_id, binding_id=leg.binding.id
                 )
                 _require_live_binding(binding, leg, operation)
-                credential_id = await self._live_credential(session, context, leg, operation)
-                await self._refresh_project_cap(session, context)
-                await self._live_pool_check(session, context, leg, operation, credential_id)
+                credential_id = await verify_live_credential(
+                    service._credentials, session, context, leg, operation
+                )
+                await refresh_project_cap(session, service._authority, context.project_id)
+                await verify_live_pool_placement(
+                    session,
+                    account_id=service._account_id,
+                    context=context,
+                    leg=leg,
+                    operation=operation,
+                    credential_id=credential_id,
+                )
+                if leg.provider == SCRAPECREATORS_PROVIDER:
+                    await enforce_scrapecreators_dispatch(
+                        session,
+                        account_id=service._account_id,
+                        project_id=context.project_id,
+                        credential_id=credential_id,
+                        request=self._request,
+                        plan=scrapecreators_route_plan(self._request),
+                        operation=_limit_operation(self._operation),
+                    )
         except (
             CredentialStorageUnavailable,
             ProjectStorageUnavailable,
@@ -2652,87 +2688,6 @@ class _AttemptSeam:
         if config != leg.config or not service._leg_allows(leg, self._request, self._operation):
             raise ExecutionBindingMissing("the provider configuration changed before dispatch")
 
-    async def _live_credential(
-        self,
-        session: Any,
-        context: ProjectContext,
-        leg: _Leg,
-        operation: CredentialOperation,
-    ) -> UUID:
-        """Recheck the leg's credential identity, generation, and material; return its id."""
-
-        credentials = self._service._credentials
-        usable = await credentials.usable_credential_in_session(
-            session,
-            project_id=context.project_id,
-            credential_id=leg.credential.credential_id,
-            operation=operation,
-            project_verified_in_session=True,
-        )
-        if usable is None or usable.generation != leg.credential.generation:
-            raise ExecutionBindingMissing("the credential is no longer usable for this attempt")
-        material = await credentials.resolve_material_in_session(
-            session,
-            context,
-            usable.id,
-            operation=operation,
-            expected_generation=usable.generation,
-            usable=usable,
-        )
-        if (
-            material is None
-            or material.generation != leg.credential.generation
-            or material.token_generation != leg.credential.token_generation
-            or material.secret.get_secret_value() != leg.credential.secret.get_secret_value()
-        ):
-            raise ExecutionBindingMissing("the credential material changed before dispatch")
-        return usable.id
-
-    async def _refresh_project_cap(self, session: Any, context: ProjectContext) -> None:
-        """Push the project's current strictest concurrency cap to the authority."""
-
-        project_allocations = await PoolAllocationRepository(session).list_for_project(
-            project_id=context.project_id
-        )
-        caps = [
-            allocation.max_concurrency
-            for allocation in project_allocations
-            if allocation.max_concurrency is not None
-        ]
-        authority = self._service._authority
-        if authority is not None:
-            authority.update_project_cap(context.project_id, min(caps) if caps else None)
-
-    async def _live_pool_check(
-        self,
-        session: Any,
-        context: ProjectContext,
-        leg: _Leg,
-        operation: CredentialOperation,
-        credential_id: UUID,
-    ) -> None:
-        """Recheck the credential's pool link, the pool row, and the project allocation."""
-
-        pools = UpstreamPoolRepository(session)
-        link = await pools.pool_for_credential(credential_id=credential_id, operation=operation)
-        if leg.pool is None:
-            if link is not None:
-                raise ExecutionBindingMissing("the provider configuration changed before dispatch")
-            return
-        if link is None or link.pool_id != leg.pool.id:
-            raise ExecutionBindingMissing("the provider configuration changed before dispatch")
-        pool = await pools.get_pool(account_id=self._service._account_id, pool_id=leg.pool.id)
-        if pool is None or pool.status is not PoolStatus.ACTIVE or pool != leg.pool:
-            raise ExecutionBindingMissing("the provider configuration changed before dispatch")
-        allocation = await PoolAllocationRepository(session).get(
-            project_id=context.project_id,
-            pool_id=leg.pool.id,
-            operation=operation,
-        )
-        if allocation != leg.allocation:
-            raise ExecutionBindingMissing("the provider configuration changed before dispatch")
-        _check_allocation_scope(allocation, leg.allocation_scope)
-
     async def _dispatch_slow(self, current: _Leg, grant: DispatchGrant | None) -> Any:
         reservation: Any = None
         try:
@@ -2740,6 +2695,12 @@ class _AttemptSeam:
             self._require_deadline()
             reservation = await self._reserve_current(current, grant)
             reservation = await self._reserve_budget(current, reservation)
+            await record_slow_scrapecreators_settlement(
+                self._service._repository,
+                reservation=reservation,
+                request=self._request,
+                limits=self._limits,
+            )
             if self._service._deadline_passed(self._deadline):
                 await self.release(reservation)
                 raise ExecutionQueueExpired(
@@ -2818,36 +2779,28 @@ class _AttemptSeam:
         return reservation
 
     async def _reserve_budget(self, current: _Leg, reservation: Any) -> Any:
-        scope = current.allocation_scope
-        if scope is None or scope.key_pool_id is None:
+        pool_id, cost, record = _budget_inputs_for(self, current, price_lookup=request_price)
+        if pool_id is None:
             return reservation
-        records = self._limits.records if self._limits is not None else provider_limit_defaults()
-        record = next(
-            (
-                item
-                for item in records
-                if item.provider == current.provider
-                and item.operation == self._rails_context.operation
-                and item.auth_mode == self._auth_mode
-            ),
-            None,
-        )
-        price = None if record is None else request_price(record, self._request)
-        if price is None or price == 0:
+        if cost is None:
+            await require_priced_if_vault_pool_capped(
+                self._service._repository,
+                key_pool_id=pool_id,
+                provider=current.provider,
+                operation=_limit_operation(self._operation),
+            )
             return reservation
-        cost = price_micros(price)
-        task = asyncio.create_task(self._commit_budget(scope.key_pool_id, cost))
+        if cost == 0:
+            return reservation
+        task = asyncio.create_task(self._commit_budget(pool_id, cost))
         try:
             allowed, window = await asyncio.shield(task)
         except asyncio.CancelledError:
-            # Commit must finish before deciding whether an unsent debit exists.
             try:
                 allowed, window = await task
                 if allowed and window is not None:
                     await asyncio.shield(
-                        self._refund_budget(
-                            _BudgetReservation(reservation, scope.key_pool_id, cost, window)
-                        )
+                        self._refund_budget(_BudgetReservation(reservation, pool_id, cost, window))
                     )
             except Exception:
                 logger.exception("Could not refund a cancelled budget reservation")
@@ -2855,7 +2808,7 @@ class _AttemptSeam:
         if not allowed:
             raise await pool_budget_exhausted_denial(
                 self._service._repository,
-                scope.key_pool_id,
+                pool_id,
                 current.provider,
                 _limit_operation(self._operation),
             )
@@ -2863,7 +2816,7 @@ class _AttemptSeam:
             return reservation
         return _BudgetReservation(
             reservation,
-            scope.key_pool_id,
+            pool_id,
             cost,
             window,
             record=record,
@@ -2932,7 +2885,10 @@ class _AttemptSeam:
             if isinstance(budget, _BudgetReservation) and not budget.refunded:
                 await self._refund_budget(budget)
         finally:
-            await _release_capacity(reservation, self._repository_limits, self._limits)
+            try:
+                await _release_capacity(reservation, self._repository_limits, self._limits)
+            finally:
+                await release_scrapecreators_settlement(self._service._repository, reservation)
 
     async def _refund_budget(self, budget: _BudgetReservation) -> None:
         async with self._service._repository.session() as session:
