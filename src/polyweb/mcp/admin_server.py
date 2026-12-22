@@ -14,6 +14,7 @@ from mcp.server.fastmcp import FastMCP
 from polyweb.configuration.version import current_package_version
 from polyweb.infrastructure import client_credentials as creds
 from polyweb.mcp import admin_auth as auth
+from polyweb.mcp import admin_gateway as gw
 from polyweb.mcp import admin_policy as pol
 from polyweb.mcp.admin_tools_cache import register_cache_tools
 from polyweb.mcp.admin_tools_models import register_models_tools
@@ -48,6 +49,7 @@ class AdminMcpConfig(auth.AdminMcpRuntime):
     stateless_http: bool = False
     host: str = "127.0.0.1"
     tool_registrars: tuple[ToolRegistrar, ...] = DEFAULT_TOOL_REGISTRARS
+    tool_mode: pol.AdminToolMode = pol.AdminToolMode.PROGRESSIVE
 
 
 def create_admin_runtime(config: AdminMcpConfig | None = None) -> auth.AdminMcpRuntime:
@@ -83,6 +85,13 @@ def create_admin_server(
     for registrar in cfg.tool_registrars:
         registrar(server, rt, cfg.policy)
     pol.normalize_server_tools(server)
+    if cfg.tool_mode is pol.AdminToolMode.PROGRESSIVE:
+        return gw.build_progressive_server(
+            server,
+            host=cfg.host,
+            stateless_http=cfg.stateless_http,
+            version=current_package_version(),
+        )
     return server
 
 
@@ -122,12 +131,31 @@ def _target(a: Namespace, env: Mapping[str, str], is_http: bool, **kw: Any) -> A
 
 
 def _cli_cfg(argv: Sequence[str] | None, env: Mapping[str, str]) -> _Cli:
-    ap = _QuietParser(prog="polyweb-admin-mcp", allow_abbrev=False)
-    for f in ("--transport", "--host", "--port", "--api-url", "--profile", "--toolsets"):
-        ap.add_argument(f)
-    bf = ("--stateless", "--read-only", "--no-destructive", "--allow-secret-writes")
-    for f in (*bf, "--allow-insecure-http"):
-        ap.add_argument(f, action="store_true")
+    ap = _QuietParser(
+        prog="polyweb-admin-mcp",
+        description="Polyweb control-plane MCP server.",
+        allow_abbrev=False,
+    )
+    opts = (
+        ("--transport", "Transport: stdio (default) or streamable-http"),
+        ("--host", "Bind host for streamable-http (default: 127.0.0.1)"),
+        ("--port", "Bind port for streamable-http (1-65535)"),
+        ("--api-url", "Polyweb REST API base URL"),
+        ("--profile", "Credential profile name (stdio only)"),
+        ("--toolsets", "Comma-separated admin toolset allowlist"),
+        ("--mode", "Tool surface: progressive (default) or direct"),
+    )
+    for flag, h in opts:
+        ap.add_argument(flag, help=h)
+    flags = (
+        ("--stateless", "Stateless HTTP session mode"),
+        ("--read-only", "Expose only read-only admin actions"),
+        ("--no-destructive", "Hide destructive actions"),
+        ("--allow-secret-writes", "Enable secret-writing actions"),
+        ("--allow-insecure-http", "Allow plain http:// outside loopback"),
+    )
+    for flag, h in flags:
+        ap.add_argument(flag, action="store_true", help=h)
     a = ap.parse_args(argv)
     if (tx := _opt(a.transport, env, "transport", "stdio")) not in {"stdio", "streamable-http"}:
         raise ValueError("transport must be 'stdio' or 'streamable-http'")
@@ -137,11 +165,12 @@ def _cli_cfg(argv: Sequence[str] | None, env: Mapping[str, str]) -> _Cli:
     if (is_http and port is None) or (port is not None and not (1 <= port <= 65535)):
         raise ValueError("--port must be an integer between 1 and 65535")
     ts_raw = str(a.toolsets) if a.toolsets is not None else env.get(f"{_EP}TOOLSETS")
+    mode = pol.parse_tool_mode(_opt(a.mode, env, "mode"))
     ks = ("read_only", "allow_secret_writes", "stateless")
     ro, sw, st = (_b(env, f"{_EP}{k.upper()}", on=bool(getattr(a, k))) for k in ks)
     ad = not bool(a.no_destructive) and _b(env, f"{_EP}ALLOW_DESTRUCTIVE", default=True)
     p = pol.AdminMcpPolicy(ro, pol.parse_toolsets(ts_raw), ad, sw)
-    return port, _target(a, env, is_http, policy=p, stateless_http=st, host=host)
+    return port, _target(a, env, is_http, policy=p, stateless_http=st, host=host, tool_mode=mode)
 
 
 def main(argv: Sequence[str] | None = None) -> None:

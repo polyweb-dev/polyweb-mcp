@@ -96,11 +96,13 @@ Details: [Caching and result replay](polyweb-docs/src/content/docs/concepts/cach
 
 ## Administer it from an AI agent (Admin MCP)
 
-`polyweb-admin-mcp` is an opt-in control-plane MCP server exposing up to 86
-administrative tools across 15 toolsets (80 enabled by default) with live human
-JWT verification (rejecting `fs_live_*` keys), `--read-only`, `--toolsets`,
-`--no-destructive`, default-off `--allow-secret-writes`, and `confirm: true`
-destructive guards.
+`polyweb-admin-mcp` is an opt-in control-plane MCP server exposing up to 94
+administrative actions across 16 toolsets (86 enabled by default) through a
+4-tool progressive discovery gateway (`admin_discover`, `admin_read`,
+`admin_write`, `admin_destructive`, ~513 tokens including instructions;
+`--mode direct` opt-in) with live human JWT verification (rejecting `fs_live_*`
+keys), `--read-only`, `--toolsets`, `--no-destructive`, default-off
+`--allow-secret-writes`, and `confirm: true` destructive guards.
 
 ```bash
 docker compose --profile admin-mcp up --build -d

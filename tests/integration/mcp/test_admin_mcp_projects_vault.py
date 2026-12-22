@@ -29,7 +29,13 @@ async def test_admin_mcp_projects_vault_e2e(tmp_path, auth_secret, monkeypatch):
         usr = await create_temp_user(repo, temp_email("pvusr"), system_admin=False, password=pw)
         _, adm_h = await _login(tx, api, adm.email, pw)
         _, usr_h = await _login(tx, api, usr.email, pw)
-        cfg = admin_server.AdminMcpConfig(api, http_only=True, transport=tx, policy=p_sw)
+        cfg = admin_server.AdminMcpConfig(
+            api,
+            http_only=True,
+            transport=tx,
+            policy=p_sw,
+            tool_mode=admin_policy.AdminToolMode.DIRECT,
+        )
         rt = admin_server.create_admin_runtime(cfg)
         app = admin_auth.build_admin_http_app(admin_server.create_admin_server(cfg, runtime=rt), rt)
         await stack.enter_async_context(app.router.lifespan_context(app))

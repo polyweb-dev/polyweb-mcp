@@ -89,16 +89,21 @@ async def test_admin_mcp_http_e2e(tmp_path, auth_secret, monkeypatch):
         app = await _open(srv.AdminMcpConfig(api_url, http_only=True, transport=api_tx))
         await _check_http_guards(app, mcp_url, hdr, key)
         async with _mcp_session(app, mcp_url, hdr) as s:
-            assert (await s.initialize()).serverInfo.name == "polyweb-admin"
-            assert set(ns) <= {t.name for t in (await s.list_tools()).tools}
-            rs = [await s.call_tool(n, {}) for n in ns]
+            init = await s.initialize()
+            assert init.serverInfo.name == "polyweb-admin"
+            t_names = {t.name for t in (await s.list_tools()).tools}
+            assert t_names == {"admin_discover", "admin_read", "admin_write", "admin_destructive"}
+            disc = await s.call_tool("admin_discover", {"domain": "auth"})
+            assert disc.isError is not True and disc.structuredContent["count"] == 1
+            rs = [await s.call_tool("admin_read", {"action": n}) for n in ns]
             assert all(r.isError is not True for r in rs)
             me, hl, ct = (json.loads(r.content[0].text) for r in rs)
             assert me["user"]["email"] == adm.email and me["access"]["permissions"]
             assert hl == {"status": "ok"} and ct["permissions"] and ct["presets"]
+            assert "\n" not in rs[0].content[0].text and rs[0].structuredContent == me
         async with _mcp_session(app, mcp_url, hdr2) as s2:
             await s2.initialize()
-            r2 = await s2.call_tool("whoami", {})
+            r2 = await s2.call_tool("admin_read", {"action": "whoami"})
             assert r2.isError is not True
             me2 = json.loads(r2.content[0].text)
             assert me2["user"]["email"] == u2.email
@@ -112,7 +117,13 @@ async def test_admin_mcp_http_e2e(tmp_path, auth_secret, monkeypatch):
                 return {"ok": ctx is not None}
 
         ro = pol.AdminMcpPolicy(read_only=True, toolsets=frozenset({pol.AdminToolset.AUTH}))
-        f_kw = {"http_only": True, "transport": api_tx, "policy": ro, "tool_registrars": (_extra,)}
+        f_kw = {
+            "http_only": True,
+            "transport": api_tx,
+            "policy": ro,
+            "tool_registrars": (_extra,),
+            "tool_mode": pol.AdminToolMode.DIRECT,
+        }
         f_app = await _open(srv.AdminMcpConfig(api_url, **f_kw))
         async with _mcp_session(f_app, mcp_url, hdr) as fs:
             await fs.initialize()

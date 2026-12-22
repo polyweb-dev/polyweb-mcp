@@ -7,13 +7,21 @@ from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Self
+from weakref import WeakKeyDictionary
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.utilities.func_metadata import FuncMetadata
-from mcp.types import ToolAnnotations
+from mcp.types import TextContent, ToolAnnotations
 from pydantic import BaseModel, SecretStr, ValidationError
+from pydantic_core import to_jsonable_python
 
 from polyweb.infrastructure.client_credentials import CredentialStoreError
+from polyweb.infrastructure.schema_compact import (
+    compact_json_schema as compact_json_schema,
+)
+from polyweb.infrastructure.schema_compact import (
+    inline_schema_refs as inline_schema_refs,
+)
 from polyweb.models.client import ClientErrorCode as _E
 from polyweb.services.api_client import PolywebClientError, redact_secrets
 
@@ -28,6 +36,28 @@ class AdminToolset(StrEnum):
 
 class ToolSafety(StrEnum):
     READ, WRITE, DESTRUCTIVE, SECRET_WRITE = "read", "write", "destructive", "secret_write"
+
+
+class AdminToolMode(StrEnum):
+    PROGRESSIVE, DIRECT = "progressive", "direct"
+
+
+type _ToolMeta = tuple[AdminToolset, tuple[ToolSafety, ...]]
+_SERVER_TOOL_META: WeakKeyDictionary[FastMCP, dict[str, _ToolMeta]] = WeakKeyDictionary()
+
+
+def server_tool_meta(server: FastMCP) -> dict[str, _ToolMeta]:
+    """Return registered ``(toolset, safety_classes)`` metadata keyed by tool name."""
+    return _SERVER_TOOL_META.get(server, {})
+
+
+def parse_tool_mode(raw: str | None) -> AdminToolMode:
+    if raw is None:
+        return AdminToolMode.PROGRESSIVE
+    tok = raw.strip().casefold()
+    if tok not in AdminToolMode:
+        raise ValueError("mode must be 'progressive' or 'direct'")
+    return AdminToolMode(tok)
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,7 +113,8 @@ def register_admin_tool[F: Callable[..., Any]](
             non_r = ToolSafety.DESTRUCTIVE if ToolSafety.DESTRUCTIVE in ss else ToolSafety.WRITE
             s_ann = ToolSafety.READ if all(s is ToolSafety.READ for s in ss) else non_r
             ann = tool_annotations(title, s_ann, idempotent=idempotent, open_world=open_world)
-            server.add_tool(fn, name=name, title=title, description=description, annotations=ann)
+            server.add_tool(fn, name=name, description=description, annotations=ann)
+            _SERVER_TOOL_META.setdefault(server, {})[name] = (toolset, ss)
         return fn
 
     return _dec
@@ -113,30 +144,14 @@ class AdminMcpError(RuntimeError):
     def confirmation_required(cls, action: str) -> Self:
         return cls(_E.CONFIRMATION_REQUIRED, f"confirm=true is required to {action}")
 
+    @classmethod
+    def policy_denied(cls, detail: str) -> Self:
+        return cls(_E.POLICY_DENIED, detail, status_code=403)
+
 
 def require_confirm(confirm: bool, action: str) -> None:
     if confirm is not True:
         raise AdminMcpError.confirmation_required(action)
-
-
-def inline_schema_refs(schema: dict[str, Any]) -> dict[str, Any]:
-    if not isinstance(defs := schema.get("$defs", {}), dict):
-        raise ValueError("tool schema $defs must be a JSON object")
-
-    def _walk(node: Any, seen: frozenset[str]) -> Any:
-        if not isinstance(node, dict):
-            return [_walk(i, seen) for i in node] if isinstance(node, list) else node
-        if "$ref" not in node:
-            return {k: _walk(v, seen) for k, v in node.items() if k != "$defs"}
-        ref = node["$ref"]
-        name = ref[8:] if isinstance(ref, str) and ref.startswith("#/$defs/") else ""
-        if not name or name in seen or name not in defs:
-            raise ValueError(f"invalid or recursive tool schema reference: {ref!r}")
-        if not isinstance(target := _walk(defs[name], seen | {name}), dict):
-            raise ValueError(f"tool schema reference {ref} must resolve to an object")
-        return target | {k: _walk(v, seen) for k, v in node.items() if k not in {"$ref", "$defs"}}
-
-    return dict(_walk(schema, frozenset()))
 
 
 class _SafeFuncMetadata(FuncMetadata):
@@ -157,20 +172,22 @@ class _SafeFuncMetadata(FuncMetadata):
         args = parsed.model_dump_one_level() | (arguments_to_pass_directly or {})
         return await fn(**args) if fn_is_async else fn(**args)
 
+    def convert_result(self, result: Any) -> Any:
+        if isinstance(result, dict):
+            safe = to_jsonable_python(serialize_result(result), fallback=str)
+            txt = json.dumps(safe, separators=(",", ":"), ensure_ascii=False)
+            return ([TextContent(type="text", text=txt)], safe)
+        return super().convert_result(result)
+
 
 def normalize_server_tools(server: FastMCP) -> None:
     for tool in server._tool_manager.list_tools():
-        tool.parameters = inline_schema_refs(tool.parameters)
-        tool.parameters["title"] = f"{tool.name}Arguments"
+        tool.parameters = compact_json_schema(tool.parameters, inline_refs=True)
         tool.description = inspect.cleandoc(d) if (d := tool.description) else d
         m = tool.fn_metadata
-        out_s = inline_schema_refs(m.output_schema) if m.output_schema is not None else None
-        if out_s is not None:
-            out_s["title"] = f"{tool.name}Output"
-        if not isinstance(m, _SafeFuncMetadata) or out_s != m.output_schema:
-            o, w = m.output_model, m.wrap_output
+        if not isinstance(m, _SafeFuncMetadata) or m.output_schema is not None:
             tool.fn_metadata = _SafeFuncMetadata(
-                arg_model=m.arg_model, output_schema=out_s, output_model=o, wrap_output=w
+                arg_model=m.arg_model, output_schema=None, output_model=None, wrap_output=False
             )
             tool.__dict__.pop("output_schema", None)
 
