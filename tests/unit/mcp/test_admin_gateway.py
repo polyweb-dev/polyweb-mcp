@@ -14,7 +14,7 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import SecretStr
 
 from polyweb.infrastructure.client_credentials import FileCredentialStore
-from polyweb.mcp.admin_gateway import build_progressive_server
+from polyweb.mcp.admin_gateway import _strip_confirm, build_progressive_server
 from polyweb.mcp.admin_policy import (
     AdminMcpPolicy,
     AdminToolMode,
@@ -45,12 +45,19 @@ async def test_progressive_policy_surface_annotations_and_schema_validity() -> N
     def_tools = {t.name: t for t in await _mk().list_tools()}
     assert set(def_tools) == {"admin_discover", "admin_read", "admin_write", "admin_destructive"}
     _assert_valid_schemas(list(def_tools.values()))
-    assert def_tools["admin_discover"].annotations.readOnlyHint is True
-    assert def_tools["admin_read"].annotations.readOnlyHint is True
-    assert def_tools["admin_read"].annotations.openWorldHint is True
-    assert def_tools["admin_write"].annotations.readOnlyHint is False
-    assert def_tools["admin_write"].annotations.destructiveHint is False
-    assert def_tools["admin_destructive"].annotations.destructiveHint is True
+    ann = {k: v.annotations for k, v in def_tools.items()}
+    assert ann["admin_discover"].readOnlyHint and ann["admin_read"].readOnlyHint
+    assert ann["admin_read"].openWorldHint and ann["admin_destructive"].destructiveHint
+    assert not ann["admin_write"].readOnlyHint and not ann["admin_write"].destructiveHint
+    assert _strip_confirm({"properties": {"confirm": {}}, "required": ["confirm"]}) == {
+        "properties": {}
+    }
+    assert _strip_confirm(
+        {"properties": {"id": {}, "confirm": {}}, "required": ["id", "confirm"]}
+    ) == {
+        "properties": {"id": {}},
+        "required": ["id"],
+    }
     props = def_tools["admin_discover"].inputSchema["properties"]
     assert props["safety"]["enum"] == ["read", "write", "destructive", None]
     assert None in props["domain"]["enum"]
@@ -148,6 +155,9 @@ async def test_progressive_discover_dispatch_policy_and_secret_hygiene(tmp_path:
     assert "list_vault_keys" in names_vault and "create_vault_key" not in names_vault
     d_trunc = await _call(srv, "admin_discover", include_schema=True)
     assert d_trunc["truncated"] is True and len(d_trunc["actions"]) == 12
+    assert (await _call(srv, "admin_discover", query="circuit breaker"))["count"] >= 1
+    assert (await _call(srv, "admin_discover", query="provider nonexistent_word"))["count"] >= 1
+    assert (await _call(srv, "admin_discover", query="   "))["count"] == 86
 
     leaked = (
         "fs_live_secret_111",
@@ -210,19 +220,17 @@ async def test_progressive_discover_dispatch_policy_and_secret_hygiene(tmp_path:
         assert e_bad["code"] == "validation_error" and e_bad["detail"] == "invalid input parameters"
 
     sec = "sk-smuggle-prog-999"
+    bad_body = {"expected_revision": 1, "config": {}, "classifier_api_key": sec}
     e_sm = await _err(
         srv,
         "admin_write",
         secret=sec,
         action="update_system_cache_config",
-        params={"body": {"expected_revision": 1, "config": {}, "classifier_api_key": sec}},
+        params={"body": bad_body},
     )
     assert e_sm["code"] == "validation_error" and sec not in json.dumps(e_sm) and len(seen) == n0
-
-    res_arc = await _call(
-        srv, "admin_destructive", action="archive_project", params={"project_id": pid}, confirm=True
-    )
-    assert res_arc["status"] == "archived"
+    arc_kw = {"action": "archive_project", "params": {"project_id": pid}, "confirm": True}
+    assert (await _call(srv, "admin_destructive", **arc_kw))["status"] == "archived"
 
     custom = FastMCP("polyweb-admin")
 

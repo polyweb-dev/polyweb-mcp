@@ -41,12 +41,12 @@ def _bucket_for(safety: tuple[pol.ToolSafety, ...]) -> _Bucket:
 
 def _strip_confirm(schema: dict[str, Any]) -> dict[str, Any]:
     out = dict(schema)
-    if isinstance(props := out.get("properties"), dict) and "confirm" in props:
+    if isinstance(props := out.get("properties"), dict):
         out["properties"] = {k: v for k, v in props.items() if k != "confirm"}
-    if isinstance(req := out.get("required"), list) and "confirm" in req:
-        rem = [k for k in req if k != "confirm"]
-        out["required"] = rem if rem else out.pop("required", None)
-        if not rem:
+    if isinstance(req := out.get("required"), list):
+        if rem := [k for k in req if k != "confirm"]:
+            out["required"] = rem
+        else:
             out.pop("required", None)
     return out
 
