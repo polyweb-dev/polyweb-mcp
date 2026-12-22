@@ -18,7 +18,7 @@ _MIN_SQLITE_INT: Final[int] = -(1 << 63)
 _MAX_SQLITE_INT: Final[int] = (1 << 63) - 1
 _MIN_EPOCH: Final[int] = -62_135_596_800
 _MAX_EPOCH: Final[int] = 253_402_300_799
-_HIT_TIERS: Final[tuple[str, ...]] = ("bm25", "exact", "hybrid", "semantic", "url")
+_HIT_TIERS: Final[tuple[str, ...]] = ("bm25", "exact", "hybrid", "semantic", "upstream", "url")
 _HIT_SQL: Final[str] = f"hit = 1 AND tier IN ({', '.join(f'{t!r}' for t in _HIT_TIERS)})"
 _MISS_SQL: Final[str] = "hit = 0 AND tier != 'bypass'"
 _BYPASS_SQL: Final[str] = "hit = 0 AND tier = 'bypass'"

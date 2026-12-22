@@ -135,6 +135,7 @@ class TraceAttribute:
     #: Reserved legacy key; untrusted callers cannot inject it.
     SAMPLED: Final[str] = "polyweb.trace.sampled"
     CACHE_HIT_TIER: Final[str] = "polyweb.cache.hit_tier"
+    CACHE_ORIGIN: Final[str] = "polyweb.cache.origin"
     CACHE_CACHED_AT: Final[str] = "polyweb.cache.cached_at"
     CACHE_AGE_SECONDS: Final[str] = "polyweb.cache.age_seconds"
     CACHE_CATEGORY: Final[str] = "polyweb.cache.category"
@@ -270,6 +271,7 @@ class TraceRequestedRouting(ContractModel):
 
 class _TraceCacheFields(ContractModel):
     cache_hit_tier: str | None = None
+    cache_origin: str | None = None
     cached_at: AwareDatetime | None = None
     cache_age_seconds: int | None = Field(default=None, ge=0)
     cache_category: str | None = None

@@ -9,7 +9,9 @@ and never obtains a missing ID through a hidden lookup.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Final
 from urllib.parse import SplitResult, parse_qs, urlsplit
 
@@ -19,7 +21,10 @@ from polyweb.adapters._scrapecreators_support import (
     canonicalize_public_url,
 )
 from polyweb.models.contracts import FetchRequest
-from polyweb.models.scrapecreators.descriptor import ScrapeCreatorsRouteDescriptor
+from polyweb.models.scrapecreators.descriptor import (
+    ScrapeCreatorsCacheMaxAge,
+    ScrapeCreatorsRouteDescriptor,
+)
 from polyweb.models.scrapecreators.options import ScrapeCreatorsFetchOptions, resolve_fetch_route
 from polyweb.models.scrapecreators.url_matchers import (
     _EXPLICIT_ANCHOR_OPTS,
@@ -28,7 +33,25 @@ from polyweb.models.scrapecreators.url_matchers import (
     validate_raw_fetch_url,
 )
 
-__all__ = ["build_scrapecreators_fetch_request"]
+__all__ = ["build_scrapecreators_fetch_request", "override_scrapecreators_cache_max_age"]
+
+_UNSET: Final[object] = object()
+_CACHE_MAX_AGE_OVERRIDE: ContextVar[object] = ContextVar(
+    "scrapecreators_cache_max_age_override", default=_UNSET
+)
+
+
+@contextmanager
+def override_scrapecreators_cache_max_age(
+    value: ScrapeCreatorsCacheMaxAge | None,
+) -> Generator[None]:
+    """Override or strip ``cache_max_age`` on wire Fetch requests without mutating them."""
+    token = _CACHE_MAX_AGE_OVERRIDE.set(value)
+    try:
+        yield
+    finally:
+        _CACHE_MAX_AGE_OVERRIDE.reset(token)
+
 
 _TWITTER_RESERVED: Final[frozenset[str]] = frozenset(
     {"i", "home", "explore", "search", "notifications", "messages", "settings", "intent", "share"}
@@ -473,6 +496,16 @@ def build_scrapecreators_fetch_request(
 
     canonical_url = canonicalize_public_url(target_url)
     values = _option_map(options)
+    override = _CACHE_MAX_AGE_OVERRIDE.get()
+    if override is not _UNSET:
+        if override is None:
+            values.pop("cache_max_age", None)
+        elif (
+            isinstance(override, str)
+            and descriptor.freshness.supports_cache_max_age
+            and not values.get("download_media")
+        ):
+            values["cache_max_age"] = override
     wire_entries = _collect_anchor_entries(descriptor, canonical_url, values)
 
     for opt_name, raw_val in values.items():

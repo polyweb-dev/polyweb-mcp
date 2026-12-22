@@ -87,6 +87,7 @@ class ScrapeCreatorsBillingObservation:
     credits_charged_malformed: bool
     upstream_cached: bool
     cached_at: str | None
+    cached_at_malformed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,12 +251,14 @@ def _extract_billing(payload: Any) -> ScrapeCreatorsBillingObservation:
     cached_at = (
         raw_cached_at.strip() if isinstance(raw_cached_at, str) and raw_cached_at.strip() else None
     )
+    cached_at_malformed = "cached_at" in payload and raw_cached_at is not None and cached_at is None
     return ScrapeCreatorsBillingObservation(
         credits_charged=charged,
         credits_charged_present=present,
         credits_charged_malformed=malformed,
         upstream_cached=payload.get("cached") is True,
         cached_at=cached_at,
+        cached_at_malformed=cached_at_malformed,
     )
 
 

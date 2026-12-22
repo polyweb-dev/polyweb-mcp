@@ -47,7 +47,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from polyweb.configuration.version import db_auto_upgrade_enabled
-from polyweb.models.cache import CacheHitTier, CacheMode, CacheVolatilityTier
+from polyweb.models.cache import CacheHitTier, CacheMode, CacheOrigin, CacheVolatilityTier
 from polyweb.models.contracts import (
     AGGREGATED_PROVIDER,
     CostSource,
@@ -687,6 +687,7 @@ class _ProjectedTraceCacheFields:
     """Validated scalar cache fields projected onto a trace summary or detail."""
 
     cache_hit_tier: str | None = None
+    cache_origin: str | None = None
     cached_at: datetime | None = None
     cache_age_seconds: int | None = None
     cache_category: str | None = None
@@ -765,6 +766,7 @@ def _trace_cache_fields(attributes_json: object) -> _ProjectedTraceCacheFields:
         return _ProjectedTraceCacheFields()
     return _ProjectedTraceCacheFields(
         cache_hit_tier=_optional_enum_str(attrs.get(TraceAttribute.CACHE_HIT_TIER), CacheHitTier),
+        cache_origin=_optional_enum_str(attrs.get(TraceAttribute.CACHE_ORIGIN), CacheOrigin),
         cached_at=_parse_iso_optional(attrs.get(TraceAttribute.CACHE_CACHED_AT)),
         cache_age_seconds=_optional_nonneg_int(attrs.get(TraceAttribute.CACHE_AGE_SECONDS)),
         cache_category=_optional_enum_str(
@@ -833,6 +835,7 @@ def _trace_summary(
         error=trace_error(row.status_message, row.error_type),
         **_trace_extra(getattr(row, "attributes_json", None)),
         cache_hit_tier=cache.cache_hit_tier,
+        cache_origin=cache.cache_origin,
         cached_at=cache.cached_at,
         cache_age_seconds=cache.cache_age_seconds,
         cache_category=cache.cache_category,

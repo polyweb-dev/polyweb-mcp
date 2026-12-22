@@ -200,6 +200,8 @@ def test_resolution_without_stored_documents_uses_catalog_defaults() -> None:
         "execution.scrapecreators_max_credits_per_call": 1,
         "execution.scrapecreators_multi_credit_enabled": False,
         "execution.scrapecreators_paid_transcript_enabled": False,
+        "execution.scrapecreators_upstream_cache_enabled": False,
+        "execution.scrapecreators_fetch_cache_ttl_seconds": 604800,
         "trace.detail": "full",
         "trace.retention_days": None,
         "system.max_timeout_seconds": 300.0,

@@ -367,6 +367,7 @@ def _cache_root_attributes(
         return {}
     raw: dict[str, object | None] = {
         TraceAttribute.CACHE_HIT_TIER: cache.tier.value,
+        TraceAttribute.CACHE_ORIGIN: cache.origin.value if cache.origin else None,
         TraceAttribute.CACHE_CACHED_AT: cache.cached_at.isoformat() if cache.cached_at else None,
         TraceAttribute.CACHE_AGE_SECONDS: cache.age_seconds,
         TraceAttribute.CACHE_CATEGORY: cache.category.value if cache.category else None,
@@ -396,6 +397,7 @@ def _cache_output_fields(
         return {}
     raw: dict[str, object | None] = {
         "cache_hit_tier": cache.tier.value,
+        "cache_origin": cache.origin.value if cache.origin else None,
         "cached_at": cache.cached_at.isoformat() if cache.cached_at else None,
         "cache_age_seconds": cache.age_seconds,
         "cache_category": cache.category.value if cache.category else None,

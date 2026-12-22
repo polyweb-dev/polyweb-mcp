@@ -75,6 +75,7 @@ def test_cache_enums_and_scope_constraint_order() -> None:
         "bm25",
         "hybrid",
         "url",
+        "upstream",
         "miss",
         "bypass",
     }

@@ -1881,7 +1881,7 @@ async def _check_candidate_usability(
     candidate: _Candidate,
     request: SearchRequest | FetchRequest,
     operation: UsageOperation,
-) -> tuple[bool, str | None, LimitDeniedError | None, bool]:
+) -> tuple[bool, str | None, UUID | None, LimitDeniedError | None, bool]:
     leg = await resolver.resolve_candidate_leg(
         plan.context,
         candidate,
@@ -1889,10 +1889,16 @@ async def _check_candidate_usability(
         project_max_concurrency=plan.project_max_concurrency,
     )
     if leg is None:
-        return False, None, None, False
+        return False, None, None, None, False
     try:
         if not resolver.leg_allows(leg, request, operation):
-            return True, None, None, False
+            return True, None, None, None, False
+        verify_policy = getattr(resolver, "verify_candidate_policy", None)
+        if callable(verify_policy):
+            try:
+                await verify_policy(plan.context, leg, request, operation)
+            except LimitDeniedError as denial:
+                return True, None, None, denial, False
         blocked, denial = await _check_block_state(
             plan.verified_blocked,
             plan.verified_denials,
@@ -1901,7 +1907,13 @@ async def _check_candidate_usability(
             candidate.health,
             operation,
         )
-        return True, (None if blocked else leg.provider), denial, (blocked and denial is None)
+        return (
+            True,
+            (None if blocked else leg.provider),
+            (None if blocked else leg.binding.id),
+            denial,
+            (blocked and denial is None),
+        )
     finally:
         leg.lease.release()
 
@@ -1949,27 +1961,40 @@ def _no_eligible_provider(
     )
 
 
+def _provider_cache_token(provider: str, binding_id: UUID | None) -> str:
+    if provider == ProviderName.SCRAPECREATORS.value and binding_id is not None:
+        return f"{provider}:{binding_id}"
+    return provider
+
+
 def _cache_provider_key(
     routing: RoutingPreference,
     provider: str,
     candidates: Sequence[_Candidate],
     operation: UsageOperation,
+    *,
+    binding_id: UUID | None = None,
 ) -> str:
     """Return the stable cache ``provider_key`` for one non-fanout usable leg."""
+    token = _provider_cache_token(provider, binding_id)
     if routing.binding_id is not None or routing.mode not in (
         RoutingMode.AUTO,
         RoutingMode.REQUIRE,
     ):
-        return provider
+        return token
     allowed = sorted(
         {
-            provider,
-            *(c.provider for c in candidates if c.pool_active and c.config.allows(operation)),
+            token,
+            *(
+                _provider_cache_token(c.provider, c.binding.id)
+                for c in candidates
+                if c.pool_active and c.config.allows(operation)
+            ),
         }
     )
     if routing.mode is RoutingMode.AUTO or not routing.providers:
         return f"auto:{','.join(allowed)}"
-    return f"require:{','.join(allowed)}" if len(allowed) > 1 else provider
+    return f"require:{','.join(allowed)}" if len(allowed) > 1 else token
 
 
 async def verify_pre_admission_usability(
@@ -1985,7 +2010,7 @@ async def verify_pre_admission_usability(
     resolved, usable, non_402_blocked = 0, [], False
     first_denial: LimitDeniedError | None = None
     for candidate in candidates:
-        did_resolve, provider, denial, blocked_other = await _check_candidate_usability(
+        did_resolve, provider, binding_id, denial, blocked_other = await _check_candidate_usability(
             resolver, plan, candidate, request, operation
         )
         if did_resolve:
@@ -1996,8 +2021,10 @@ async def verify_pre_admission_usability(
             non_402_blocked = True
         if provider is not None:
             if not is_fanout:
-                return _cache_provider_key(request.routing, provider, candidates, operation)
-            usable.append(provider)
+                return _cache_provider_key(
+                    request.routing, provider, candidates, operation, binding_id=binding_id
+                )
+            usable.append(_provider_cache_token(provider, binding_id))
     if usable:
         return f"fanout:{','.join(sorted(set(usable)))}"
     if first_denial is not None and not non_402_blocked:
