@@ -1,0 +1,1130 @@
+"""Unit tests for ScrapeCreators Fetch URL dispatch and document normalization."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from polyweb.adapters._scrapecreators_fetch_dispatch import build_scrapecreators_fetch_request
+from polyweb.adapters._scrapecreators_fetch_normalize import (
+    extract_next_cursor,
+    normalize_scrapecreators_fetch_response,
+    resolve_canonical_fetch_url,
+)
+from polyweb.adapters._scrapecreators_support import (
+    MAX_METADATA_BYTES,
+    SCRAPECREATORS_BASE_URL,
+    ScrapeCreatorsNotFoundError,
+    ScrapeCreatorsPayloadError,
+    build_wire_request,
+    encode_wire_body_value,
+    encode_wire_query_value,
+)
+from polyweb.adapters.registry import adapter_factory
+from polyweb.models.contracts import FetchRequest
+from polyweb.models.provider_names import ProviderName
+from polyweb.models.scrapecreators import (
+    ROUTE_BY_ID,
+    SCRAPECREATORS_POST_FALLBACK_THRESHOLD_BYTES,
+)
+
+FIXED_NOW = datetime(2026, 12, 21, 12, 0, 0, tzinfo=UTC)
+
+
+def _req(url: str, opts: dict[str, Any] | None = None, **extra: Any) -> FetchRequest:
+    data: dict[str, Any] = {"url": url, **extra}
+    if opts is not None:
+        data["providerOptions"] = {"scrapecreators": opts}
+    return FetchRequest.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    ("url", "opts", "exp_path", "exp_params", "exp_credits"),
+    [
+        # LinkedIn
+        (
+            "https://www.linkedin.com/in/alice?utm_source=x#top",
+            {},
+            "/v1/linkedin/profile",
+            {"url": "https://www.linkedin.com/in/alice"},
+            1,
+        ),
+        (
+            "https://www.linkedin.com/company/acme",
+            {"resource": "company_posts", "page": 2},
+            "/v1/linkedin/company/posts",
+            {"url": "https://www.linkedin.com/company/acme", "page": "2"},
+            1,
+        ),
+        (
+            "https://www.linkedin.com/posts/acme_123",
+            {"resource": "transcript"},
+            "/v1/linkedin/post/transcript",
+            {"url": "https://www.linkedin.com/posts/acme_123"},
+            1,
+        ),
+        # Reddit
+        (
+            "https://www.reddit.com/r/python",
+            {"sort_by": "top", "timeframe": "week", "trim": True, "cursor": "t3_abc"},
+            "/v1/reddit/subreddit",
+            {
+                "subreddit": "python",
+                "sort": "top",
+                "timeframe": "week",
+                "trim": "true",
+                "after": "t3_abc",
+            },
+            1,
+        ),
+        (
+            "https://www.reddit.com/r/python/comments/abc/title/",
+            {"resource": "comments", "sort_by": "confidence", "trim": False},
+            "/v1/reddit/post/comments",
+            {
+                "url": "https://www.reddit.com/r/python/comments/abc/title/",
+                "sort": "confidence",
+                "trim": "false",
+            },
+            1,
+        ),
+        (
+            "https://www.reddit.com/r/python/about",
+            {"resource": "subreddit_details"},
+            "/v1/reddit/subreddit/details",
+            {"url": "https://www.reddit.com/r/python/about"},
+            1,
+        ),
+        # Instagram
+        (
+            "https://www.instagram.com/acme/",
+            {"trim": True, "cache_max_age": "7d"},
+            "/v1/instagram/profile",
+            {"handle": "acme", "trim": "true", "cache_max_age": "7d"},
+            1,
+        ),
+        (
+            "https://www.instagram.com/acme/",
+            {"resource": "basic_profile", "user_id": "42"},
+            "/v1/instagram/basic-profile",
+            {"userId": "42"},
+            1,
+        ),
+        (
+            "https://www.instagram.com/p/SHORT1/",
+            {"resource": "comments", "include_replies": True},
+            "/v2/instagram/post/comments",
+            {"url": "https://www.instagram.com/p/SHORT1/", "include_replies": "true"},
+            15,
+        ),
+        (
+            "https://www.instagram.com/p/SHORT1/",
+            {"download_media": True},
+            "/v1/instagram/post",
+            {"url": "https://www.instagram.com/p/SHORT1/", "download_media": "true"},
+            10,
+        ),
+        (
+            "https://www.instagram.com/reels/audio/98765/",
+            {},
+            "/v1/instagram/audio/reels",
+            {"audio_id": "98765"},
+            1,
+        ),
+        (
+            "https://www.instagram.com/stories/highlights/555/",
+            {},
+            "/v1/instagram/user/highlight/detail",
+            {"id": "555"},
+            1,
+        ),
+        (
+            "https://www.instagram.com/reels/",
+            {},
+            "/v1/instagram/reels/trending",
+            {},
+            1,
+        ),
+        # YouTube (channel aliases, video, playlist, transcript, string-bool includeExtras)
+        (
+            "https://www.youtube.com/@acme",
+            {},
+            "/v1/youtube/channel",
+            {"url": "https://www.youtube.com/@acme"},
+            1,
+        ),
+        (
+            "https://www.youtube.com/",
+            {"resource": "channel", "channel_id": "UC123"},
+            "/v1/youtube/channel",
+            {"channelId": "UC123"},
+            1,
+        ),
+        (
+            "https://www.youtube.com/channel/UC123/videos",
+            {"resource": "videos", "include_extras": True, "sort_by": "popular"},
+            "/v1/youtube/channel-videos",
+            {"channelId": "UC123", "sort": "popular", "includeExtras": "true"},
+            1,
+        ),
+        (
+            "https://www.youtube.com/@acme/videos",
+            {"resource": "videos", "include_extras": False},
+            "/v1/youtube/channel-videos",
+            {"handle": "acme", "includeExtras": "false"},
+            1,
+        ),
+        (
+            "https://www.youtube.com/c/acme/shorts",
+            {"resource": "shorts"},
+            "/v1/youtube/channel/shorts",
+            {"handle": "acme"},
+            1,
+        ),
+        (
+            "https://www.youtube.com/playlist?list=PL123&utm_medium=web",
+            {},
+            "/v1/youtube/playlist",
+            {"playlist_id": "PL123"},
+            1,
+        ),
+        (
+            "https://youtu.be/vid99",
+            {"resource": "transcript", "language": "en", "original_audio": True},
+            "/v1/youtube/video/transcript",
+            {"url": "https://youtu.be/vid99", "language": "en", "original_audio": "true"},
+            1,
+        ),
+        # Facebook (profile string-booleans, post, events, marketplace, ad, comment_replies)
+        (
+            "https://www.facebook.com/acme",
+            {"get_business_hours": True, "include_gated_profile": False},
+            "/v1/facebook/profile",
+            {
+                "url": "https://www.facebook.com/acme",
+                "get_business_hours": "true",
+                "include_gated_profile": "false",
+            },
+            1,
+        ),
+        (
+            "https://www.facebook.com/acme/posts/123",
+            {"get_transcript": True},
+            "/v1/facebook/post",
+            {"url": "https://www.facebook.com/acme/posts/123", "get_transcript": "true"},
+            1,
+        ),
+        (
+            "https://www.facebook.com/events/explore/miami/456",
+            {"time_window": "this_week"},
+            "/v1/facebook/events",
+            {"url": "https://www.facebook.com/events/explore/miami/456", "time": "this_week"},
+            1,
+        ),
+        (
+            "https://www.facebook.com/marketplace/item/789",
+            {},
+            "/v1/facebook/marketplace/item",
+            {"url": "https://www.facebook.com/marketplace/item/789"},
+            1,
+        ),
+        (
+            "https://www.facebook.com/ads/library/?id=999",
+            {},
+            "/v1/facebook/adLibrary/ad",
+            {"url": "https://www.facebook.com/ads/library/?id=999"},
+            1,
+        ),
+        (
+            "https://www.facebook.com/acme/posts/123",
+            {"resource": "comment_replies", "feedback_id": "f1", "expansion_token": "e1"},
+            "/v1/facebook/post/comment/replies",
+            {"feedback_id": "f1", "expansion_token": "e1"},
+            1,
+        ),
+        # TikTok (profile, video, transcript string-bool, song clipId, ad_id, user_live, audience)
+        (
+            "https://www.tiktok.com/@acme",
+            {"resource": "audience"},
+            "/v1/tiktok/user/audience",
+            {"handle": "acme"},
+            26,
+        ),
+        (
+            "https://www.tiktok.com/@acme/video/123",
+            {"resource": "transcript", "use_ai_as_fallback": True},
+            "/v1/tiktok/video/transcript",
+            {"url": "https://www.tiktok.com/@acme/video/123", "use_ai_as_fallback": "true"},
+            1,
+        ),
+        (
+            "https://www.tiktok.com/@acme",
+            {"resource": "videos", "user_id": "u42", "include_pinned": False},
+            "/v3/tiktok/profile/videos",
+            {"handle": "acme", "user_id": "u42", "include_pinned": "false"},
+            1,
+        ),
+        (
+            "https://www.tiktok.com/@acme/live",
+            {},
+            "/v1/tiktok/user/live",
+            {"handle": "acme"},
+            1,
+        ),
+        (
+            "https://www.tiktok.com/music/Demo-Track-7370375686554782506",
+            {},
+            "/v1/tiktok/song",
+            {"clipId": "7370375686554782506"},
+            1,
+        ),
+        (
+            "https://library.tiktok.com/ads/detail/?ad_id=777111",
+            {},
+            "/v1/tiktok/ad-library/ad",
+            {"ad_id": "777111"},
+            1,
+        ),
+        (
+            "https://ads.tiktok.com/ads/detail/888222",
+            {},
+            "/v1/tiktok/ad-library/ad",
+            {"ad_id": "888222"},
+            1,
+        ),
+        # X/Twitter, Threads, Bluesky, Truth Social
+        (
+            "https://x.com/alice",
+            None,
+            "/v1/twitter/profile",
+            {"handle": "alice"},
+            1,
+        ),
+        (
+            "https://www.threads.net/alice",
+            {},
+            "/v1/threads/profile",
+            {"handle": "alice"},
+            1,
+        ),
+        (
+            "https://www.threads.com/@alice",
+            {"resource": "posts", "trim": True},
+            "/v1/threads/user/posts",
+            {"handle": "alice", "trim": "true"},
+            1,
+        ),
+        (
+            "https://bsky.app/profile/alice.bsky.social",
+            {},
+            "/v1/bluesky/profile",
+            {"handle": "alice.bsky.social"},
+            1,
+        ),
+        (
+            "https://truthsocial.com/@alice",
+            {},
+            "/v1/truthsocial/profile",
+            {"handle": "alice"},
+            1,
+        ),
+        # Snapchat, Telegram, Twitch, Kick, Pinterest, GitHub, Spotify, Apple Music, SoundCloud,
+        # Cosmos, Flickr, Kwai, Rumble, Amazon Shop, Google Ad, Link-in-Bio
+        (
+            "https://www.snapchat.com/add/alice",
+            {},
+            "/v1/snapchat/profile",
+            {"handle": "alice"},
+            1,
+        ),
+        (
+            "https://story.snapchat.com/s/alice",
+            {},
+            "/v1/snapchat/profile",
+            {"handle": "alice"},
+            1,
+        ),
+        (
+            "https://www.snapchat.com/@alice",
+            {},
+            "/v1/snapchat/profile",
+            {"handle": "alice"},
+            1,
+        ),
+        (
+            "https://t.me/s/acme_news",
+            {},
+            "/v1/telegram/channel",
+            {"handle": "acme_news"},
+            1,
+        ),
+        (
+            "https://t.me/acme_news",
+            {"resource": "posts"},
+            "/v1/telegram/channel/posts",
+            {"handle": "acme_news"},
+            1,
+        ),
+        (
+            "https://www.twitch.tv/acme/videos",
+            {"resource": "videos", "filter_by": "ARCHIVE"},
+            "/v1/twitch/user/videos",
+            {"handle": "acme", "filter_by": "ARCHIVE"},
+            1,
+        ),
+        (
+            "https://www.pinterest.com/alice/_created/",
+            {"resource": "pins", "feed": "created"},
+            "/v1/pinterest/user/pins",
+            {"handle": "alice", "feed": "created"},
+            1,
+        ),
+        (
+            "https://github.com/octocat",
+            {"resource": "pull_requests", "since": "2026-01-01"},
+            "/v1/github/user/pull-requests",
+            {"handle": "octocat", "since": "2026-01-01"},
+            1,
+        ),
+        (
+            "https://github.com/octocat/hello-world",
+            {},
+            "/v1/github/repository",
+            {"url": "https://github.com/octocat/hello-world"},
+            1,
+        ),
+        (
+            "https://open.spotify.com/track/trk42",
+            {},
+            "/v1/spotify/track",
+            {"url": "https://open.spotify.com/track/trk42"},
+            1,
+        ),
+        (
+            "https://open.spotify.com/",
+            {"resource": "track", "item_id": "trk42"},
+            "/v1/spotify/track",
+            {"id": "trk42"},
+            1,
+        ),
+        (
+            "https://music.apple.com/us/song/hit/1",
+            {},
+            "/v1/apple-music/track",
+            {"url": "https://music.apple.com/us/song/hit/1"},
+            1,
+        ),
+        (
+            "https://soundcloud.com/acme/tracks",
+            {"resource": "artist_tracks"},
+            "/v1/soundcloud/artist/tracks",
+            {"url": "https://soundcloud.com/acme/tracks"},
+            1,
+        ),
+        (
+            "https://www.cosmos.so/alice/elements",
+            {"resource": "posts"},
+            "/v1/cosmos/user/posts",
+            {"handle": "alice"},
+            1,
+        ),
+        (
+            "https://www.flickr.com/photos/alice",
+            {"resource": "posts"},
+            "/v1/flickr/user/posts",
+            {"url": "https://www.flickr.com/photos/alice"},
+            1,
+        ),
+        (
+            "https://www.kwai.com/@acme",
+            {"resource": "posts", "count": 10},
+            "/v1/kwai/user/posts",
+            {"url": "https://www.kwai.com/@acme", "count": "10"},
+            1,
+        ),
+        (
+            "https://rumble.com/v123-demo.html",
+            {},
+            "/v1/rumble/video",
+            {"url": "https://rumble.com/v123-demo.html"},
+            1,
+        ),
+        (
+            "https://www.amazon.com/shop/acme",
+            {},
+            "/v1/amazon/shop",
+            {"url": "https://www.amazon.com/shop/acme"},
+            1,
+        ),
+        (
+            "https://adstransparency.google.com/advertiser/AR1/creative/CR1",
+            {},
+            "/v1/google/ad",
+            {"url": "https://adstransparency.google.com/advertiser/AR1/creative/CR1"},
+            1,
+        ),
+        (
+            "https://linktr.ee/acme",
+            {},
+            "/v1/linktree",
+            {"url": "https://linktr.ee/acme"},
+            1,
+        ),
+        (
+            "https://komi.io/acme",
+            {},
+            "/v1/komi",
+            {"url": "https://komi.io/acme"},
+            1,
+        ),
+        (
+            "https://kick.com/acme",
+            {"resource": "live"},
+            "/v1/kick/livestream",
+            {"url": "https://kick.com/acme"},
+            1,
+        ),
+    ],
+)
+def test_fetch_dispatch_covers_all_families_and_wire_serialization(
+    url: str,
+    opts: dict[str, Any] | None,
+    exp_path: str,
+    exp_params: dict[str, str],
+    exp_credits: int,
+) -> None:
+    wire = build_scrapecreators_fetch_request(_req(url, opts))
+    assert wire.method == "GET"
+    assert wire.url == f"{SCRAPECREATORS_BASE_URL}{exp_path}"
+    assert dict(wire.query_params) == exp_params
+    assert wire.json_body is None
+    assert wire.max_credits == exp_credits
+    assert wire.full_url().startswith(f"{SCRAPECREATORS_BASE_URL}{exp_path}")
+
+
+@pytest.mark.parametrize(
+    ("url", "opts", "match"),
+    [
+        # Ambiguous profile vs post paths across platforms
+        ("https://www.instagram.com/p/ABC/", {"resource": "posts"}, r"Instagram profile/feed"),
+        ("https://www.instagram.com/acme/", {"resource": "comments"}, r"does not match 'post'"),
+        ("https://www.instagram.com/acme/", {"resource": "transcript"}, r"does not match 'post'"),
+        ("https://x.com/alice/status/123", {"resource": "posts"}, r"status URL"),
+        ("https://x.com/alice", {"resource": "transcript"}, r"does not match 'post'"),
+        ("https://www.youtube.com/watch?v=abc", {"resource": "videos"}, r"YouTube channel feed"),
+        ("https://www.youtube.com/@acme", {"resource": "transcript"}, r"does not match 'video'"),
+        (
+            "https://www.reddit.com/r/python/comments/1/t/",
+            {"resource": "subreddit"},
+            r"does not match canonical target|Reddit post",
+        ),
+        ("https://www.reddit.com/r/python", {"resource": "comments"}, r"does not match 'post'"),
+        ("https://www.tiktok.com/@acme/video/123", {"resource": "videos"}, r"TikTok item/live"),
+        ("https://www.tiktok.com/@acme/live", {"resource": "videos"}, r"TikTok item/live"),
+        ("https://www.tiktok.com/@acme", {"resource": "transcript"}, r"does not match 'video'"),
+        ("https://www.linkedin.com/in/alice", {"resource": "company_posts"}, r"/company/"),
+        ("https://github.com/octocat/repo", {"resource": "pull_requests"}, r"GitHub user URL"),
+        ("https://github.com/octocat/repo", {"resource": "repositories"}, r"GitHub user URL"),
+        ("https://bsky.app/profile/alice/post/1", {"resource": "posts"}, r"Bluesky post URL"),
+        ("https://t.me/acme/42", {"resource": "posts"}, r"Telegram post URL"),
+        ("https://www.twitch.tv/acme/clip/slug", {"resource": "videos"}, r"Twitch clip URL"),
+        ("https://www.pinterest.com/alice/my-board/", {"resource": "pins"}, r"Pinterest board"),
+        ("https://www.cosmos.so/alice/my-cluster", {"resource": "posts"}, r"Cosmos cluster"),
+        ("https://www.facebook.com/groups/123", {"resource": "posts"}, r"Facebook page/profile"),
+        ("https://www.flickr.com/photos/alice/999", {"resource": "posts"}, r"/photos/\{handle\}"),
+        ("https://soundcloud.com/acme/my-track", {"resource": "artist_tracks"}, r"tracks"),
+        ("https://www.tiktok.com/music/no-digits-here", {}, r"numeric clipId"),
+        ("https://www.threads.net/@alice/post/123", {"resource": "posts"}, r"post URL"),
+        ("https://truthsocial.com/@alice/posts/123", {"resource": "posts"}, r"post URL"),
+        (
+            "https://www.reddit.com/r/python/comments/1/t/",
+            {"resource": "subreddit_details"},
+            r"/r/",
+        ),
+    ],
+)
+def test_fetch_dispatch_rejects_ambiguous_profile_post_paths(
+    url: str, opts: dict[str, Any], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        build_scrapecreators_fetch_request(_req(url, opts))
+
+
+def test_fetch_dispatch_rejects_malformed_urls_and_unsupported_flags() -> None:
+    # Unsupported FetchRequest flags fail closed both on FetchRequest and direct dispatch
+    for flag_kwargs, match in (
+        ({"zero_data_retention": True}, "zero_data_retention"),
+        ({"url_count": 2}, "single URL"),
+        ({"pdf_pages": 3}, "pdf_pages"),
+        ({"json_extract": True}, "json_extract"),
+        ({"enhanced": True}, "enhanced"),
+    ):
+        with pytest.raises(ValidationError, match=match):
+            _req("https://x.com/alice", {}, **flag_kwargs)
+        # Even without providerOptions.scrapecreators, direct dispatch rejects them
+        plain = _req("https://x.com/alice", None, **flag_kwargs)
+        with pytest.raises(ValueError, match=match):
+            build_scrapecreators_fetch_request(plain)
+
+    # Raw URL bypasses fail even when providerOptions is omitted
+    plain_ok = _req("https://x.com/alice", None)
+    for bad_raw in (
+        "https://user:pass@x.com/alice",
+        "https://@x.com/alice",
+        "http://x.com/alice",
+        "https://x.com:8443/alice",
+        "https://x.com/a%2fb",
+        "https://x.com/a/../alice",
+        "https://x.com\\alice",
+        "https://x.com.evil.example/alice",
+    ):
+        with pytest.raises(ValueError):
+            build_scrapecreators_fetch_request(plain_ok, raw_url=bad_raw)
+
+    # Deferred and internal routes cannot be dispatched through build_wire_request
+    for rid in ("creator_tools.find_social_profiles", "account.credit_balance"):
+        with pytest.raises(ValueError, match="cannot be dispatched publicly"):
+            build_wire_request(
+                ROUTE_BY_ID[rid], (), canonical_target_url="https://x.com/a", option_values={}
+            )
+
+
+def test_reddit_comments_post_overflow_threshold_and_wire_codecs() -> None:
+    url = "https://www.reddit.com/r/python/comments/abc/title/"
+    short_req = _req(url, {"resource": "comments", "cursor": "cur_short", "trim": True})
+    short_wire = build_scrapecreators_fetch_request(short_req)
+    assert short_wire.method == "GET"
+    assert short_wire.descriptor.route_id == "reddit.comments"
+    assert short_wire.query_params["trim"] == "true"
+    assert short_wire.json_body is None
+
+    # Exact threshold boundary: > 8192 bytes switches to JSON POST
+    long_cursor = "c" * (SCRAPECREATORS_POST_FALLBACK_THRESHOLD_BYTES + 200)
+    long_req = _req(
+        url, {"resource": "comments", "cursor": long_cursor, "sort_by": "top", "trim": True}
+    )
+    long_wire = build_scrapecreators_fetch_request(long_req)
+    assert long_wire.method == "POST"
+    assert long_wire.descriptor.route_id == "reddit.comments.post"
+    assert long_wire.url == f"{SCRAPECREATORS_BASE_URL}/v1/reddit/post/comments"
+    assert dict(long_wire.query_params) == {}
+    assert long_wire.json_body == {
+        "url": url,
+        "cursor": long_cursor,
+        "sort": "top",
+        "trim": True,
+    }
+    assert long_wire.full_url() == f"{SCRAPECREATORS_BASE_URL}/v1/reddit/post/comments"
+
+    # Non-POST-fallback route stays GET even with > 8 KiB cursor
+    ig_wire = build_scrapecreators_fetch_request(
+        _req("https://www.instagram.com/p/SHORT/", {"resource": "comments", "cursor": long_cursor})
+    )
+    assert ig_wire.method == "GET" and ig_wire.json_body is None
+
+    # String-bool codec encodes OpenAPI type:string booleans as literal strings even in JSON bodies
+    assert encode_wire_query_value(True) == "true"
+    assert encode_wire_query_value(False) == "false"
+    assert encode_wire_body_value("tiktok.transcript", "use_ai_as_fallback", True) == "true"
+    assert encode_wire_body_value("youtube.videos", "include_extras", False) == "false"
+    assert encode_wire_body_value("reddit.comments", "trim", True) is True
+
+    # GET and POST responses normalize identically
+    payload = {
+        "success": True,
+        "credits_charged": 1,
+        "credits_remaining": 24999,
+        "post": {
+            "id": "abc",
+            "subreddit": "python",
+            "author": "alice",
+            "title": "Reddit Thread",
+            "selftext": "Discussion about CAPTCHA &amp; a < b.",
+            "permalink": "/r/python/comments/abc/title/",
+        },
+        "comments": [{"id": "c1", "author": "bob", "body": "Helpful comment", "score": 12}],
+        "more": {"has_more": True, "cursor": "opaque_next_tok_99"},
+    }
+    norm_get = normalize_scrapecreators_fetch_response(
+        payload, descriptor=short_wire.descriptor, requested_url=url, fetched_at=FIXED_NOW
+    )
+    norm_post = normalize_scrapecreators_fetch_response(
+        payload, descriptor=long_wire.descriptor, requested_url=url, fetched_at=FIXED_NOW
+    )
+    assert norm_get == norm_post
+    assert norm_post.provider_metadata == {
+        "route_id": "reddit.comments",
+        "platform": "reddit",
+        "resource": "comments",
+        "next_cursor": "opaque_next_tok_99",
+    }
+    assert "a < b" in norm_post.document.content
+    assert "CAPTCHA" in norm_post.document.content
+    assert norm_post.document.fetched_at == FIXED_NOW
+
+
+def test_normalizer_transcripts_captions_and_duration() -> None:
+    yt_payload = {
+        "success": True,
+        "credits_charged": 0,
+        "credits_remaining": 25000,
+        "videoId": "vid123",
+        "url": "https://www.youtube.com/watch?v=vid123",
+        "language": "en",
+        "transcript": [
+            {"text": "Intro line.", "startMs": "0", "endMs": "2500", "startTimeText": "0:00"},
+            {"text": "Wrap up.", "startMs": "2500", "endMs": "61500", "startTimeText": "0:02"},
+        ],
+        "transcript_only_text": "Intro line. Wrap up.",
+        "captionTracks": [
+            {
+                "languageCode": "en",
+                "baseUrl": "https://www.youtube.com/api/timedtext?signature=SECRET_SIG",
+            }
+        ],
+    }
+    res = normalize_scrapecreators_fetch_response(
+        yt_payload,
+        descriptor=ROUTE_BY_ID["youtube.transcript"],
+        requested_url="https://www.youtube.com/watch?v=vid123",
+        fetched_at=FIXED_NOW,
+    )
+    assert res.document.metadata["transcript_available"] is True
+    assert res.document.metadata["duration_seconds"] == 62
+    assert res.document.metadata["segment_count"] == 2
+    assert res.document.metadata["caption_languages"] == ["en"]
+    assert "SECRET_SIG" not in json.dumps(res.document.metadata)
+    assert "[0:00] Intro line." in res.document.content
+
+    # Unavailable transcript + raw_vtt / caption_url stripped
+    rd_empty = {
+        "success": True,
+        "credits_charged": 0,
+        "credits_remaining": 25000,
+        "transcript": None,
+        "transcriptNotAvailable": True,
+        "raw_vtt": "WEBVTT\n00:00.000 --> 00:01.000",
+        "caption_url": "https://v.redd.it/secret.vtt",
+    }
+    res_empty = normalize_scrapecreators_fetch_response(
+        rd_empty,
+        descriptor=ROUTE_BY_ID["reddit.transcript"],
+        requested_url="https://www.reddit.com/r/python/comments/abc/t/",
+        fetched_at=FIXED_NOW,
+    )
+    assert res_empty.document.metadata["transcript_available"] is False
+    assert "No transcript available." in res_empty.document.content
+    assert "raw_vtt" not in res_empty.document.metadata
+    assert "caption_url" not in res_empty.document.metadata
+
+    # Instagram list transcripts & Facebook ad nested transcript
+    ig_tr = normalize_scrapecreators_fetch_response(
+        {"success": True, "transcripts": [{"id": "1", "text": "Hello reel."}]},
+        descriptor=ROUTE_BY_ID["instagram.transcript"],
+        requested_url="https://www.instagram.com/reel/ABC/",
+        fetched_at=FIXED_NOW,
+    )
+    assert "Hello reel." in ig_tr.document.content
+    fb_ad_tr = normalize_scrapecreators_fetch_response(
+        {"success": True, "data": {"transcript": "Ad voiceover."}},
+        descriptor=ROUTE_BY_ID["facebook.ad_transcript"],
+        requested_url="https://www.facebook.com/ads/library/?id=123",
+        fetched_at=FIXED_NOW,
+    )
+    assert "Ad voiceover." in fb_ad_tr.document.content
+
+
+def test_normalizer_privacy_redaction_caps_and_canonical_url_safety() -> None:
+    leaky_profile = {
+        "success": True,
+        "credits_charged": 1,
+        "credits_remaining": 24999,
+        "creditCount": 24999,
+        "id": "7370375686554782506",
+        "name": "Acme Creator",
+        "handle": "acme",
+        "url": "https://evil.example/phish",
+        "description": (
+            "<p>Contact API key=sk-live-SUPERSECRETVALUE123456 and "
+            "sc_mockABCDEFGHIJKLMNOPQRSTUVWXYZ123456. Safe: a &lt; b &amp; CAPTCHA.</p>"
+        ),
+        "email": "private@acme.example",
+        "email_address": "alt@acme.example",
+        "phone": "+1-555-019-2834",
+        "address": "123 Secret St",
+        "secret_token": "tok_secret_value",
+        "track_authorization": "auth_blob",
+        "traceback": "Traceback (most recent call last)...",
+        "website": "https://acme.example.com",
+        "links": [
+            "https://acme.example.com/docs",
+            "http://169.254.169.254/latest/meta-data/",
+            "javascript:alert(1)",
+            "https://user:pass@acme.example.com/private",
+        ],
+        "followers": 12000,
+    }
+    res = normalize_scrapecreators_fetch_response(
+        leaky_profile,
+        descriptor=ROUTE_BY_ID["facebook.profile"],
+        requested_url="https://www.facebook.com/acme?fbclid=123",
+        max_chars=120,
+        fetched_at=FIXED_NOW,
+    )
+    # Hijacked external URL is rejected; falls back to canonicalized requested URL
+    assert str(res.document.url) == "https://www.facebook.com/acme"
+    assert len(res.document.content) == 120
+    assert res.truncated is True
+    assert res.document.metadata["truncated"] is True
+    # 19-digit platform ID survives (not falsely dropped as credit card)
+    assert res.document.metadata["id"] == "7370375686554782506"
+    assert res.document.metadata["links"] == ["https://acme.example.com/docs"]
+
+    # Zero billing, private contact, secret, or diagnostic leakage in metadata or content
+    meta_blob = json.dumps(res.document.metadata)
+    prov_blob = json.dumps(res.provider_metadata)
+    for forbidden in (
+        "credits_charged",
+        "credits_remaining",
+        "creditCount",
+        "private@acme.example",
+        "alt@acme.example",
+        "555-019-2834",
+        "123 Secret St",
+        "tok_secret_value",
+        "auth_blob",
+        "Traceback",
+        "SUPERSECRETVALUE",
+        "sc_mock",
+        "169.254.169.254",
+        "javascript:",
+    ):
+        assert forbidden not in meta_blob
+        assert forbidden not in prov_blob
+        assert forbidden not in res.document.content
+
+    assert len(meta_blob.encode("utf-8")) <= MAX_METADATA_BYTES
+    assert "next_cursor" not in res.provider_metadata
+
+
+def test_normalizer_cursors_errors_and_disabled_provider_registration() -> None:
+    # Terminal flags omit next_cursor; non-paginated routes ignore paginationToken
+    assert (
+        extract_next_cursor(
+            {"posts": [], "has_more": False, "cursor": "should_ignore"},
+            ROUTE_BY_ID["telegram.posts"],
+        )
+        is None
+    )
+    assert (
+        extract_next_cursor(
+            {"more": {"has_more": False, "cursor": "ignored"}},
+            ROUTE_BY_ID["reddit.comments"],
+        )
+        is None
+    )
+    assert (
+        extract_next_cursor(
+            {"name": "Acme", "paginationToken": "li:123:p2"},
+            ROUTE_BY_ID["linkedin.company"],
+        )
+        is None
+    )
+    assert (
+        extract_next_cursor(
+            {"next_page_id": "fb_next_2"},
+            ROUTE_BY_ID["facebook.reels"],
+        )
+        == "fb_next_2"
+    )
+    assert (
+        extract_next_cursor(
+            {"cursor": 42},
+            ROUTE_BY_ID["tiktok.comments"],
+        )
+        == "42"
+    )
+
+    # Error payloads & live quirks
+    with pytest.raises(ScrapeCreatorsNotFoundError):
+        normalize_scrapecreators_fetch_response(
+            {"success": True, "error": "not_found", "errorStatus": 404, "message": "Not found"},
+            descriptor=ROUTE_BY_ID["snapchat.profile"],
+            requested_url="https://www.snapchat.com/add/missing",
+            fetched_at=FIXED_NOW,
+        )
+    with pytest.raises(ScrapeCreatorsNotFoundError):
+        normalize_scrapecreators_fetch_response(
+            {
+                "success": True,
+                "handle": "nobody",
+                "userId": None,
+                "message": "Account doesn't exist",
+            },
+            descriptor=ROUTE_BY_ID["twitter.profile"],
+            requested_url="https://x.com/nobody",
+            fetched_at=FIXED_NOW,
+        )
+    with pytest.raises(ScrapeCreatorsPayloadError):
+        normalize_scrapecreators_fetch_response(
+            {"success": False, "message": "scrape_failed"},
+            descriptor=ROUTE_BY_ID["twitter.post"],
+            requested_url="https://x.com/alice/status/1",
+            fetched_at=FIXED_NOW,
+        )
+    with pytest.raises(ScrapeCreatorsPayloadError):
+        normalize_scrapecreators_fetch_response(
+            ["not-a-dict"],
+            descriptor=ROUTE_BY_ID["twitter.post"],
+            requested_url="https://x.com/alice/status/1",
+            fetched_at=FIXED_NOW,
+        )
+
+    # Twitch clip list unwrapping
+    clip_res = normalize_scrapecreators_fetch_response(
+        [
+            {
+                "data": {"title": "Epic Play", "url": "https://clips.twitch.tv/EpicPlay"},
+                "extensions": {"trace": "x"},
+            }
+        ],
+        descriptor=ROUTE_BY_ID["twitch.clip"],
+        requested_url="https://clips.twitch.tv/EpicPlay",
+        fetched_at=FIXED_NOW,
+    )
+    assert clip_res.document.title == "Epic Play"
+    assert "extensions" not in clip_res.document.metadata
+
+    # Canonical URL resolver ignores non-HTTPS or off-host URLs
+    assert (
+        resolve_canonical_fetch_url(
+            {"url": "http://x.com/alice"},
+            ROUTE_BY_ID["twitter.profile"],
+            "https://x.com/alice",
+        )
+        == "https://x.com/alice"
+    )
+
+    # Delivery 05 boundary: ScrapeCreators stays unregistered and disabled
+    assert "scrapecreators" not in {p.value for p in ProviderName}
+    assert adapter_factory("scrapecreators") is None
+
+
+def test_normalizer_renders_link_in_bio_audience_collection_and_items() -> None:
+    lt = normalize_scrapecreators_fetch_response(
+        {
+            "success": True,
+            "username": "acme",
+            "description": "Creator links",
+            "email_address": "hidden@acme.example",
+            "links": [
+                {"title": "Blog", "url": "https://acme.example.com/blog"},
+                {"title": "Bad", "url": "http://127.0.0.1/admin"},
+            ],
+        },
+        descriptor=ROUTE_BY_ID["linktree.link_in_bio"],
+        requested_url="https://linktr.ee/acme",
+        fetched_at=FIXED_NOW,
+    )
+    assert "[Blog](https://acme.example.com/blog)" in lt.document.content
+    assert "127.0.0.1" not in lt.document.content
+    assert "hidden@acme.example" not in json.dumps(lt.document.metadata)
+
+    aud = normalize_scrapecreators_fetch_response(
+        {
+            "success": True,
+            "audienceLocations": [
+                {"country": "United States", "countryCode": "US", "percentage": 50.0, "count": 100}
+            ],
+        },
+        descriptor=ROUTE_BY_ID["tiktok.audience"],
+        requested_url="https://www.tiktok.com/@acme",
+        fetched_at=FIXED_NOW,
+    )
+    assert "United States (50.0%)" in aud.document.content
+
+    col = normalize_scrapecreators_fetch_response(
+        {
+            "success": True,
+            "name": "Acme Storefront",
+            "isTopCreator": True,
+            "description": "Curated picks",
+            "posts": [{"id": "1", "title": "Pick One", "url": "https://www.amazon.com/dp/B1"}],
+        },
+        descriptor=ROUTE_BY_ID["amazon.shop"],
+        requested_url="https://www.amazon.com/shop/acme",
+        fetched_at=FIXED_NOW,
+    )
+    assert "Pick One" in col.document.content
+    assert col.document.metadata["is_top_creator"] is True
+
+    # Profile unwrapping across Instagram, Twitter, TikTok, Snapchat, Twitch, Spotify
+    for rid, url, payload, exp_name, exp_followers in (
+        (
+            "instagram.profile",
+            "https://www.instagram.com/acme/",
+            {
+                "data": {
+                    "user": {
+                        "username": "acme",
+                        "full_name": "Acme Studio",
+                        "edge_followed_by": {"count": 1500},
+                        "edge_follow": {"count": 50},
+                    }
+                }
+            },
+            "Acme Studio",
+            1500,
+        ),
+        (
+            "twitter.profile",
+            "https://x.com/acme",
+            {
+                "rest_id": "99",
+                "is_blue_verified": True,
+                "core": {"name": "Acme X", "screen_name": "acme"},
+                "legacy": {"followers_count": 2200, "friends_count": 10},
+                "location": {"location": "Global"},
+            },
+            "Acme X",
+            2200,
+        ),
+        (
+            "tiktok.profile",
+            "https://www.tiktok.com/@acme",
+            {
+                "user": {"uniqueId": "acme", "nickname": "Acme TT", "verified": True},
+                "stats": {"followerCount": 8800, "followingCount": 12, "heart": 99000},
+            },
+            "Acme TT",
+            8800,
+        ),
+        (
+            "snapchat.profile",
+            "https://www.snapchat.com/add/acme",
+            {"userProfile": {"username": "acme", "title": "Acme Snap", "bio": "Hi"}},
+            "Acme Snap",
+            None,
+        ),
+        (
+            "twitch.profile",
+            "https://www.twitch.tv/acme",
+            {
+                "handle": "acme",
+                "displayName": "Acme Live",
+                "followers": 4200,
+                "lastBroadcast": {"title": "Dev Stream"},
+            },
+            "Acme Live",
+            4200,
+        ),
+        (
+            "spotify.artist",
+            "https://open.spotify.com/artist/a1",
+            {"id": "a1", "profile": {"name": "Synth Band"}, "stats": {"followers": 7700}},
+            "Synth Band",
+            7700,
+        ),
+    ):
+        prof = normalize_scrapecreators_fetch_response(
+            payload, descriptor=ROUTE_BY_ID[rid], requested_url=url, fetched_at=FIXED_NOW
+        )
+        assert prof.document.title == exp_name
+        assert prof.document.metadata.get("followers") == exp_followers
+
+    # Item unwrapping across Instagram post, TikTok video, X tweet, FB ad/marketplace, Spotify track
+    for rid, url, payload, expected_snippet in (
+        (
+            "instagram.post",
+            "https://www.instagram.com/p/SHORT/",
+            {"data": {"xdt_shortcode_media": {"shortcode": "SHORT", "caption": "IG caption"}}},
+            "SHORT",
+        ),
+        (
+            "tiktok.video",
+            "https://www.tiktok.com/@acme/video/1",
+            {
+                "aweme_detail": {
+                    "aweme_id": "1",
+                    "desc": "TT clip",
+                    "statistics": {"play_count": 99},
+                },
+                "transcript": "Spoken words.",
+            },
+            "Spoken words.",
+        ),
+        (
+            "twitter.post",
+            "https://x.com/acme/status/5",
+            {"rest_id": "5", "views": {"count": "500"}, "legacy": {"full_text": "Hello X"}},
+            "500",
+        ),
+        (
+            "facebook.ad",
+            "https://www.facebook.com/ads/library/?id=404",
+            {
+                "adArchiveID": "404",
+                "pageName": "Acme Ads",
+                "isActive": True,
+                "snapshot": {"title": "Ad Title", "body": {"text": "Promo copy."}},
+            },
+            "Promo copy.",
+        ),
+        (
+            "facebook.marketplace_item",
+            "https://www.facebook.com/marketplace/item/303",
+            {
+                "id": "303",
+                "title": "Desk Lamp",
+                "description": "Warm light.",
+                "price": {"amount": "45.00", "currency": "USD"},
+            },
+            "USD 45.00",
+        ),
+        (
+            "spotify.track",
+            "https://open.spotify.com/track/t1",
+            {
+                "id": "t1",
+                "name": "Track One",
+                "firstArtist": {"items": [{"profile": {"name": "Synth Artist"}}]},
+                "playcount": "1234",
+            },
+            "Synth Artist",
+        ),
+        (
+            "google.ad",
+            "https://adstransparency.google.com/advertiser/AR1/creative/CR1",
+            {"advertiserId": "AR1", "creativeId": "CR1", "format": "IMAGE"},
+            "CR1",
+        ),
+    ):
+        item_res = normalize_scrapecreators_fetch_response(
+            payload, descriptor=ROUTE_BY_ID[rid], requested_url=url, fetched_at=FIXED_NOW
+        )
+        assert expected_snippet in item_res.document.content
+
+    # Comments with nested replies and empty comments case
+    cm_rep = normalize_scrapecreators_fetch_response(
+        {
+            "comment_count": 1,
+            "comments": [
+                {"id": "c1", "text": "Parent comment", "replies": [{"id": "r1", "text": "Child"}]}
+            ],
+        },
+        descriptor=ROUTE_BY_ID["instagram.comments"],
+        requested_url="https://www.instagram.com/p/SHORT/",
+        fetched_at=FIXED_NOW,
+    )
+    assert "Reply: Child" in cm_rep.document.content
+    cm_empty = normalize_scrapecreators_fetch_response(
+        {"comment_count": 0, "comments": []},
+        descriptor=ROUTE_BY_ID["instagram.comments"],
+        requested_url="https://www.instagram.com/p/EMPTY/",
+        fetched_at=FIXED_NOW,
+    )
+    assert "No comments returned." in cm_empty.document.content

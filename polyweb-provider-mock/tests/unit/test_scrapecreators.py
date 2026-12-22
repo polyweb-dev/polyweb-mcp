@@ -1121,3 +1121,39 @@ def test_error_fallback_nonstandard_status_and_drop_required_field_default() -> 
     dummy = Request({"type": "http", "headers": []})
     assert plugin.not_found(dummy, 599).body["message"] == "Not Found"
     assert plugin.drop_required_field("unknown.op", {"a": 1}) == {}
+
+
+async def test_facebook_item_and_spotify_track_fetch_fixtures(
+    client: httpx.AsyncClient, sc_keys: dict[str, str]
+) -> None:
+    hdr = _hdr(sc_keys["a"])
+    fb_post = await client.get(
+        "/v1/facebook/post",
+        params={"url": "https://www.facebook.com/acme/posts/123", "get_transcript": "true"},
+        headers=hdr,
+    )
+    assert fb_post.status_code == 200 and fb_post.json()["transcript"]
+    fb_ev = await client.get(
+        "/v1/facebook/events",
+        params={"url": "https://www.facebook.com/events/explore/miami/123"},
+        headers=hdr,
+    )
+    assert fb_ev.status_code == 200 and len(fb_ev.json()["events"]) == 2
+    fb_mkt = await client.get(
+        "/v1/facebook/marketplace/item",
+        params={"url": "https://www.facebook.com/marketplace/item/555"},
+        headers=hdr,
+    )
+    assert fb_mkt.status_code == 200 and fb_mkt.json()["id"] == "555"
+    fb_ad = await client.get(
+        "/v1/facebook/adLibrary/ad",
+        params={"url": "https://www.facebook.com/ads/library/?id=777", "get_transcript": "true"},
+        headers=hdr,
+    )
+    assert fb_ad.status_code == 200 and fb_ad.json()["transcript"]
+    sp_track = await client.get(
+        "/v1/spotify/track",
+        params={"url": "https://open.spotify.com/track/trk42"},
+        headers=hdr,
+    )
+    assert sp_track.status_code == 200 and sp_track.json()["id"] == "trk42"
