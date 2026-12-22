@@ -977,7 +977,7 @@ class _CapacityCharger:
     ) -> None:
         admission = getattr(send.reservation, "admission", None)
         if admission is not None and self._limits is not None and response is not None:
-            obs_rem = await _scrapecreators_inline_remaining(self._adapter, response)
+            obs_rem = _scrapecreators_inline_remaining(self._adapter, response)
             kwargs: dict[str, Any] = {"request": self._request}
             if obs_rem is not None:
                 kwargs["observed_remaining"] = obs_rem
@@ -1096,31 +1096,17 @@ async def _finalize_native_failure(
     )
 
 
-async def _scrapecreators_inline_remaining(
+def _scrapecreators_inline_remaining(
     adapter: ProviderAdapter | None,
     response: SearchResponse | FetchResponse,
 ) -> Decimal | None:
     """Read parsed ScrapeCreators inline ``credits_remaining`` without vendor I/O."""
 
-    if response.provider != "scrapecreators":
+    if response.provider != "scrapecreators" or adapter is None:
         return None
-    observed_fn = getattr(adapter, "observed_remaining_for_response", None) if adapter else None
-    if callable(observed_fn):
-        raw = observed_fn(response)
-        return raw if isinstance(raw, Decimal) else None
-    if (
-        isinstance(response, SearchResponse)
-        and response.quota_snapshot is not None
-        and response.quota_snapshot.unit_kind is UnitKind.CREDIT
-    ):
-        return response.quota_snapshot.remaining
-    if adapter is None:
-        return None
-    op = UsageOperation.SEARCH if isinstance(response, SearchResponse) else UsageOperation.FETCH
-    snapshot = await _compute_adapter_quota_snapshot(adapter, response, operation=op)
-    if snapshot is not None and snapshot.unit_kind is UnitKind.CREDIT:
-        return snapshot.remaining
-    return None
+    observed_fn = getattr(adapter, "observed_remaining_for_response", None)
+    raw = observed_fn(response) if callable(observed_fn) else None
+    return raw if isinstance(raw, Decimal) else None
 
 
 async def _finalize_capacity_path(
@@ -1148,7 +1134,7 @@ async def _finalize_capacity_path(
             if isinstance(failure, Exception):
                 await asyncio.shield(_finalize_failure(limits, admission, failure, request=request))
         elif response is not None:
-            obs_rem = await _scrapecreators_inline_remaining(adapter, response)
+            obs_rem = _scrapecreators_inline_remaining(adapter, response)
             kwargs: dict[str, Any] = {"request": request}
             if obs_rem is not None:
                 kwargs["observed_remaining"] = obs_rem
@@ -1504,15 +1490,7 @@ async def _try_fast_settle_success(
     admission = getattr(send.reservation, "admission", None)
     strict = getattr(send.reservation, "strict", None)
     quota_snapshot = await _compute_adapter_quota_snapshot(adapter, response, operation=operation)
-    obs_rem = (
-        quota_snapshot.remaining
-        if (
-            adapter.name == "scrapecreators"
-            and quota_snapshot is not None
-            and quota_snapshot.unit_kind is UnitKind.CREDIT
-        )
-        else None
-    )
+    obs_rem = _scrapecreators_inline_remaining(adapter, response)
     debit = (
         limits.build_success_debit(admission, response, request=request, observed_remaining=obs_rem)
         if admission is not None and limits is not None

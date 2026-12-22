@@ -2620,24 +2620,30 @@ def _debit_crd(record: ProviderLimitRecord, native_units: Decimal | None) -> Dec
     )
 
 
-def _gap_native(
-    response: SearchResponse | FetchResponse, expected_unit: UnitKind
-) -> Decimal | None:
-    """Return a finite non-negative native estimate from ``response.usage_gap``."""
-    gap = response.usage_gap
-    if not isinstance(gap, dict) or (raw := gap.get("units")) is None or isinstance(raw, bool):
-        return None
-    currency = gap.get("currency")
-    if expected_unit is UnitKind.USD:
-        if currency is not None and str(currency).upper() != UnitKind.USD.value:
-            return None
-    elif currency is None or str(currency).upper() != expected_unit.value:
+def _gap_currency_ok(currency: object, expected_unit: UnitKind) -> bool:
+    if currency is None:
+        return expected_unit is UnitKind.USD
+    return str(currency).upper() == expected_unit.value
+
+
+def _parse_nonneg_decimal(raw: object) -> Decimal | None:
+    if raw is None or isinstance(raw, bool):
         return None
     try:
         units = raw if isinstance(raw, Decimal) else Decimal(str(raw))
     except (ArithmeticError, TypeError, ValueError):
         return None
     return units if units.is_finite() and units >= 0 else None
+
+
+def _gap_native(
+    response: SearchResponse | FetchResponse, expected_unit: UnitKind
+) -> Decimal | None:
+    """Return a finite non-negative native estimate from ``response.usage_gap``."""
+    gap = response.usage_gap
+    if not isinstance(gap, dict) or not _gap_currency_ok(gap.get("currency"), expected_unit):
+        return None
+    return _parse_nonneg_decimal(gap.get("units"))
 
 
 def _reported_native(
