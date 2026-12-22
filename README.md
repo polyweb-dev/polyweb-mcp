@@ -64,11 +64,13 @@ limits, settings, caching, traces, usage, retention, and updates. Both output
 human-readable text in a terminal and switch to JSON automatically when piped.
 
 ```bash
-# Search and fetch with a project API key
+# Search, fetch, offline option discovery, and replay with a project API key
 uv run polyweb config set --api-url http://127.0.0.1:8001 --activate
 printf '%s\n' "$POLYWEB_API_KEY" | uv run polyweb config set-api-key --api-key-stdin
-uv run polyweb search "solar panel prices" --limit 5
+uv run polyweb options search tavily
+uv run polyweb search "solar panel prices" --limit 5 --slim --compact
 uv run polyweb fetch https://example.com --raw
+uv run polyweb result <REQUEST_ID> --view summary
 
 # Control-plane administration with a human account session
 uv run polyweb-admin auth login --api-url http://127.0.0.1:8001 --email admin@example.com

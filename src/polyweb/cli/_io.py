@@ -210,7 +210,9 @@ def positive_int(raw: str) -> int:
     return _pos(raw, int)
 
 
-def add_common_client_flags(p: argparse.ArgumentParser, *, suppress_defaults: bool = False) -> None:
+def add_common_client_flags(
+    p: argparse._ActionsContainer, *, suppress_defaults: bool = False
+) -> None:
     sup = argparse.SUPPRESS
     dn: Any = sup if suppress_defaults else None
     dt: Any = sup if suppress_defaults else 30.0

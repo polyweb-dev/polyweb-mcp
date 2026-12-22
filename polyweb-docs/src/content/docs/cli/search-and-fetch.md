@@ -70,6 +70,8 @@ uv run polyweb search "battery storage recycling" \
 | `--extra-bundles` | integer | Request extra search result bundles where supported. |
 | `--language` | string | Language hint. |
 | `--country` | string | Country code (`country_code`). |
+| `--max-chars-per-result` | integer | Cap text characters kept per search result. |
+| `--max-chars-total` | integer | Cap total text characters kept across all results. |
 
 ### `polyweb fetch <url>`
 
@@ -99,8 +101,39 @@ uv run polyweb fetch https://example.com/article --raw > article.md
 | `--no-fallback` | flag | Disable fallback to other providers on failure. |
 | `--deadline-ms` | positive integer | Relative request deadline in milliseconds from now (sent as `X-Polyweb-Deadline-Ms`). |
 | `--binding-id` | string | Pin execution to a specific project binding ID. |
-| `--provider-options` | JSON, `@file.json`, or `@-` | Provider-specific options object ([Request options](/providers/request-options/)). |
+| `--provider-options` | JSON, `@file.json`, or `@-` | Provider-specific options object ([Request options](/providers/request-options/)); discover keys offline via `polyweb options`. |
 | `--project` | UUID | Project ID (overrides `POLYWEB_PROJECT_ID` and profile default). |
+| `--slim` | flag | Omit `waterfall`, `provider_metadata`, `participating_providers`, and verbose `usage` fields from JSON output (retains `request_id` and `cache`). |
+
+### `polyweb options <search|fetch> [provider]`
+
+Inspect valid `providerOptions` keys and types offline (no API URL or key required). Defaults to compact signature text even when piped; pass `--schema`, `--compact`, or `--json` for structured JSON.
+
+```bash
+uv run polyweb options search
+uv run polyweb options search tavily
+uv run polyweb options fetch firecrawl --query actions
+uv run polyweb options search brave --schema --compact
+```
+
+| Flag | Values / type | Purpose |
+| --- | --- | --- |
+| `-q`, `--query` | one or more words | Filter option names, enums, descriptions, or route catalogs by keyword. |
+| `--schema` | flag | Emit compacted JSON Schema (compact JSON by default; cannot be combined with `--text`). |
+
+### `polyweb result <request_id>`
+
+Replay a stored non-ZDR search or fetch response (`GET /results/{request_id}`) without re-calling or billing a provider:
+
+```bash
+uv run polyweb result 4bf92f3577b34da6a3ce929d0e0e4736 --view summary --text
+uv run polyweb result 4bf92f3577b34da6a3ce929d0e0e4736 --view full --compact
+```
+
+| Flag | Values / default | Purpose |
+| --- | --- | --- |
+| `--view` | `summary` (default), `full` | Return compact summary metadata or the full stored payload. |
+| `--deadline-ms` | positive integer | Relative request deadline in milliseconds from now. |
 
 ### `polyweb health`
 
@@ -134,6 +167,7 @@ Accepted before or after any subcommand:
 | `--profile NAME` | active profile | Select a saved profile. |
 | `--allow-insecure-http` | `false` | Allow plain `http://` outside loopback. |
 | `--output {text,json,compact}` | auto (TTY) | Explicitly set the output format. |
+| `--text` | off | Shorthand for `--output text` (smallest output for agents). |
 | `--json` | off | Shorthand for `--output json`. |
 | `--compact` | off | Shorthand for `--output compact`. |
 | `--timeout SECONDS` | `30.0` | HTTP request timeout (positive number). |
@@ -157,17 +191,17 @@ When no format flag is given, `polyweb` checks whether `stdout` is an interactiv
 - **Interactive terminal (TTY)**: prints concise human-readable text, including `cache=<tier>` when caching evaluated the call.
 - **Piped or redirected stdout**: automatically switches to pretty-printed JSON so scripts (`jq`, subshells) work without extra flags.
 
-Override automatic detection at any time with `--json`, `--compact` (single-line JSON), `--output text`, or `fetch --raw`:
+Override automatic detection at any time with `--text`, `--json`, `--compact` (single-line JSON), `--slim`, `--output text`, or `fetch --raw`:
 
 ```bash
 # Auto-JSON when piped to jq
 uv run polyweb search "polyweb" --limit 3 | jq -r '.results[].url'
 
-# Single-line JSON for logs or line-oriented pipelines
-uv run polyweb search "polyweb" --compact
+# Slim single-line JSON without waterfall/usage bloat
+uv run polyweb search "polyweb" --slim --compact
 
-# Force human-readable text even when redirected
-uv run polyweb search "polyweb" --output text > results.txt
+# Force compact human/agent-readable text even when redirected
+uv run polyweb search "polyweb" --text > results.txt
 ```
 
 Errors are always written to `stderr` (as JSON when JSON/compact output is active, or `error [<code>]: <detail>` in text mode) with tokens and API keys redacted.

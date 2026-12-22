@@ -153,12 +153,53 @@ async def test_config_and_execution_cli_flows(tmp_path, monkeypatch, capsys):
             return httpx.Response(200, json={"status": st_s})
         if req.url.path == "/search":
             r = [{"title": "Py Doc", "url": "https://docs.python.org/", "snippet": "hi"}]
+            u = {
+                "provider": "exa",
+                "operation": "search",
+                "units": "1",
+                "observed_at": _NOW.isoformat(),
+                "request_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+            }
+            wf = [{"provider": "exa", "latency_ms": 12, "status": "success", "results_count": 1}]
             p = {"query": b["query"], "provider": "exa", "total_results": 1, "results": r}
-            return httpx.Response(200, json={**p, "cache": {"cached": True, "tier": "exact"}})
+            return httpx.Response(
+                200,
+                json={
+                    **p,
+                    "usage": u,
+                    "waterfall": wf,
+                    "provider_metadata": {"raw": True},
+                    "cache": {"cached": True, "tier": "exact"},
+                },
+            )
+        if req.url.path.startswith("/results/"):
+            rid = req.url.path.rsplit("/", 1)[-1]
+            body = {
+                "request_id": rid,
+                "operation": "search",
+                "stored_at": _NOW.isoformat(),
+                "expires_at": _NOW.isoformat(),
+                "summary": {
+                    "kind": "search",
+                    "provider": "exa",
+                    "query": "py",
+                    "result_count": 1,
+                    "total_bytes": 120,
+                },
+            }
+            return httpx.Response(200, json=body)
         d = {"url": b["url"], "title": "Pg", "content": "RAW_BODY", "content_type": "text/plain"}
         d["fetched_at"] = _NOW.isoformat()
         c = {"cached": True, "tier": "url"}
-        return httpx.Response(200, json={"provider": "firecrawl", "document": d, "cache": c})
+        return httpx.Response(
+            200,
+            json={
+                "provider": "firecrawl",
+                "document": d,
+                "waterfall": [{"provider": "firecrawl", "latency_ms": 20, "status": "success"}],
+                "cache": c,
+            },
+        )
 
     tx = httpx.MockTransport(handler)
 
@@ -249,3 +290,137 @@ async def test_config_and_execution_cli_flows(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(st, "list_profiles", lambda: (_ for _ in ()).throw(PermissionError("ro")))
     rc, _, err = await go("config profiles --json")
     assert rc == 2 and json.loads(err)["code"] == "validation_error"
+
+
+async def test_cli_options_discovery_slim_output_replay_and_actionable_errors(
+    tmp_path, monkeypatch, capsys
+):
+    for k in [k for k in os.environ if k.startswith("POLYWEB_")]:
+        monkeypatch.delenv(k, raising=False)
+    st = creds.FileCredentialStore(tmp_path / "cfg")
+
+    async def go(c, t=None):
+        return await _cli(c, st, capsys, t)
+
+    # Offline progressive discovery needs no API URL or key and defaults to compact text.
+    rc, out, _ = await go("options search")
+    assert rc == 0 and "search providerOptions providers:" in out and "tavily:" in out
+    rc, out, _ = await go("options search tavily")
+    assert rc == 0 and "time_range:" in out and "topic:" in out
+    # Multi-word unquoted --query and --schema conflict/formatting checks.
+    rc, out, _ = await go("options search tavily --query time range")
+    assert rc == 0 and "time_range:" in out
+    rc, out, _ = await go("options fetch firecrawl --query actions --compact")
+    parsed = json.loads(out)
+    assert rc == 0 and parsed["matched_options"] == ["actions"]
+    rc, out, _ = await go("options search tavily --schema")
+    assert rc == 0 and "\n" not in out.strip() and json.loads(out)["provider"] == "tavily"
+    rc, out, _ = await go("options search tavily --schema --json")
+    assert rc == 0 and "\n" in out.strip() and json.loads(out)["provider"] == "tavily"
+    rc, _, err = await go("options search tavily --schema --text")
+    assert rc == 2 and "--schema cannot be combined with --text" in err
+    rc, _, err = await go("options fetch brave --text")
+    assert rc == 2 and "supports 'search', not 'fetch'" in err
+
+    # Actionable validation errors suggest close matches and discovery commands without leaking.
+    bad_fc = (
+        'fetch https://example.com --provider-options \'{"firecrawl":{"onlyMainContent":true}}\''
+    )
+    rc, _, err = await go(f"{bad_fc} --text")
+    assert rc == 2 and "did you mean 'only_main_content'?" in err
+    assert "polyweb options fetch firecrawl" in err
+    # Secret-safe subparser errors & clean subparser .prog (H2 & H3).
+    secret = "MY_RAW_PASSWORD_SECRET_42"
+    for cmd in (
+        "search weather --unknown-flag=fs_live_secret_xyz --text",
+        f"search weather --mode {secret} --text",
+        f"search weather --unknown-flag {secret} --text",
+        f"search weather extra_pos_{secret} --text",
+        "search weather --limit bad --text",
+    ):
+        rc, _, err = await go(cmd)
+        assert rc == 2 and secret not in err and "fs_live_secret_xyz" not in err
+        assert "polyweb search --help" in err and "[options]" not in err
+    rc, out, _ = await go("config set --help")
+    assert rc == 0 and out.startswith("usage: polyweb config set ") and "[options] set" not in out
+
+    # --slim, --text, --max-chars-*, and result replay work against the API transport.
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        b = json.loads(req.content.decode()) if req.content else None
+        seen.append((req.method, req.url.path, dict(req.url.params), b))
+        if req.url.path == "/search":
+            return httpx.Response(
+                200,
+                json={
+                    "query": b["query"],
+                    "provider": "exa",
+                    "results": [{"title": "T", "url": "https://a.test", "snippet": "S"}],
+                    "usage": {
+                        "provider": "exa",
+                        "operation": "search",
+                        "units": "1",
+                        "observed_at": _NOW.isoformat(),
+                        "request_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+                    },
+                    "waterfall": [{"provider": "exa", "latency_ms": 10, "status": "success"}],
+                    "provider_metadata": {"raw": 1},
+                },
+            )
+        if req.url.path == "/fetch":
+            return httpx.Response(
+                200,
+                json={
+                    "provider": "firecrawl",
+                    "document": {
+                        "url": b["url"],
+                        "title": "Doc",
+                        "content": "Body",
+                        "fetched_at": _NOW.isoformat(),
+                    },
+                    "waterfall": [{"provider": "firecrawl", "latency_ms": 15, "status": "success"}],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "request_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+                "operation": "search",
+                "stored_at": _NOW.isoformat(),
+                "expires_at": _NOW.isoformat(),
+                "summary": {
+                    "kind": "search",
+                    "provider": "exa",
+                    "query": "py",
+                    "result_count": 1,
+                    "total_bytes": 120,
+                },
+            },
+        )
+
+    tx = httpx.MockTransport(handler)
+    st.upsert_profile(
+        ProfileConfig(name="p", api_url="http://127.0.0.1:8201", allow_insecure_http=True),
+        activate=True,
+    )
+    st.save_session("p", StoredSession(api_key=SecretStr("fs_live_test_123")))
+
+    rc, out, _ = await go(
+        "search py --max-chars-per-result 200 --max-chars-total 800 --slim --compact", tx
+    )
+    assert rc == 0 and "\n" not in out.strip()
+    slim = json.loads(out)
+    assert "waterfall" not in slim and "provider_metadata" not in slim
+    assert slim["request_id"] == "4bf92f3577b34da6a3ce929d0e0e4736"
+    assert seen[-1][3]["max_chars_per_result"] == 200 and seen[-1][3]["max_chars_total"] == 800
+
+    rc, out, _ = await go("search py --text", tx)
+    assert rc == 0 and "request_id=4bf92f3577b34da6a3ce929d0e0e4736" in out
+
+    rc, out, _ = await go("fetch https://a.test --slim --compact", tx)
+    fslim = json.loads(out)
+    assert rc == 0 and "waterfall" not in fslim and fslim["document"]["content"] == "Body"
+
+    rc, out, _ = await go("result 4bf92f3577b34da6a3ce929d0e0e4736 --view summary --text", tx)
+    assert rc == 0 and "request_id=4bf92f3577b34da6a3ce929d0e0e4736" in out and "results=1" in out
