@@ -49,6 +49,13 @@ def test_is_credential_name_reads_punctuation_and_case_alike(name: str, expected
         ("Authorization: Basic dXNlcjpwYXNz", f"Authorization: Basic {REDACTED}"),
         ("Authorization: ApiKey SECRETKEY99", f"Authorization: ApiKey {REDACTED}"),
         ('Authorization: Bearer "token with spaces"', f'Authorization: Bearer "{REDACTED}"'),
+        # Token fields can themselves contain scheme-prefixed credentials.
+        ("access_token=Basic dXNlcjpwYXNz", f"access_token=Basic {REDACTED}"),
+        ('access_token=Bearer "token with spaces"', f'access_token=Bearer "{REDACTED}"'),
+        (
+            'access_token=Digest username="demo", response="SENSITIVE_VALUE"',
+            f"access_token=Digest {REDACTED}",
+        ),
         # Quoted keys, as embedded JSON writes them.
         ('{"api_key": "SUPER_SECRET_123"}', f'{{"api_key": "{REDACTED}"}}'),
         # A quote that never closes keeps its opening quote.
