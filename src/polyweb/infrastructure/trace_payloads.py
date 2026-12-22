@@ -92,7 +92,10 @@ def _request_could_route_to_scrapecreators(request: SearchRequest | FetchRequest
         return True
     if routing.mode is RoutingMode.PREFER and routing.allow_fallback:
         return True
-    return bool(getattr(request, "fanout", False) and not routing.providers)
+    return bool(
+        (getattr(request, "fanout", False) or routing.mode is RoutingMode.FANOUT)
+        and not routing.providers
+    )
 
 
 def _response_targets_scrapecreators(response: SearchResponse | FetchResponse) -> bool:

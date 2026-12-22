@@ -56,8 +56,10 @@ from polyweb.models.contracts import (
     CostEstimate,
     FetchRequest,
     FetchResponse,
+    HealthStatus,
     ProviderCapabilities,
     ProviderError,
+    ProviderHealth,
     QuotaSnapshot,
     QuotaSource,
     SearchRequest,
@@ -475,6 +477,27 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
             units=Decimal(wire.max_credits),
             currency="CREDIT",
             notes=notes,
+        )
+
+    async def health(self) -> ProviderHealth:
+        """Probe connectivity and API key validity via free ``GET /v1/account/credit-balance``."""
+        suppress_payload_capture()
+        checked_at = self._clock()
+        try:
+            response = await self._send_credit_balance_once()
+            parse_scrapecreators_credit_balance(response, now=checked_at)
+        except ProviderOperationError as exc:
+            return ProviderHealth(
+                provider=self.name,
+                status=HealthStatus.UNAVAILABLE,
+                checked_at=checked_at,
+                message=exc.error.message,
+            )
+        return ProviderHealth(
+            provider=self.name,
+            status=HealthStatus.HEALTHY,
+            checked_at=checked_at,
+            message=None,
         )
 
     async def quota(self) -> QuotaSnapshot | None:
