@@ -561,6 +561,7 @@ async def test_retry_after_deadlines_send_certainty_team_fallback_and_pinned_key
     )
     scripted: list[httpx.Response | Exception] = []
     sent: list[tuple[str, str, float, dict[str, Any]]] = []
+    first_503_sent = asyncio.Event()
 
     def handler(request: httpx.Request) -> httpx.Response:
         sent.append(
@@ -577,6 +578,8 @@ async def test_retry_after_deadlines_send_certainty_team_fallback_and_pinned_key
             nxt = scripted.pop(0)
             if isinstance(nxt, Exception):
                 raise nxt
+            if nxt.status_code == 503 and nxt.headers.get("Retry-After") == "3":
+                first_503_sent.set()
             return nxt
         return _sc_ok_response(request)
 
@@ -618,14 +621,22 @@ async def test_retry_after_deadlines_send_certainty_team_fallback_and_pinned_key
             assert len(sent) == 1
 
             # 2. Retry-After within deadline honors exact delay on authority clock, 1 retry -> 200
+            first_503_sent.clear()
             scripted.append(
                 httpx.Response(503, headers={"Retry-After": "3"}, json={"error": "unavailable"})
             )
             sent.clear()
 
             async def _advance_clock() -> None:
-                await asyncio.sleep(0.03)
+                await first_503_sent.wait()
+                # Wait until the retry attempt is queued on the authority before advancing clock
+                while not any(
+                    st.pending for q in authority._queues.values() for st in q._projects.values()
+                ):
+                    await asyncio.sleep(0.005)
                 mono[0] += 3.0
+                for q in authority._queues.values():
+                    q._event.set()
 
             adv = asyncio.create_task(_advance_clock())
             ok = await svc.search(
@@ -1066,6 +1077,19 @@ async def test_concurrent_api_forwarded_and_local_mcp_probes_sync_and_parity(
                     str(fwd_402.value).split("Error executing tool search: ", 1)[-1]
                 )
             await shutdown_injected_observability(srv_fwd)
+
+    # Reset observed 402 state from Forwarded MCP's 402 check so standalone Local MCP
+    # exercises fresh upstream ReadTimeout, 200 OK, and live 402 parity deterministically.
+    async with repo.session() as session:
+        from sqlalchemy import text as sa_text
+
+        await session.execute(
+            sa_text("DELETE FROM quota_snapshots WHERE provider = 'scrapecreators'")
+        )
+        await session.execute(
+            sa_text("DELETE FROM provider_native_pools WHERE provider = 'scrapecreators'")
+        )
+        await session.commit()
 
     # After REST API closes and releases its A3 authority fence, standalone Local MCP
     # takes authority and reproduces identical 1:1 error categories & success shape.

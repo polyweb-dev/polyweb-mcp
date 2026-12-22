@@ -416,8 +416,10 @@ class _LegChain:
 
         if leg.provider in self.skip_providers:
             return True
-        if leg.credential.credential_id in self.skip_credentials:
-            return True
+        if self.skip_credentials:
+            cred = getattr(leg, "credential", None)
+            if cred is not None and cred.credential_id in self.skip_credentials:
+                return True
         return (
             leg.provider == ProviderName.SCRAPECREATORS.value
             and leg.pool is not None
