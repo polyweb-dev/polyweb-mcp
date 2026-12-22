@@ -748,6 +748,7 @@ class _CapacityCharger:
         resolve_dispatch: Callable[[str, str], Awaitable[None]] | None = None,
         timing: ProviderTiming | None = None,
         adapter: ProviderAdapter | None = None,
+        repository: SQLiteRepository | None = None,
     ) -> None:
         self._reserve = reserve
         self._settle = settle
@@ -757,6 +758,7 @@ class _CapacityCharger:
         self._resolve_dispatch = resolve_dispatch
         self._timing = timing or ProviderTiming()
         self._adapter = adapter
+        self._repository = repository
         self._sends: list[_DispatchSend] = []
 
     def mark_started(self, token: object) -> None:
@@ -830,25 +832,25 @@ class _CapacityCharger:
                 result is not None
                 or getattr(getattr(error, "error", None), "status_code", None) is not None
             ):
+                from polyweb.services.settlement import is_proven_free_failure
+
+                free_failure = is_proven_free_failure(token.error)
                 complete = getattr(token.reservation, "complete_dispatch", None)
                 if getattr(token.reservation, "admission", None) is None and callable(complete):
-                    # Keep the strict reservation replayable for the runner's
-                    # same-identity retry, but mark the known completed send
-                    # dispatch-complete so durable concurrency is free, and
-                    # release the fair-queue slot it was holding.
                     settle_pool = getattr(token.reservation, "settle_pool_failure", None)
                     if callable(settle_pool):
-                        await settle_pool(token.error, refused=_error_refused(token.error))
+                        await settle_pool(token.error, refused=free_failure)
                     await complete()
                     token.dispatch_completed = True
                     await self._resolve(token, "failed")
                 else:
-                    await self._failure(token, token.error, refused=_error_refused(token.error))
+                    await self._failure(token, token.error, refused=free_failure)
                     token.finalized = True
                     await self._resolve(token, "failed")
             elif (
                 error is not None
                 and getattr(getattr(error, "error", None), "status_code", None) is None
+                and not _is_pre_send_error(error)
             ):
                 token.outcome = "open"
             return
@@ -900,34 +902,68 @@ class _CapacityCharger:
             self._timing.end_send()
             await self._uncertain(winner, error=error)
             await self._resolve(winner, "uncertain")
-        elif (
-            winner.outcome == "success"
-            and response is None
-            and _status_refused(getattr(winner.response, "status_code", None))
-        ):
-            # The vendor's own HTTP answer was a 4xx (e.g. Parallel's 402 insufficient
-            # balance): a refused call is not billed. A target-site 403/404 inside an
-            # HTTP 200 (a billed Firecrawl document) is not a refusal and stays charged.
-            await self._failure(winner, error, refused=True)
-            await self._resolve(winner, "failed")
         elif winner.outcome == "success":
-            if (
-                response is None
-                and isinstance(error, ProviderOperationError)
-                and error.error.status_code is not None
-            ):
-                await self._failure(winner, error)
-                await self._resolve(winner, "failed")
-            else:
-                await self._success(winner, response)
-                await self._resolve(winner, "completed")
+            await self._finalize_success_send(winner, response=response, error=error)
         elif winner.dispatch_completed:
             await _settle_reservation(winner.reservation, "failed", self._settle)
             await self._resolve(winner, "failed")
         else:
-            failure = winner.error or error
-            await self._failure(winner, failure, refused=_error_refused(failure))
+            await self._finalize_failed_send(winner, winner.error or error)
+
+    async def _finalize_success_send(
+        self,
+        winner: _DispatchSend,
+        *,
+        response: SearchResponse | FetchResponse | None,
+        error: BaseException | None,
+    ) -> None:
+        from polyweb.services.settlement import (
+            is_scrapecreators_billing_gap,
+            is_scrapecreators_error_billing_gap,
+            is_scrapecreators_proven_free_2xx_error,
+            scrapecreators_billing_gap_reason,
+        )
+
+        if response is None and _status_refused(getattr(winner.response, "status_code", None)):
+            await self._failure(winner, error, refused=True)
             await self._resolve(winner, "failed")
+            return
+        if is_scrapecreators_billing_gap(response) or (
+            response is None and is_scrapecreators_error_billing_gap(error)
+        ):
+            reason = scrapecreators_billing_gap_reason(response=response, error=error)
+            await self._mark_scrapecreators_pending(winner, reason=reason, release_concurrency=True)
+            await self._resolve(winner, "uncertain")
+            return
+        if (
+            response is None
+            and isinstance(error, ProviderOperationError)
+            and error.error.status_code is not None
+        ):
+            await self._failure(
+                winner, error, refused=is_scrapecreators_proven_free_2xx_error(error)
+            )
+            await self._resolve(winner, "failed")
+            return
+        await self._success(winner, response)
+        await self._resolve(winner, "completed")
+
+    async def _finalize_failed_send(
+        self, winner: _DispatchSend, failure: BaseException | None
+    ) -> None:
+        from polyweb.services.settlement import (
+            is_proven_free_failure,
+            is_scrapecreators_error_billing_gap,
+            scrapecreators_billing_gap_reason,
+        )
+
+        if is_scrapecreators_error_billing_gap(failure):
+            reason = scrapecreators_billing_gap_reason(error=failure)
+            await self._mark_scrapecreators_pending(winner, reason=reason, release_concurrency=True)
+            await self._resolve(winner, "uncertain")
+            return
+        await self._failure(winner, failure, refused=is_proven_free_failure(failure))
+        await self._resolve(winner, "failed")
 
     async def _release_unsent(self, send: _DispatchSend, *, resolve: bool | None = None) -> None:
         """Undo a reservation or retry dispatch that provably never began a provider send."""
@@ -986,8 +1022,23 @@ class _CapacityCharger:
             settle_pool = getattr(send.reservation, "settle_pool_actual", None)
             if callable(settle_pool):
                 await settle_pool(response)
+            from polyweb.services.settlement import sync_scrapecreators_settlement_after_success
+
+            await sync_scrapecreators_settlement_after_success(
+                self._repository,
+                self._limits,
+                admission,
+                request=self._request,
+                response=response,
+                reservation=send.reservation,
+            )
             return
         if admission is not None and self._limits is not None:
+            if admission.provider == "scrapecreators" and self._repository is not None:
+                await self._mark_scrapecreators_pending(
+                    send, reason="missing_response", release_concurrency=True
+                )
+                return
             await self._limits.record_uncertain(
                 admission, reason="missing_response", upstream_complete=True
             )
@@ -1001,15 +1052,28 @@ class _CapacityCharger:
     async def _failure(
         self, send: _DispatchSend, error: BaseException | None, *, refused: bool = False
     ) -> None:
-        """Settle a failed send; ``refused`` means the vendor refused it with a 4xx."""
+        """Settle a failed send; ``refused`` means the vendor proved zero charge."""
         admission = getattr(send.reservation, "admission", None)
         if admission is not None and self._limits is not None:
-            await _finalize_native_failure(
-                self._limits, admission, error, request=self._request, adapter=self._adapter
-            )
+            if _is_pre_send_error(error):
+                await self._limits.release_admission(admission)
+            else:
+                await _finalize_native_failure(
+                    self._limits, admission, error, request=self._request, adapter=self._adapter
+                )
             settle_pool = getattr(send.reservation, "settle_pool_failure", None)
             if callable(settle_pool):
                 await settle_pool(error, refused=refused)
+            from polyweb.services.settlement import sync_scrapecreators_settlement_after_failure
+
+            await sync_scrapecreators_settlement_after_failure(
+                self._repository,
+                self._limits,
+                admission,
+                request=self._request,
+                error=error,
+                reservation=send.reservation,
+            )
             return
         settle_pool = getattr(send.reservation, "settle_pool_failure", None)
         if callable(settle_pool):
@@ -1018,11 +1082,33 @@ class _CapacityCharger:
 
     async def _uncertain(self, send: _DispatchSend, *, error: BaseException | None) -> None:
         admission = getattr(send.reservation, "admission", None)
+        if admission is not None and admission.provider == "scrapecreators":
+            reason = "post_send_transport" if error is not None else "cancelled"
+            await self._mark_scrapecreators_pending(send, reason=reason, release_concurrency=False)
+            return
         if admission is not None and self._limits is not None:
             with contextlib.suppress(Exception):
                 await self._limits.record_uncertain(admission, reason="cancelled")
             return
         await _settle_reservation(send.reservation, "uncertain", self._settle)
+
+    async def _mark_scrapecreators_pending(
+        self, send: _DispatchSend, *, reason: str, release_concurrency: bool
+    ) -> None:
+        admission = getattr(send.reservation, "admission", None)
+        if admission is None or self._repository is None:
+            return
+        from polyweb.services.settlement import record_scrapecreators_pending_hold
+
+        await record_scrapecreators_pending_hold(
+            self._repository,
+            self._limits,
+            admission,
+            request=self._request,
+            reservation=send.reservation,
+            reason=reason,
+            release_concurrency=release_concurrency,
+        )
 
 
 async def _settle_reservation(
@@ -1056,6 +1142,12 @@ def _error_refused(error: BaseException | None) -> bool:
 
     provider_error = getattr(error, "error", None)
     return isinstance(provider_error, ProviderError) and _status_refused(provider_error.status_code)
+
+
+def _is_pre_send_error(error: BaseException | None) -> bool:
+    from polyweb.services.settlement import is_scrapecreators_pre_send
+
+    return is_scrapecreators_pre_send(error)
 
 
 async def _finalize_native_failure(
@@ -1129,6 +1221,100 @@ def _scrapecreators_inline_remaining(
     return raw if isinstance(raw, Decimal) else None
 
 
+async def _finalize_direct_failure(
+    *,
+    repository: SQLiteRepository | None,
+    limits: "ProviderLimitsService",
+    admission: Any,
+    failure: Exception,
+    request: SearchRequest | FetchRequest | None,
+    adapter: ProviderAdapter | None,
+) -> None:
+    from polyweb.services.settlement import (
+        is_scrapecreators_error_billing_gap,
+        is_scrapecreators_post_send,
+        is_scrapecreators_pre_send,
+        record_scrapecreators_pending_hold,
+        scrapecreators_billing_gap_reason,
+        sync_scrapecreators_settlement_after_failure,
+    )
+
+    if (
+        admission.provider == "scrapecreators"
+        and repository is not None
+        and (is_scrapecreators_post_send(failure) or is_scrapecreators_error_billing_gap(failure))
+    ):
+        reason = (
+            "post_send_transport"
+            if is_scrapecreators_post_send(failure)
+            else scrapecreators_billing_gap_reason(error=failure)
+        )
+        await asyncio.shield(
+            record_scrapecreators_pending_hold(
+                repository,
+                limits,
+                admission,
+                request=request,
+                reservation=None,
+                reason=reason,
+                release_concurrency=is_scrapecreators_error_billing_gap(failure),
+            )
+        )
+        return
+    if is_scrapecreators_pre_send(failure):
+        await asyncio.shield(limits.release_admission(admission))
+    else:
+        await asyncio.shield(
+            _finalize_failure(limits, admission, failure, request=request, adapter=adapter)
+        )
+    await asyncio.shield(
+        sync_scrapecreators_settlement_after_failure(
+            repository, limits, admission, request=request, error=failure
+        )
+    )
+
+
+async def _finalize_direct_success(
+    *,
+    repository: SQLiteRepository | None,
+    limits: "ProviderLimitsService",
+    admission: Any,
+    response: SearchResponse | FetchResponse,
+    request: SearchRequest | FetchRequest | None,
+    adapter: ProviderAdapter | None,
+) -> None:
+    from polyweb.services.settlement import (
+        is_scrapecreators_billing_gap,
+        record_scrapecreators_pending_hold,
+        scrapecreators_billing_gap_reason,
+        sync_scrapecreators_settlement_after_success,
+    )
+
+    if is_scrapecreators_billing_gap(response) and repository is not None:
+        await asyncio.shield(
+            record_scrapecreators_pending_hold(
+                repository,
+                limits,
+                admission,
+                request=request,
+                reservation=None,
+                reason=scrapecreators_billing_gap_reason(response=response),
+                release_concurrency=True,
+            )
+        )
+        return
+    obs_rem = _scrapecreators_inline_remaining(adapter, response)
+    kwargs: dict[str, Any] = {"request": request}
+    if obs_rem is not None:
+        kwargs["observed_remaining"] = obs_rem
+    await asyncio.shield(limits.record_success(admission, response, **kwargs))
+    await asyncio.shield(
+        sync_scrapecreators_settlement_after_success(
+            repository, limits, admission, request=request, response=response
+        )
+    )
+
+
 async def _finalize_capacity_path(
     *,
     charger: _CapacityCharger | None,
@@ -1139,6 +1325,7 @@ async def _finalize_capacity_path(
     response: SearchResponse | FetchResponse | None,
     request: SearchRequest | FetchRequest | None,
     adapter: ProviderAdapter | None = None,
+    repository: SQLiteRepository | None = None,
 ) -> None:
     """Finalize the capacity obligations of one call exactly once."""
 
@@ -1149,18 +1336,40 @@ async def _finalize_capacity_path(
         return
     with contextlib.suppress(Exception):
         if cancelled:
-            await asyncio.shield(limits.record_uncertain(admission, reason="cancelled"))
-        elif failure is not None:
-            if isinstance(failure, Exception):
+            if admission.provider == "scrapecreators" and repository is not None:
+                from polyweb.services.settlement import record_scrapecreators_pending_hold
+
                 await asyncio.shield(
-                    _finalize_failure(limits, admission, failure, request=request, adapter=adapter)
+                    record_scrapecreators_pending_hold(
+                        repository,
+                        limits,
+                        admission,
+                        request=request,
+                        reservation=None,
+                        reason="cancelled",
+                        release_concurrency=False,
+                    )
                 )
+            else:
+                await asyncio.shield(limits.record_uncertain(admission, reason="cancelled"))
+        elif isinstance(failure, Exception):
+            await _finalize_direct_failure(
+                repository=repository,
+                limits=limits,
+                admission=admission,
+                failure=failure,
+                request=request,
+                adapter=adapter,
+            )
         elif response is not None:
-            obs_rem = _scrapecreators_inline_remaining(adapter, response)
-            kwargs: dict[str, Any] = {"request": request}
-            if obs_rem is not None:
-                kwargs["observed_remaining"] = obs_rem
-            await asyncio.shield(limits.record_success(admission, response, **kwargs))
+            await _finalize_direct_success(
+                repository=repository,
+                limits=limits,
+                admission=admission,
+                response=response,
+                request=request,
+                adapter=adapter,
+            )
 
 
 async def _dispatch_provider_call[ResponseT](
@@ -1265,6 +1474,7 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
             resolve_dispatch=resolve_dispatch,
             timing=provider_timing,
             adapter=adapter,
+            repository=repository,
         )
     response: ResponseT | None = None
     cancelled = False
@@ -1287,6 +1497,7 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
             failure=None,
             response=None,
             request=request,
+            repository=repository,
         )
         raise
     except BaseException as exc:
@@ -1299,6 +1510,7 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
             response=None,
             request=request,
             adapter=adapter,
+            repository=repository,
         )
         if isinstance(exc, (ExecutionError, LimitDeniedError, LimitStoreUnavailable)):
             # A local admission/store/queue failure is not provider health and
@@ -1324,6 +1536,7 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
             limits=limits,
             credential_id=credential_id,
             upstream_pool_id=upstream_pool_id,
+            credential_generation=(context.credential_generation if context is not None else None),
         )
         raise
     provider_timing.end_send()
@@ -1359,6 +1572,7 @@ async def tracked_call[ResponseT: SearchResponse | FetchResponse](
         response=response,
         request=request,
         adapter=adapter,
+        repository=repository,
     )
     if response is None:  # pragma: no cover - a completed call always has one
         raise LimitStoreUnavailable(adapter.name)
@@ -1497,7 +1711,9 @@ async def _try_fast_settle_success(
 ) -> bool:
     """Fold capacity finalize, budget settle, dispatch resolve, and telemetry into one commit."""
 
-    if not _can_fast_settle_success(
+    from polyweb.services.settlement import is_scrapecreators_billing_gap
+
+    if is_scrapecreators_billing_gap(response) or not _can_fast_settle_success(
         repository=repository,
         charger=charger,
         limits=limits,
@@ -1646,6 +1862,7 @@ async def _record_failure_telemetry_for(
     limits: "ProviderLimitsService | None",
     credential_id: UUID | None,
     upstream_pool_id: UUID | None,
+    credential_generation: int | None = None,
 ) -> None:
     """Record failure telemetry, health, cooldown, and terminal 402 state."""
 
@@ -1685,6 +1902,14 @@ async def _record_failure_telemetry_for(
         error=provider_error if isinstance(provider_error, ProviderError) else None,
         credential_id=credential_id,
         upstream_pool_id=upstream_pool_id,
+    )
+    from polyweb.services.settlement import record_scrapecreators_key_402_quota
+
+    await record_scrapecreators_key_402_quota(
+        repository,
+        provider_error=provider_error,
+        credential_id=credential_id,
+        credential_generation=credential_generation,
     )
     if _terminal_quota_402(exc) and limits is not None:
         with contextlib.suppress(Exception):
@@ -2153,9 +2378,12 @@ def is_hard_quota_exhausted(
     observed_exhaustion = quota.source is QuotaSource.OBSERVED and bool(
         quota.metadata.get("exhaustion")
     )
+    authoritative_prepaid_zero = (
+        provider == "scrapecreators" and quota.source is QuotaSource.AUTHORITATIVE
+    )
     return (
         quota.remaining == Decimal("0")
-        and (bounded or observed_exhaustion)
+        and (bounded or observed_exhaustion or authoritative_prepaid_zero)
         and not is_soft_quota_zero(provider, quota)
         and not _free_zero_due(provider, quota, now or datetime.now(UTC))
     )
@@ -2175,9 +2403,12 @@ def is_observed_402_exhaustion(
     fanout waterfall leg) without issuing another vendor attempt.
     """
 
+    if not is_hard_quota_exhausted(provider, quota, now=now):
+        return False
+    if provider == "scrapecreators" and quota.source is QuotaSource.AUTHORITATIVE:
+        return True
     return bool(
-        is_hard_quota_exhausted(provider, quota, now=now)
-        and quota.source is QuotaSource.OBSERVED
+        quota.source is QuotaSource.OBSERVED
         and (
             quota.metadata.get("vendor_402") is True
             or quota.metadata.get("exhaustion_status") == 402

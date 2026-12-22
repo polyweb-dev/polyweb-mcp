@@ -19,7 +19,6 @@ request with two compact, strictly atomic transactions:
 
 from __future__ import annotations
 
-import json
 import math
 import sqlite3
 import uuid
@@ -63,6 +62,7 @@ from polyweb.models.provider_limits import (
     RateWindowName,
     local_funds_denial,
     local_rate_denial,
+    unpriced_ceiling_error,
 )
 from polyweb.models.schema_enums import AuthorityState, DispatchState, PoolStatus
 from polyweb.persistence.bindings import StoredBinding
@@ -108,6 +108,12 @@ from polyweb.persistence.limit_strict import (
     _validate_strict_spec,
 )
 from polyweb.persistence.pools import StoredAllocation, StoredPool
+from polyweb.persistence.settlement import (
+    SettlementReserveInput,
+    insert_limit_audit_event_sync,
+    record_settlement_finalized_sync,
+    record_settlement_reserved_sync,
+)
 from polyweb.persistence.storage import _timestamp, sanitized_metadata_json
 from polyweb.persistence.timestamps import stored_timestamp
 
@@ -203,7 +209,8 @@ class BudgetReserveSpec:
     """Parameters for vault-pool calendar-window budget reservation."""
 
     key_pool_id: UUID
-    cost_micros: int
+    cost_micros: int | None
+    fail_closed_if_capped_and_unpriced: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +245,8 @@ class PreDispatchRequest:
     dispatch_spec: DispatchRecordSpec | None
     clock: Callable[[], datetime]
     dispatch_clock: Callable[[], datetime] | None = None
+    policy_check: Callable[[sqlite3.Connection], None] | None = None
+    route_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -352,39 +361,6 @@ def _ensure_native_pool_sync(conn: sqlite3.Connection, pool: NativePool) -> Nati
         tuple(values.values()),
     )
     return _get_native_pool_sync(conn, pool.pool_id) or pool
-
-
-def _insert_limit_event_sync(conn: sqlite3.Connection, event: LimitAuditEvent) -> None:
-    conn.execute(
-        """
-        INSERT OR IGNORE INTO provider_limit_events (
-            event_id, provider, operation, auth_mode, pool_id, observed_at,
-            source, reason, old_native_text, new_native_text, old_crd_json,
-            new_crd_json, crd_debit_text, native_debit_text, actual_usd_text,
-            confidence, local_attempt_id, detail_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            event.event_id,
-            event.provider,
-            event.operation.value if event.operation is not None else None,
-            event.auth_mode.value,
-            event.pool_id,
-            _timestamp(event.observed_at),
-            event.source,
-            event.reason,
-            _text(event.old_native),
-            _text(event.new_native),
-            _text(event.old_crd),
-            _text(event.new_crd),
-            _text(event.crd_debit),
-            _text(event.native_debit),
-            _text(event.actual_usd),
-            event.confidence.value,
-            event.local_attempt_id,
-            json.dumps(event.detail) if event.detail else None,
-        ),
-    )
 
 
 def _read_observations_sync(conn: sqlite3.Connection, provider: str) -> tuple[RateObservation, ...]:
@@ -1252,11 +1228,27 @@ POOL_BUDGET_SNAPSHOT_SQL = (
 
 
 def _reserve_pool_budget_sync(
-    conn: sqlite3.Connection, spec: BudgetReserveSpec, *, now: datetime
+    conn: sqlite3.Connection,
+    spec: BudgetReserveSpec,
+    *,
+    now: datetime,
+    provider: str = "",
+    operation: LimitOperation = LimitOperation.SEARCH,
 ) -> tuple[bool, str | None]:
+    pool_str = str(spec.key_pool_id)
+    if spec.cost_micros is None:
+        cap = conn.execute(
+            "SELECT budget_limit FROM key_pools WHERE id = ?", (pool_str,)
+        ).fetchone()
+        if cap is None:
+            raise ValueError("vault pool no longer exists")
+        if cap[0] is not None and spec.fail_closed_if_capped_and_unpriced:
+            raise unpriced_ceiling_error(provider, operation)
+        return True, None
     if spec.cost_micros < 0:
         raise ValueError("cost must be nonnegative")
-    pool_str = str(spec.key_pool_id)
+    if spec.cost_micros == 0:
+        return True, None
     params = {
         "pool": pool_str,
         "cost": spec.cost_micros,
@@ -1388,7 +1380,7 @@ def _evaluate_and_reserve_capacity(
             raise decision.unpriced_error
         if decision.denial is not None:
             if decision.audit_event is not None:
-                _insert_limit_event_sync(conn, decision.audit_event)
+                insert_limit_audit_event_sync(conn, decision.audit_event)
             return None, None, decision.denial
         native_admission = decision.admission
 
@@ -1428,6 +1420,8 @@ def pre_dispatch_sync(conn: sqlite3.Connection, req: PreDispatchRequest) -> PreD
         raise PreDispatchRejection(
             "queue_expired", "the execution request deadline expired before dispatch"
         )
+    if req.policy_check is not None:
+        req.policy_check(conn)
 
     created = _strict_reservation_time(None, now)
     native_admission, core, denial = _evaluate_and_reserve_capacity(conn, req, created=created)
@@ -1435,8 +1429,16 @@ def pre_dispatch_sync(conn: sqlite3.Connection, req: PreDispatchRequest) -> PreD
         return PreDispatchOutcome(refreshed_project_cap=refreshed_cap, denial=denial)
 
     budget_window: str | None = None
-    if req.budget_spec is not None and req.budget_spec.cost_micros > 0:
-        allowed, budget_window = _reserve_pool_budget_sync(conn, req.budget_spec, now=created)
+    if req.budget_spec is not None and (
+        req.budget_spec.cost_micros is None or req.budget_spec.cost_micros > 0
+    ):
+        allowed, budget_window = _reserve_pool_budget_sync(
+            conn,
+            req.budget_spec,
+            now=created,
+            provider=req.provider,
+            operation=req.operation,
+        )
         if not allowed:
             p = _bp.pool_window_params(req.budget_spec.key_pool_id, created)
             r = conn.execute(POOL_BUDGET_SNAPSHOT_SQL, p).fetchone()
@@ -1458,6 +1460,45 @@ def pre_dispatch_sync(conn: sqlite3.Connection, req: PreDispatchRequest) -> PreD
     if req.leg_check.deadline_passed():
         raise PreDispatchRejection(
             "queue_expired", "the execution request deadline expired before the provider call"
+        )
+
+    if req.provider == SCRAPECREATORS_PROVIDER and core is not None:
+        grant_row = conn.execute(
+            "SELECT grant_window_start FROM provider_limit_admissions WHERE attempt_id = ?",
+            (req.attempt_id,),
+        ).fetchone()
+        record_settlement_reserved_sync(
+            conn,
+            SettlementReserveInput(
+                attempt_id=req.attempt_id,
+                provider=req.provider,
+                operation=req.operation,
+                auth_mode=core.auth_mode,
+                route_id=req.route_id,
+                project_id=core.project_id,
+                credential_id=core.credential_id,
+                binding_id=core.binding_id,
+                upstream_pool_id=core.upstream_pool_id,
+                native_pool_id=core.pool_id,
+                grant_window_start=grant_row["grant_window_start"] if grant_row else None,
+                key_pool_id=(
+                    req.budget_spec.key_pool_id
+                    if req.budget_spec is not None and budget_window is not None
+                    else None
+                ),
+                budget_window_start=budget_window,
+                reserved_native=core.reserved_native,
+                reserved_crd=core.reserved_crd,
+                reserved_micros=(
+                    req.budget_spec.cost_micros
+                    if req.budget_spec is not None
+                    and req.budget_spec.cost_micros is not None
+                    and budget_window is not None
+                    else 0
+                ),
+                sync_generation=core.sync_generation or 0,
+                created_at=created,
+            ),
         )
 
     return PreDispatchOutcome(
@@ -1566,7 +1607,7 @@ def _finalize_debit_sync(
     if debit.provider == SCRAPECREATORS_PROVIDER:
         detail["used_inline_remaining"] = used_inline
         detail["stale_inline_discarded"] = stale_inline
-    _insert_limit_event_sync(
+    insert_limit_audit_event_sync(
         conn,
         LimitAuditEvent.model_construct(
             event_id=uuid.uuid4().hex,
@@ -1737,20 +1778,35 @@ def settle_success_sync(conn: sqlite3.Connection, req: SettleSuccessRequest) -> 
     """Finalize capacity, budget, dispatch resolution, and telemetry in one commit."""
 
     stale_inline = False
+    capacity_applied = True
     if req.debit is not None:
-        _, stale_inline = _finalize_debit_sync(conn, req.debit, now=req.now)
+        capacity_applied, stale_inline = _finalize_debit_sync(conn, req.debit, now=req.now)
     elif req.strict_attempt_id is not None:
-        _settle_strict_sync(conn, req.strict_attempt_id, outcome="completed")
+        capacity_applied = _settle_strict_sync(conn, req.strict_attempt_id, outcome="completed")
+
+    if capacity_applied and req.debit is not None and req.debit.provider == SCRAPECREATORS_PROVIDER:
+        record_settlement_finalized_sync(
+            conn,
+            attempt_id=req.debit.attempt_id,
+            actual_native=req.debit.native_units,
+            actual_crd=req.debit.crd_debit,
+            actual_micros=(req.budget_settle.actual_micros if req.budget_settle is not None else 0),
+            evidence_source="vendor_receipt",
+            reason=req.debit.reason,
+            now=req.now,
+            check_overcharge=True,
+        )
 
     if (
-        req.budget_settle is not None
+        capacity_applied
+        and req.budget_settle is not None
         and req.budget_settle.actual_micros != req.budget_settle.reserved_micros
     ):
         bs = req.budget_settle
         conn.execute(
             """
             UPDATE pool_budget_usage
-            SET spent_micros = spent_micros + ?, updated_at = ?
+            SET spent_micros = MAX(0, spent_micros + ?), updated_at = ?
             WHERE pool_id = ? AND window_start = ? AND spent_micros >= ?
             """,
             (

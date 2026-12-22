@@ -430,6 +430,9 @@ _EXC_CATEGORIES: Final[dict[str, str]] = {
 _REASON_TEMPLATES: Final[dict[str, str]] = {
     "budget_exhausted": "{label} budget exhausted; vendor call skipped",
     "budget_price_unknown": "{label} request has no known price under a finite budget",
+    "policy_denied": "{label} request blocked by project cost policy",
+    "team_pool_mapping_required": "{label} shared credentials require an explicit team pool",
+    "route_suspended": "{label} route is suspended after an observed overcharge",
     "api_key_credit_limit_exceeded": "{label} API key credit limit exceeded{http}",
     "quota_exhausted": "{label} quota or credits exhausted{http}",
     "redirect_rejected": "{label} HTTP redirect rejected{http}",

@@ -88,7 +88,18 @@ MAX_METADATA_STRING_CHARS: Final[int] = 1_000
 MAX_METADATA_BYTES: Final[int] = 16_384
 
 _TRACKING_QUERY_KEYS: Final[frozenset[str]] = frozenset(
-    {"fbclid", "gclid", "igshid", "igsh", "mc_cid", "mc_eid"}
+    {
+        "fbclid",
+        "gclid",
+        "igshid",
+        "igsh",
+        "mc_cid",
+        "mc_eid",
+        "download_media",
+        "include_replies",
+        "get_ad_details",
+        "allow_long_transcription",
+    }
 )
 _SCRAPECREATORS_KEY_RE: Final[re.Pattern[str]] = re.compile(
     r"\bsc_(?:live_|mock|test_)?[A-Za-z0-9_-]{16,}\b"

@@ -873,8 +873,10 @@ class LimitDeniedError(Exception):
 
     @property
     def status_code(self) -> int:
-        """Return the REST status: 429 for rate denial, else 402."""
+        """Return the REST status: explicit error status when set, else 429/402."""
 
+        if self.error.status_code is not None:
+            return self.error.status_code
         if self.refusal == "rate":
             return 429
         return 402

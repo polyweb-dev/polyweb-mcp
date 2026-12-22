@@ -827,6 +827,14 @@ async def _compose_runtime_generation(
     del adapter_source
     if isinstance(repo, SQLiteRepository):
         await initialize_provider_configs(repo)
+        from polyweb.services.settlement import SettlementService
+
+        try:
+            await SettlementService(repo).recover_on_restart()
+        except Exception:
+            logger.warning(
+                "failed to recover open dispatch settlements on API startup", exc_info=True
+            )
     await _start_limits(app, repo, routes, stop_limits)
     # The execution service is the one path shared with MCP; it needs the
     # repository, the encrypted store (credential slots), and the limit rails,

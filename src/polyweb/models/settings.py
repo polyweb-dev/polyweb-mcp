@@ -46,6 +46,9 @@ from polyweb.models.projects import (
     SettingsResolution,
     TraceDetailPolicy,
     TraceSettings,
+    validate_scrapecreators_execution_controls,
+    validate_strict_optional_bool,
+    validate_strict_positive_credit_cap,
 )
 
 #: Namespace of the typed system/project settings document.
@@ -251,10 +254,34 @@ class SystemExecutionDefaults(ContractModel):
     cache_rerank_threshold: float = Field(default=0.90, ge=0.5, le=0.99)
     cache_ttl_dynamic_seconds: int = Field(default=180, ge=0, le=86400)
     cache_ttl_evergreen_seconds: int = Field(default=604800, ge=0, le=2592000)
+    scrapecreators_max_credits_per_call: int = Field(default=1, ge=1, le=100)
+    scrapecreators_multi_credit_enabled: bool = False
+    scrapecreators_paid_transcript_enabled: bool = False
+
+    @field_validator("scrapecreators_max_credits_per_call", mode="before")
+    @classmethod
+    def _validate_sc_max_credits(cls, value: object) -> object:
+        return validate_strict_positive_credit_cap(value)
+
+    @field_validator("scrapecreators_multi_credit_enabled", mode="before")
+    @classmethod
+    def _validate_sc_multi_credit(cls, value: object) -> object:
+        return validate_strict_optional_bool(value, "scrapecreators_multi_credit_enabled")
+
+    @field_validator("scrapecreators_paid_transcript_enabled", mode="before")
+    @classmethod
+    def _validate_sc_paid_transcript(cls, value: object) -> object:
+        return validate_strict_optional_bool(value, "scrapecreators_paid_transcript_enabled")
 
     @model_validator(mode="after")
     def _validate_threshold_order(self) -> SystemExecutionDefaults:
         validate_threshold_order(self.cache_similarity_threshold, self.cache_fast_accept_threshold)
+        validate_scrapecreators_execution_controls(
+            self.scrapecreators_max_credits_per_call,
+            self.scrapecreators_multi_credit_enabled,
+            self.scrapecreators_paid_transcript_enabled,
+            require_complete=True,
+        )
         return self
 
 
@@ -340,6 +367,15 @@ _EXEC_CACHE_DESCRIPTIONS: Final[dict[str, str]] = {
     "cache_ttl_dynamic_seconds": "Upper TTL cap for dynamic queries (news, releases, pricing).",
     "cache_ttl_evergreen_seconds": (
         "TTL for evergreen queries (reference facts, algorithms, RFCs)."
+    ),
+    "scrapecreators_max_credits_per_call": (
+        "Maximum ScrapeCreators credits a single call may reserve (project admin ceiling)."
+    ),
+    "scrapecreators_multi_credit_enabled": (
+        "Whether multi-credit ScrapeCreators routes and options (>1 credit) are permitted."
+    ),
+    "scrapecreators_paid_transcript_enabled": (
+        "Whether paid AI ScrapeCreators transcription routes are enabled (requires bounded cap)."
     ),
 }
 

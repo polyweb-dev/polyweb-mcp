@@ -293,10 +293,7 @@ class ExecutionForwarder:
         """Raise the safe category for one non-success wire status."""
 
         if response.status_code in (401, 403):
-            u = response.status_code == 401
-            msg = "not authenticated" if u else "execution is not permitted"
-            cat = "authentication_required" if u else "not_permitted"
-            raise ExecutionForwardError(msg, category=cat, request_id=_wm(response)["request_id"])
+            _raise_auth_refusal(response)
         if response.status_code == 402:
             _raise_spend(response)
         if response.status_code == 429:
@@ -417,6 +414,25 @@ def _wm(r: httpx.Response, d: str | None = None, b: dict[str, Any] | None = None
     elif r.status_code >= 500:
         m["billed"] = None
     return m
+
+
+def _raise_auth_refusal(response: httpx.Response) -> None:
+    """Raise safe 401/403 wire categories, preserving provider policy refusals."""
+
+    if response.status_code == 401:
+        raise ExecutionForwardError(
+            "not authenticated",
+            category="authentication_required",
+            request_id=_wm(response)["request_id"],
+        )
+    m = _wm(response, "not_permitted")
+    if m["provider"] is not None:
+        err = ExecutionForwardError("", category="not_permitted", **m)
+        msg = error_reason_of(err, provider=m["provider"]) or "execution is not permitted"
+        raise ExecutionForwardError(msg, category="not_permitted", **m)
+    raise ExecutionForwardError(
+        "execution is not permitted", category="not_permitted", request_id=m["request_id"]
+    )
 
 
 def _raise_spend(r: httpx.Response, b: dict[str, Any] | None = None) -> None:

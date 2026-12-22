@@ -44,6 +44,7 @@ from polyweb.models.provider_limits import (
     LimitDeniedError,
     LimitOperation,
     PoolRateConstraint,
+    unpriced_ceiling_error,
 )
 from polyweb.models.providers import RateConstraint
 from polyweb.persistence.fast_capacity import (
@@ -56,6 +57,7 @@ from polyweb.persistence.fast_capacity import (
     PreDispatchRequest,
     pre_dispatch_sync,
 )
+from polyweb.persistence.fast_reads import is_active_scrapecreators_key_exhaustion
 from polyweb.persistence.limit_repository import LimitRepository
 from polyweb.persistence.limit_strict import (
     AttemptReservation,
@@ -70,6 +72,12 @@ from polyweb.services.monitoring import add_queue_wait
 from polyweb.services.pool_budget import actual_price, failure_price, price_micros, request_price
 from polyweb.services.pool_budget import settle_actual as settle_pool_budget
 from polyweb.services.provider_limits import ProviderLimitsService
+from polyweb.services.scrapecreators_policy import (
+    SCRAPECREATORS_PROVIDER,
+    enforce_scrapecreators_dispatch_sync,
+    scrapecreators_route_plan,
+)
+from polyweb.services.settlement import SettlementService, ensure_settlement_reserved
 
 logger = logging.getLogger(__name__)
 _WINDOW_NAMES: dict[str, int] = {"1s": 1, "1m": 60, "1h": 3600, "1d": 86400}
@@ -291,13 +299,18 @@ class _BudgetReservation:
     async def settle_pool_failure(
         self, error: BaseException | None, *, refused: bool = False
     ) -> None:
-        """Settle a failed send; ``refused`` means the vendor answered it with a 4xx."""
+        """Settle a failed send; ``refused`` means the vendor proved zero charge."""
         provider_error = getattr(error, "error", None)
         if isinstance(provider_error, ProviderError) and self.record is not None:
+            if provider_error.provider == SCRAPECREATORS_PROVIDER and (
+                provider_error.details.get("billing_gap") in {"missing", "malformed"}
+                or provider_error.details.get("dispatch_phase") == "post_send"
+            ):
+                return
             price = failure_price(self.record, provider_error)
             if price is None and refused:
-                # A refused call (e.g. Parallel's 402 insufficient balance) is not billed, so
-                # the estimate held for it is returned instead of being kept as a charge.
+                # A proven-free vendor refusal (4xx, or ScrapeCreators 5xx/pre_send)
+                # is not billed, so the held USD estimate is returned in full.
                 price = Decimal(0)
             await self._settle_pool_price(price)
 
@@ -357,6 +370,83 @@ async def _release_capacity(reservation: Any, repository_limits: Any, limits: An
         # The durable row stays open; restart treats it as uncertain rather
         # than pretending it never happened.
         return
+
+
+async def record_slow_scrapecreators_settlement(
+    repository: SQLiteRepository,
+    *,
+    reservation: Any,
+    request: Any,
+    limits: Any,
+) -> None:
+    """Persist durable ``reserved`` settlement metadata on the slow dispatch path."""
+
+    admission = getattr(reservation, "admission", None)
+    if admission is None or admission.provider != SCRAPECREATORS_PROVIDER:
+        return
+    await ensure_settlement_reserved(
+        repository, limits, admission, request=request, reservation=reservation
+    )
+
+
+async def release_scrapecreators_settlement(
+    repository: SQLiteRepository, reservation: Any, *, reason: str = "unsent_release"
+) -> None:
+    """Mark a ScrapeCreators settlement released after an unsent local release."""
+
+    admission = getattr(reservation, "admission", None)
+    if admission is None or admission.provider != SCRAPECREATORS_PROVIDER:
+        return
+    with suppress(Exception):
+        await SettlementService(repository).record_released(
+            attempt_id=admission.attempt_id,
+            evidence_source="local",
+            reason=reason,
+        )
+
+
+async def require_priced_if_vault_pool_capped(
+    repository: SQLiteRepository,
+    *,
+    key_pool_id: UUID,
+    provider: str,
+    operation: LimitOperation,
+) -> None:
+    """Fail closed when ScrapeCreators has no USD price against a finite vault USD budget."""
+
+    from sqlalchemy import text as sa_text
+
+    async with repository.session() as session:
+        row = (
+            await session.execute(
+                sa_text("SELECT budget_limit FROM key_pools WHERE id = :pool"),
+                {"pool": str(key_pool_id)},
+            )
+        ).first()
+    if row is not None and row[0] is not None:
+        raise unpriced_ceiling_error(provider, operation)
+
+
+async def read_scrapecreators_leg_quota(
+    repository: SQLiteRepository,
+    *,
+    credential_id: UUID,
+    credential_generation: int,
+    pool_id: UUID | None,
+) -> Any:
+    """Return active per-key 402 exhaustion before falling back to shared team pool quota."""
+
+    key_quota = await repository.latest_quota(
+        SCRAPECREATORS_PROVIDER, credential_id=credential_id, pool_id=None
+    )
+    if key_quota is not None:
+        if is_active_scrapecreators_key_exhaustion(key_quota, credential_generation):
+            return key_quota
+        if pool_id is None and key_quota.metadata.get("scope") == "key":
+            return None
+    return await repository.latest_quota(
+        SCRAPECREATORS_PROVIDER, credential_id=credential_id, pool_id=pool_id
+    )
 
 
 async def _noop_settle(_outcome: str) -> None:
@@ -509,7 +599,7 @@ def can_fast_dispatch(seam: Any) -> bool:
 
 def _budget_inputs_for(
     seam: Any, current: Any, *, price_lookup: Any = request_price
-) -> tuple[UUID | None, int, Any]:
+) -> tuple[UUID | None, int | None, Any]:
     scope = current.allocation_scope
     if scope is None or scope.key_pool_id is None:
         return None, 0, None
@@ -525,7 +615,11 @@ def _budget_inputs_for(
         None,
     )
     price = None if record is None else price_lookup(record, seam._request)
-    if price is None or price == 0:
+    if price is None:
+        if current.provider == SCRAPECREATORS_PROVIDER:
+            return scope.key_pool_id, None, record
+        return None, 0, None
+    if price == 0:
         return None, 0, None
     return scope.key_pool_id, price_micros(price), record
 
@@ -619,6 +713,115 @@ async def _cleanup_cancelled_fast_dispatch(
         logger.exception("Could not release a cancelled fast pre-dispatch reservation")
 
 
+def _build_scrapecreators_policy_hook(seam: Any, current: Any) -> tuple[str | None, Any]:
+    if current.provider != SCRAPECREATORS_PROVIDER:
+        return None, None
+    sc_plan = scrapecreators_route_plan(seam._request)
+    op_limit = LimitOperation(seam._operation.value)
+    account_id = seam._service._account_id
+
+    def _check_sc_policy(conn: sqlite3.Connection) -> None:
+        enforce_scrapecreators_dispatch_sync(
+            conn,
+            account_id=account_id,
+            project_id=current.context.project_id,
+            credential_id=current.credential.credential_id,
+            request=seam._request,
+            plan=sc_plan,
+            operation=op_limit,
+        )
+
+    return sc_plan.route_id, _check_sc_policy
+
+
+async def verify_live_credential(
+    credentials: Any,
+    session: Any,
+    context: Any,
+    leg: Any,
+    operation: CredentialOperation,
+) -> UUID:
+    """Recheck the leg's credential identity, generation, and material; return its id."""
+
+    usable = await credentials.usable_credential_in_session(
+        session,
+        project_id=context.project_id,
+        credential_id=leg.credential.credential_id,
+        operation=operation,
+        project_verified_in_session=True,
+    )
+    if usable is None or usable.generation != leg.credential.generation:
+        raise ExecutionBindingMissing("the credential is no longer usable for this attempt")
+    material = await credentials.resolve_material_in_session(
+        session,
+        context,
+        usable.id,
+        operation=operation,
+        expected_generation=usable.generation,
+        usable=usable,
+    )
+    if (
+        material is None
+        or material.generation != leg.credential.generation
+        or material.token_generation != leg.credential.token_generation
+        or material.secret.get_secret_value() != leg.credential.secret.get_secret_value()
+    ):
+        raise ExecutionBindingMissing("the credential material changed before dispatch")
+    return cast(UUID, usable.id)
+
+
+async def refresh_project_cap(session: Any, authority: Any, project_id: UUID) -> None:
+    """Push the project's current strictest concurrency cap to the authority."""
+
+    from polyweb.persistence.pools import PoolAllocationRepository
+
+    project_allocations = await PoolAllocationRepository(session).list_for_project(
+        project_id=project_id
+    )
+    caps = [
+        allocation.max_concurrency
+        for allocation in project_allocations
+        if allocation.max_concurrency is not None
+    ]
+    if authority is not None:
+        authority.update_project_cap(project_id, min(caps) if caps else None)
+
+
+async def verify_live_pool_placement(
+    session: Any,
+    *,
+    account_id: UUID,
+    context: Any,
+    leg: Any,
+    operation: CredentialOperation,
+    credential_id: UUID,
+) -> None:
+    """Recheck the credential's pool link, the pool row, and the project allocation."""
+
+    from polyweb.models.schema_enums import PoolStatus
+    from polyweb.persistence.pools import PoolAllocationRepository, UpstreamPoolRepository
+
+    pools = UpstreamPoolRepository(session)
+    link = await pools.pool_for_credential(credential_id=credential_id, operation=operation)
+    if leg.pool is None:
+        if link is not None:
+            raise ExecutionBindingMissing("the provider configuration changed before dispatch")
+        return
+    if link is None or link.pool_id != leg.pool.id:
+        raise ExecutionBindingMissing("the provider configuration changed before dispatch")
+    pool = await pools.get_pool(account_id=account_id, pool_id=leg.pool.id)
+    if pool is None or pool.status is not PoolStatus.ACTIVE or pool != leg.pool:
+        raise ExecutionBindingMissing("the provider configuration changed before dispatch")
+    allocation = await PoolAllocationRepository(session).get(
+        project_id=context.project_id,
+        pool_id=leg.pool.id,
+        operation=operation,
+    )
+    if allocation != leg.allocation:
+        raise ExecutionBindingMissing("the provider configuration changed before dispatch")
+    _check_allocation_scope(allocation, leg.allocation_scope)
+
+
 async def try_fast_dispatch(
     seam: Any,
     current: Any,
@@ -653,6 +856,7 @@ async def try_fast_dispatch(
     dispatch_clock = (
         seam._authority.clock_now if seam._authority is not None else lambda: datetime.now(UTC)
     )
+    sc_route_id, policy_check = _build_scrapecreators_policy_hook(seam, current)
     req = PreDispatchRequest(
         attempt_id=attempt_id,
         provider=current.provider,
@@ -682,13 +886,19 @@ async def try_fast_dispatch(
         native_spec=native_spec,
         strict_spec=spec,
         budget_spec=(
-            BudgetReserveSpec(budget_pool_id, budget_cost)
-            if budget_pool_id is not None and budget_cost > 0
+            BudgetReserveSpec(
+                budget_pool_id,
+                budget_cost,
+                fail_closed_if_capped_and_unpriced=(current.provider == SCRAPECREATORS_PROVIDER),
+            )
+            if budget_pool_id is not None and (budget_cost is None or budget_cost > 0)
             else None
         ),
         dispatch_spec=dispatch_spec,
         clock=seam._limits._clock if seam._limits is not None else dispatch_clock,
         dispatch_clock=dispatch_clock,
+        policy_check=policy_check,
+        route_id=sc_route_id,
     )
     task = asyncio.create_task(
         service._repository.fast.write_tx(lambda conn: pre_dispatch_sync(conn, req))
@@ -702,7 +912,7 @@ async def try_fast_dispatch(
             attempt_id=attempt_id,
             spec=spec,
             budget_pool_id=budget_pool_id,
-            budget_cost=budget_cost,
+            budget_cost=budget_cost or 0,
             budget_record=budget_record,
             dispatch_spec=dispatch_spec,
         )
@@ -730,7 +940,7 @@ async def try_fast_dispatch(
         supports_native=seam._supports_native,
         repository_limits=seam._repository_limits,
         budget_pool_id=budget_pool_id,
-        budget_cost=budget_cost,
+        budget_cost=budget_cost or 0,
         budget_record=budget_record,
         repository=service._repository,
         grant=grant,

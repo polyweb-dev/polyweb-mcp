@@ -1364,6 +1364,37 @@ class ExecutionAuthority:
                 continue
             if admission is None or admission.state != "reserved":
                 continue
+            if admission.provider == "scrapecreators":
+                try:
+                    from polyweb.persistence.settlement import SettlementReserveInput
+                    from polyweb.services.settlement import SettlementService
+
+                    settlements = SettlementService(self._repository, clock=self._clock)
+                    await settlements.record_reserved(
+                        SettlementReserveInput(
+                            attempt_id=admission.attempt_id,
+                            provider=admission.provider,
+                            operation=admission.operation,
+                            auth_mode=admission.auth_mode,
+                            project_id=admission.project_id,
+                            credential_id=admission.credential_id,
+                            binding_id=admission.binding_id,
+                            upstream_pool_id=admission.upstream_pool_id,
+                            native_pool_id=admission.pool_id,
+                            reserved_native=admission.reserved_native,
+                            reserved_crd=admission.reserved_crd,
+                            sync_generation=admission.sync_generation or 0,
+                            created_at=admission.created_at,
+                        )
+                    )
+                    await settlements.mark_pending(
+                        admission.attempt_id,
+                        reason="process_restart",
+                        release_concurrency=True,
+                    )
+                except Exception:
+                    logger.warning("execution recovery could not retain pending settlement")
+                continue
             try:
                 await self._repository.limits.finalize(
                     LimitDebit(
