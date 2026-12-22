@@ -43,6 +43,38 @@ def test_render_provider_options_text_truncation_hint_and_route_examples() -> No
     assert "tiktok.ad_library" in rtext
     assert 'example: {"platform":"tiktok","resource":"ad_library","region":"GB"}' in rtext
 
+    # Overview, platform-index, and cross-provider match rendering (including zero-match & routes).
+    catalog = {("search", "scrapecreators"): routes}
+    overview_text = hints.render_provider_options_text(
+        cat.describe_provider_options("search", surface="cli", route_catalogs=catalog)
+    )
+    assert "scrapecreators:" in overview_text and "[tiktok]" in overview_text
+    assert "tavily:" in overview_text and "keys:" in overview_text
+
+    index_text = hints.render_provider_options_text(
+        cat.describe_provider_options(
+            "search", provider="scrapecreators", surface="cli", route_catalogs=catalog
+        )
+    )
+    assert "tiktok: ad_library" in index_text
+
+    matches_text = hints.render_provider_options_text(
+        cat.describe_provider_options(
+            "search", query="tiktok", surface="cli", route_catalogs=catalog
+        )
+    )
+    assert "scrapecreators (1 routes):" in matches_text and "tiktok.ad_library" in matches_text
+
+    prop_matches = hints.render_provider_options_text(
+        cat.describe_provider_options("fetch", query="actions", surface="cli")
+    )
+    assert "firecrawl:" in prop_matches and "pass --schema for full types" in prop_matches
+
+    empty_matches = hints.render_provider_options_text(
+        cat.describe_provider_options("search", query="xqzvnonexistent", surface="cli")
+    )
+    assert "No search providerOptions matched" in empty_matches
+
 
 def test_format_request_validation_error_hints_and_secret_redaction() -> None:
     secret_key = "fs_live_do_not_echo_999"
@@ -105,6 +137,18 @@ def test_format_request_validation_error_hints_and_secret_redaction() -> None:
             {"query": "x", "providerOptions": {secret_key: {}}, jwt_key: "v"},
             "mcp",
             ("[REDACTED]", "extra_forbidden"),
+        ),
+        (
+            "search",
+            SearchRequest,
+            {
+                "query": "x",
+                "providerOptions": {
+                    "tinyfish": {"recency_minutes": 30, "after_date": "2025-01-01"}
+                },
+            },
+            "cli",
+            ("providerOptions.tinyfish", "recency_minutes"),
         ),
     ]
     for op, cls, body, surface, expected in cases:
