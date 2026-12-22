@@ -96,6 +96,14 @@ def make_scoped_sync_member(
     )
 
 
+def make_scoped_sync_members(
+    credentials: Sequence[Any], lease_for: Callable[[Any], Awaitable[Any]]
+) -> list[ScopedSyncMember]:
+    """Build ``ScopedSyncMember`` entries binding each credential to ``lease_for``."""
+
+    return [make_scoped_sync_member(c, lambda c=c: lease_for(c)) for c in credentials]
+
+
 def combined_sync_result(results: Sequence[SyncResult]) -> SyncResult:
     """Fold per-credential syncs into the provider result: synced wins, then failed."""
 
