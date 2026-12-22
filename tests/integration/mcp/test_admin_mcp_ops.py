@@ -8,7 +8,7 @@ import httpx
 
 from polyweb.configuration.config import get_settings
 from polyweb.configuration.provider_config import get_provider_configs
-from polyweb.mcp import admin_auth, admin_server
+from polyweb.mcp import admin_auth, admin_policy, admin_server
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.routers.api import create_app
 from tests.fixtures.auth import create_temp_user, temp_email
@@ -32,7 +32,9 @@ async def test_admin_mcp_ops_e2e(tmp_path, auth_secret, monkeypatch):
         usr = await create_temp_user(repo, temp_email("opsusr"), system_admin=False, password=pw)
         _, adm_h = await _login(tx, api, adm.email, pw)
         _, usr_h = await _login(tx, api, usr.email, pw)
-        cfg = admin_server.AdminMcpConfig(api, http_only=True, transport=tx)
+        cfg = admin_server.AdminMcpConfig(
+            api, http_only=True, transport=tx, tool_mode=admin_policy.AdminToolMode.DIRECT
+        )
         rt = admin_server.create_admin_runtime(cfg)
         app = admin_auth.build_admin_http_app(admin_server.create_admin_server(cfg, runtime=rt), rt)
         await stack.enter_async_context(app.router.lifespan_context(app))

@@ -14,6 +14,7 @@ from polyweb.infrastructure.client_credentials import FileCredentialStore
 from polyweb.mcp.admin_policy import (
     AdminMcpError,
     AdminMcpPolicy,
+    AdminToolMode,
     AdminToolset,
     ToolSafety,
     register_admin_tool,
@@ -77,7 +78,9 @@ async def _check_extra_safety():
                 return {"ok": True}
 
     def _mk(**kw):
-        cfg = AdminMcpConfig(policy=AdminMcpPolicy(**kw), tool_registrars=(_reg,))
+        cfg = AdminMcpConfig(
+            policy=AdminMcpPolicy(**kw), tool_registrars=(_reg,), tool_mode=AdminToolMode.DIRECT
+        )
         return create_admin_server(cfg)
 
     t_def = {t.name: t for t in await _mk().list_tools()}
@@ -96,20 +99,20 @@ async def _check_extra_safety():
 async def test_registration_policy_schemas_and_annotations():
     regs = (register_project_tools, register_vault_tools)
     p_sw = AdminMcpPolicy(allow_secret_writes=True)
-    s_all = create_admin_server(AdminMcpConfig(policy=p_sw, tool_registrars=regs))
+    s_all = create_admin_server(
+        AdminMcpConfig(policy=p_sw, tool_registrars=regs, tool_mode=AdminToolMode.DIRECT)
+    )
     tools = {t.name: t for t in await s_all.list_tools()}
     mgr = {t.name: t for t in s_all._tool_manager.list_tools()}
     assert len(_SPEC) == 40 and set(tools) == _CORE | {n for n, _, _ in _SPEC}
     for n, t in tools.items():
-        raw, out_raw, d = json.dumps(t.inputSchema), json.dumps(t.outputSchema), t.description
+        raw, d = json.dumps(t.inputSchema), t.description
         assert '"$ref"' not in raw and '"$defs"' not in raw and mgr[n].context_kwarg == "ctx"
-        assert not mgr[n].fn_metadata.wrap_output
-        assert '"$ref"' not in out_raw and '"$defs"' not in out_raw
-        assert t.inputSchema.get("title") == f"{n}Arguments"
-        assert t.outputSchema and t.outputSchema.get("title") == f"{n}Output"
+        assert not mgr[n].fn_metadata.wrap_output and t.outputSchema is None
+        assert '"title"' not in raw and '"default": null' not in raw
         assert d and d == inspect.cleandoc(d) and "ctx" not in t.inputSchema.get("properties", {})
     hs = ("readOnly", "destructive", "idempotent", "openWorld")
-    cf_schema = {"default": False, "title": "Confirm", "type": "boolean"}
+    cf_schema = {"default": False, "type": "boolean"}
     for n, _, c in _SPEC:
         a = tools[n].annotations
         assert a and tuple(getattr(a, f"{k}Hint") for k in hs) == tuple(x == "1" for x in _ANN[c])
@@ -128,7 +131,9 @@ async def test_registration_policy_schemas_and_annotations():
     ps = (*ps, {"read_only": True, "allow_secret_writes": True}, {"toolsets": tset})
     for kw, want in zip(ps, (set(tools) - sw, nd_w, ro_w, ts_w), strict=True):
         s_pol = create_admin_server(
-            AdminMcpConfig(policy=AdminMcpPolicy(**kw), tool_registrars=regs)
+            AdminMcpConfig(
+                policy=AdminMcpPolicy(**kw), tool_registrars=regs, tool_mode=AdminToolMode.DIRECT
+            )
         )
         assert {t.name for t in await s_pol.list_tools()} == want
     await _check_extra_safety()
@@ -236,7 +241,14 @@ async def test_all_40_tools_confirm_and_paired_guards(tmp_path):
 
     st, env = FileCredentialStore(tmp_path / "cfg"), {"POLYWEB_ADMIN_TOKEN": _JWT}
     p_sw, tx = AdminMcpPolicy(allow_secret_writes=True), httpx.MockTransport(_h)
-    cfg = AdminMcpConfig(_URL, policy=p_sw, credential_store=st, environ=env, transport=tx)
+    cfg = AdminMcpConfig(
+        _URL,
+        policy=p_sw,
+        credential_store=st,
+        environ=env,
+        transport=tx,
+        tool_mode=AdminToolMode.DIRECT,
+    )
     s = create_admin_server(cfg)
     ub = {"rate": {"limit": 5, "window_seconds": 30}, "budget": {"limit": "25.00", "period": "day"}}
     cu, ck = {"capacity": {"limit": 20, "window_seconds": 30}}, e1 | {"secret": "sk-1"}

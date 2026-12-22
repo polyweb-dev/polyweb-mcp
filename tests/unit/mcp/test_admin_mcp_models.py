@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 
 from polyweb.infrastructure.client_credentials import FileCredentialStore
-from polyweb.mcp.admin_policy import AdminMcpPolicy, AdminToolset
+from polyweb.mcp.admin_policy import AdminMcpPolicy, AdminToolMode, AdminToolset
 from polyweb.mcp.admin_server import AdminMcpConfig, create_admin_server
 from tests.unit.mcp.test_admin_mcp_projects_vault import _call, _err
 
@@ -97,7 +97,7 @@ _MODELS_ANN = {
 async def test_admin_mcp_models_policy_and_schema_normalization() -> None:
     def _mk(**kw: object):
         pol = AdminMcpPolicy(toolsets=frozenset({AdminToolset.MODELS}), **kw)
-        return create_admin_server(AdminMcpConfig(policy=pol))
+        return create_admin_server(AdminMcpConfig(policy=pol, tool_mode=AdminToolMode.DIRECT))
 
     t_def = {t.name for t in await _mk().list_tools()}
     t_ro = {t.name for t in await _mk(read_only=True, allow_secret_writes=True).list_tools()}
@@ -111,10 +111,9 @@ async def test_admin_mcp_models_policy_and_schema_normalization() -> None:
     hs = ("readOnly", "destructive", "idempotent", "openWorld")
     for name, want_ann in _MODELS_ANN.items():
         t = tools[name]
-        raw = json.dumps(t.inputSchema) + json.dumps(t.outputSchema or {})
+        raw = json.dumps(t.inputSchema)
         assert '"$ref"' not in raw and '"$defs"' not in raw and "ctx" not in t.inputSchema
-        assert t.inputSchema.get("title") == f"{name}Arguments"
-        assert t.outputSchema and t.outputSchema.get("title") == f"{name}Output"
+        assert t.outputSchema is None and '"title"' not in raw and '"default": null' not in raw
         assert t.description and t.description == inspect.cleandoc(t.description)
         assert t.annotations and tuple(getattr(t.annotations, f"{k}Hint") for k in hs) == want_ann
 
@@ -153,6 +152,7 @@ async def test_admin_mcp_models_execution_and_secret_redaction(tmp_path: Path) -
             environ={"POLYWEB_ADMIN_TOKEN": _JWT},
             transport=httpx.MockTransport(handler),
             policy=pol,
+            tool_mode=AdminToolMode.DIRECT,
         )
     )
 

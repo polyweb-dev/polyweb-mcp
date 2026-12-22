@@ -136,8 +136,9 @@ services:
     # via env_file, so POLYWEB_AUTH_JWT_SECRET and CLI POLYWEB_PROFILE stay out
     # of the agent-facing container).
     environment:
+      POLYWEB_ADMIN_MCP_MODE: ${POLYWEB_ADMIN_MCP_MODE:-}
       POLYWEB_ADMIN_MCP_READ_ONLY: ${POLYWEB_ADMIN_MCP_READ_ONLY:-}
-      POLYWEB_ADMIN_MCP_TOOLSETS: ${POLYWEB_ADMIN_MCP_TOOLSETS:-auth,projects,members,api_keys,vault,pools,bindings,providers,routing,limits,settings,observability,retention,system}
+      POLYWEB_ADMIN_MCP_TOOLSETS: ${POLYWEB_ADMIN_MCP_TOOLSETS:-auth,projects,members,api_keys,vault,pools,bindings,providers,routing,limits,settings,cache,models,observability,retention,system}
       POLYWEB_ADMIN_MCP_ALLOW_DESTRUCTIVE: ${POLYWEB_ADMIN_MCP_ALLOW_DESTRUCTIVE:-}
       POLYWEB_ADMIN_MCP_ALLOW_SECRET_WRITES: ${POLYWEB_ADMIN_MCP_ALLOW_SECRET_WRITES:-}
       POLYWEB_ADMIN_MCP_STATELESS: ${POLYWEB_ADMIN_MCP_STATELESS:-}

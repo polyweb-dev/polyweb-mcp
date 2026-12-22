@@ -144,13 +144,17 @@ async def test_errors_redaction_and_schema_normalization():
         async def put_secret(arg: _Req, ctx: auth.McpContext) -> dict[str, int]:
             return {"count": arg.count} if ctx is not None else {}
 
-    mk, cfg_t = srv.create_admin_server, srv.AdminMcpConfig
-    s1 = mk(cfg_t(tool_registrars=(_reg,)))
+    mk, cfg_t, dm = srv.create_admin_server, srv.AdminMcpConfig, pol.AdminToolMode.DIRECT
+    s1 = mk(cfg_t(tool_registrars=(_reg,), tool_mode=dm))
     assert "put_secret" not in {t.name for t in await s1.list_tools()}
     p_sw = pol.AdminMcpPolicy(allow_secret_writes=True)
-    tools = {t.name: t for t in await mk(cfg_t(policy=p_sw, tool_registrars=(_reg,))).list_tools()}
+    tools = {
+        t.name: t
+        for t in await mk(cfg_t(policy=p_sw, tool_registrars=(_reg,), tool_mode=dm)).list_tools()
+    }
     ps, ps_s = tools["put_secret"], json.dumps(tools["put_secret"].inputSchema)
-    assert '"$ref"' not in ps_s and '"$defs"' not in ps_s and ps.description == "A\nB."
+    assert '"$ref"' not in ps_s and '"$defs"' not in ps_s and '"title"' not in ps_s
+    assert ps.outputSchema is None and ps.description == "A\nB."
     assert "ctx" not in ps.inputSchema.get("properties", {})
     assert "ctx" not in tools["whoami"].inputSchema.get("properties", {})
     assert tools["whoami"].annotations and tools["whoami"].annotations.readOnlyHint is True
@@ -186,13 +190,18 @@ async def test_runtime_validation_http_isolation_and_stdio(tmp_path):
     st.upsert_profile(ProfileConfig(name="ops", api_url=_URL))
     st.save_session("ops", StoredSession(access_token=SecretStr(_JWT)))
     env_dir = {"POLYWEB_CONFIG_DIR": str(cfg_dir)}
-    cp = srv.AdminMcpConfig(_URL, profile_name="ops", environ=env_dir, transport=tx)
+    cp = srv.AdminMcpConfig(
+        _URL, profile_name="ops", environ=env_dir, transport=tx, tool_mode=pol.AdminToolMode.DIRECT
+    )
     ns = ("whoami", "get_system_health", "list_project_permission_catalog")
     rs = [await srv.create_admin_server(cp).call_tool(n, {}) for n in ns]
     me, hl, ct = (r[1] if isinstance(r, tuple) else r for r in rs)
     assert me["user"]["email"] == user.email and hl == {"status": "ok"} and "permissions" in ct
+    assert "\n" not in rs[0][0][0].text
     ek = {"POLYWEB_ADMIN_TOKEN": _KEY}
-    ck = srv.AdminMcpConfig(_URL, credential_store=st, environ=ek, transport=tx)
+    ck = srv.AdminMcpConfig(
+        _URL, credential_store=st, environ=ek, transport=tx, tool_mode=pol.AdminToolMode.DIRECT
+    )
     with pytest.raises(ToolError, match="unauthenticated"):
         await srv.create_admin_server(ck).call_tool("whoami", {})
 
@@ -283,8 +292,11 @@ def test_cli_config_env_host_and_stderr_redaction(tmp_path, monkeypatch, capsys)
     http_env |= {"POLYWEB_ADMIN_MCP_READ_ONLY": "1", "POLYWEB_ADMIN_MCP_ALLOW_DESTRUCTIVE": "0"}
     http_env |= {"POLYWEB_ADMIN_MCP_ALLOW_SECRET_WRITES": "yes", "POLYWEB_ADMIN_MCP_STATELESS": "1"}
     http_env |= {"POLYWEB_ADMIN_MCP_TOOLSETS": "auth,system", "POLYWEB_ADMIN_TOKEN": "no_attach"}
+    http_env |= {"POLYWEB_ADMIN_MCP_MODE": "direct"}
     p_http, c_http = srv._cli_cfg([], http_env)
     assert p_http == 8210 and c_http.host == "0.0.0.0" and c_http.http_only and c_http.environ == {}
+    assert c_http.tool_mode is pol.AdminToolMode.DIRECT
+    assert c_stdio.tool_mode is pol.AdminToolMode.PROGRESSIVE
     assert c_http.stateless_http and c_http.policy.read_only and not c_http.policy.allow_destructive
     exp_ts = frozenset({pol.AdminToolset.AUTH, pol.AdminToolset.SYSTEM})
     assert c_http.policy.allow_secret_writes and c_http.policy.toolsets == exp_ts
@@ -293,6 +305,8 @@ def test_cli_config_env_host_and_stderr_redaction(tmp_path, monkeypatch, capsys)
     assert s_def.settings.host == "127.0.0.1" and s_def.settings.transport_security is not None
     with pytest.raises(ValueError):
         srv._cli_cfg([], http_env | {"POLYWEB_ADMIN_MCP_READ_ONLY": "maybe"})
+    with pytest.raises(ValueError):
+        srv._cli_cfg([], http_env | {"POLYWEB_ADMIN_MCP_MODE": "bogus"})
     with pytest.raises(ValueError):
         srv._cli_cfg([], http_env | {"POLYWEB_PROFILE": "ops"})
     monkeypatch.setenv("POLYWEB_CONFIG_DIR", str(tmp_path / "empty-cfg"))

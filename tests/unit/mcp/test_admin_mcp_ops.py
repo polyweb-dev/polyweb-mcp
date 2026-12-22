@@ -8,7 +8,7 @@ from operator import getitem
 import httpx
 
 from polyweb.infrastructure.client_credentials import FileCredentialStore
-from polyweb.mcp.admin_policy import AdminMcpPolicy, AdminToolset
+from polyweb.mcp.admin_policy import AdminMcpPolicy, AdminToolMode, AdminToolset
 from polyweb.mcp.admin_server import AdminMcpConfig, create_admin_server
 from tests.unit.mcp.test_admin_mcp_projects_vault import _call, _err
 from tests.unit.services import test_admin_client_system as fx
@@ -68,7 +68,9 @@ def _mock_ops_transport(seen):
 
 async def test_all_86_registration_policy_schemas_and_annotations():
     def _mk(**kw):
-        return create_admin_server(AdminMcpConfig(policy=AdminMcpPolicy(**kw)))
+        return create_admin_server(
+            AdminMcpConfig(policy=AdminMcpPolicy(**kw), tool_mode=AdminToolMode.DIRECT)
+        )
 
     s_all = _mk(allow_secret_writes=True)
     tools = {t.name: t for t in await s_all.list_tools()}
@@ -76,11 +78,12 @@ async def test_all_86_registration_policy_schemas_and_annotations():
     assert len(_SPEC) == 34 and len(tools) == 94 and len(await _mk().list_tools()) == 86
     assert {n for n, _, _ in _SPEC} <= set(tools)
     for n, t in tools.items():
-        s_in, s_out, d = t.inputSchema, t.outputSchema or {}, t.description
-        raw = json.dumps(s_in) + json.dumps(s_out)
+        s_in, d = t.inputSchema, t.description
+        raw = json.dumps(s_in)
         assert '"$ref"' not in raw and '"$defs"' not in raw and mgr[n].context_kwarg == "ctx"
-        assert not mgr[n].fn_metadata.wrap_output and s_in.get("title") == f"{n}Arguments"
-        assert s_out.get("title") == f"{n}Output" and d and d == inspect.cleandoc(d)
+        assert not mgr[n].fn_metadata.wrap_output and t.outputSchema is None
+        assert '"title"' not in raw and '"default": null' not in raw
+        assert d and d == inspect.cleandoc(d)
         assert "ctx" not in s_in.get("properties", {})
     hs = ("readOnly", "destructive", "idempotent", "openWorld")
     for n, _, c in _SPEC:
@@ -115,7 +118,15 @@ async def test_all_34_ops_tools_guards_and_token_stripping(tmp_path):
     p, p2, k, lp, a, tid, seen = fx._PS, fx._P2S, fx._KS, fx._LS, fx._AS, fx._TID, []
     st, env = FileCredentialStore(tmp_path / "cfg"), {"POLYWEB_ADMIN_TOKEN": _JWT}
     tx = _mock_ops_transport(seen)
-    s = create_admin_server(AdminMcpConfig(_URL, credential_store=st, environ=env, transport=tx))
+    s = create_admin_server(
+        AdminMcpConfig(
+            _URL,
+            credential_store=st,
+            environ=env,
+            transport=tx,
+            tool_mode=AdminToolMode.DIRECT,
+        )
+    )
     ex, pj, cf = "/providers/exa", f"/projects/{p}", {"confirm": True}
     pa, ja, ka = {"provider_id": "exa"}, {"project_id": p}, {"auth_mode": "keyed"}
     lr = {"provider": "exa", "auth_mode": "keyed", "operation": "search", "version": 1}
