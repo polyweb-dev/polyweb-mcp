@@ -953,14 +953,30 @@ def test_normalizer_renders_link_in_bio_audience_collection_and_items() -> None:
             "name": "Acme Storefront",
             "isTopCreator": True,
             "description": "Curated picks",
-            "posts": [{"id": "1", "title": "Pick One", "url": "https://www.amazon.com/dp/B1"}],
+            "posts": [
+                "skip-non-mapping",
+                {},
+                {
+                    "id": "1",
+                    "title": "Pick One",
+                    "description": "Details",
+                    "url": "https://www.amazon.com/dp/B1",
+                },
+            ],
         },
         descriptor=ROUTE_BY_ID["amazon.shop"],
         requested_url="https://www.amazon.com/shop/acme",
         fetched_at=FIXED_NOW,
     )
-    assert "Pick One" in col.document.content
+    assert "Pick One — Details" in col.document.content
     assert col.document.metadata["is_top_creator"] is True
+    col_empty = normalize_scrapecreators_fetch_response(
+        {"success": True, "posts": []},
+        descriptor=ROUTE_BY_ID["reddit.subreddit"],
+        requested_url="https://www.reddit.com/r/empty",
+        fetched_at=FIXED_NOW,
+    )
+    assert "No items returned." in col_empty.document.content
 
     # Profile unwrapping across Instagram, Twitter, TikTok, Snapchat, Twitch, Spotify
     for rid, url, payload, exp_name, exp_followers in (

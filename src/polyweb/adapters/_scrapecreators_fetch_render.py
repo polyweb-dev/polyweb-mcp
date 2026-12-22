@@ -709,21 +709,15 @@ def _collection_item_summary(item: Mapping[str, Any]) -> dict[str, Any] | None:
     return {k: v for k, v in summary.items() if v is not None}
 
 
-def render_collection(
-    payload: Mapping[str, Any], descriptor: ScrapeCreatorsRouteDescriptor
-) -> RenderedDocument:
-    """Render feeds, subreddits, events, playlists, shops, repositories, and trending lists."""
-    title = _first_str(payload, "title", "name", "display_name") or (
-        f"{_platform_label(descriptor.platform)} {descriptor.resource.replace('_', ' ').title()}"
-    )
-    desc = _first_str(payload, "description", "bio")
-    raw_items: list[Any] = []
+def _first_collection_list(payload: Mapping[str, Any]) -> list[Any]:
     for key in _COLLECTION_KEYS:
         cand = payload.get(key)
         if isinstance(cand, list) and cand:
-            raw_items = cand
-            break
+            return cand
+    return []
 
+
+def _collect_item_summaries(raw_items: Sequence[Any]) -> tuple[list[dict[str, Any]], list[str]]:
     summaries: list[dict[str, Any]] = []
     lines: list[str] = []
     for entry in raw_items[:_MAX_MARKDOWN_ITEMS]:
@@ -737,22 +731,29 @@ def render_collection(
         label = summary.get("title") or summary.get("text") or summary.get("url") or "Item"
         suffix = f" — {summary['text']}" if summary.get("title") and summary.get("text") else ""
         lines.append(f"- {label}{suffix}")
+    return summaries, lines
 
-    blocks: list[str] = []
-    if desc:
-        blocks.append(desc)
+
+def render_collection(
+    payload: Mapping[str, Any], descriptor: ScrapeCreatorsRouteDescriptor
+) -> RenderedDocument:
+    """Render feeds, subreddits, events, playlists, shops, repositories, and trending lists."""
+    title = _first_str(payload, "title", "name", "display_name") or _default_title(descriptor)
+    desc = _first_str(payload, "description", "bio")
+    raw_items = _first_collection_list(payload)
+    summaries, lines = _collect_item_summaries(raw_items)
+
+    blocks: list[str] = [desc] if desc else []
     if lines:
         blocks.append("## Items\n\n" + "\n".join(lines))
     elif not desc:
         blocks.append("No items returned.")
-    facts = [
-        ("Item Count", len(raw_items)),
-        ("Top Creator", _first_bool(payload, "isTopCreator")),
-    ]
+    is_top = _first_bool(payload, "isTopCreator")
+    facts = [("Item Count", len(raw_items)), ("Top Creator", is_top)]
     content = _render_sections(title, facts, blocks, title)
     meta: dict[str, Any] = {
         "item_count": len(raw_items),
-        "is_top_creator": _first_bool(payload, "isTopCreator"),
+        "is_top_creator": is_top,
         "items": summaries or None,
     }
     return title, content, meta
