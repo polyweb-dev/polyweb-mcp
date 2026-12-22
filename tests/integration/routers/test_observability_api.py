@@ -182,6 +182,7 @@ async def test_list_returns_newest_first_summary_only(
             "routing",
             "provider_options",
             "cache_hit_tier",
+            "cache_origin",
             "cached_at",
             "cache_age_seconds",
             "cache_category",

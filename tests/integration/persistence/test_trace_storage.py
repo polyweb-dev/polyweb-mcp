@@ -282,6 +282,7 @@ async def test_list_rows_are_summary_only(repository: SQLiteRepository) -> None:
             "routing",
             "provider_options",
             "cache_hit_tier",
+            "cache_origin",
             "cached_at",
             "cache_age_seconds",
             "cache_category",
