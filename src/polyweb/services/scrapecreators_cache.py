@@ -167,6 +167,16 @@ _RECENCY_SEMI_STATIC: Final[frozenset[str]] = frozenset(
     }
 )
 _DYNAMIC_SORTS: Final[frozenset[str]] = frozenset({"latest", "new", "newest", "recent", "date"})
+_RECENCY_TIER_MAP: Final[dict[str, CacheVolatilityTier]] = {
+    **dict.fromkeys(_RECENCY_SEMI_STATIC, CacheVolatilityTier.SEMI_STATIC),
+    **dict.fromkeys(_RECENCY_DYNAMIC, CacheVolatilityTier.DYNAMIC),
+    **dict.fromkeys(_RECENCY_REALTIME, CacheVolatilityTier.REALTIME),
+}
+_TIER_RANK: Final[dict[CacheVolatilityTier, int]] = {
+    CacheVolatilityTier.REALTIME: 0,
+    CacheVolatilityTier.DYNAMIC: 1,
+    CacheVolatilityTier.SEMI_STATIC: 2,
+}
 _SEARCH_NON_SEMANTIC_FIELDS: Final[tuple[str, ...]] = tuple(
     name
     for name in ScrapeCreatorsSearchOptions.model_fields
@@ -404,22 +414,15 @@ def scrapecreators_search_recency_tier(
     """Return volatility tier tightened by ScrapeCreators search recency/sort filters."""
     if opts is None:
         return None
-    tiers: list[CacheVolatilityTier] = []
-    for raw in (opts.date_posted, opts.upload_date, opts.timeframe, opts.date_listed):
-        if raw is None:
-            continue
-        token = raw.strip().lower()
-        if token in _RECENCY_REALTIME:
-            return CacheVolatilityTier.REALTIME
-        if token in _RECENCY_DYNAMIC:
-            tiers.append(CacheVolatilityTier.DYNAMIC)
-        elif token in _RECENCY_SEMI_STATIC:
-            tiers.append(CacheVolatilityTier.SEMI_STATIC)
+    raw_fields = (opts.date_posted, opts.upload_date, opts.timeframe, opts.date_listed)
+    tiers = [
+        tier
+        for raw in raw_fields
+        if raw is not None and (tier := _RECENCY_TIER_MAP.get(raw.strip().lower())) is not None
+    ]
     if opts.sort_by is not None and opts.sort_by.strip().lower() in _DYNAMIC_SORTS:
         tiers.append(CacheVolatilityTier.DYNAMIC)
-    if CacheVolatilityTier.DYNAMIC in tiers:
-        return CacheVolatilityTier.DYNAMIC
-    return CacheVolatilityTier.SEMI_STATIC if tiers else None
+    return min(tiers, key=_TIER_RANK.__getitem__) if tiers else None
 
 
 def classify_scrapecreators_fetch_volatility(

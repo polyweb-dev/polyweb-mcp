@@ -371,6 +371,28 @@ def test_scrapecreators_volatility_schedule_and_search_cap() -> None:
         vol.resolve_search_ttl(CacheVolatilityTier.SEMI_STATIC, policy=pol_30d, request=tight_s)
         == 0
     )
+    recency_cases = [
+        (None, None),
+        (ScrapeCreatorsSearchOptions(platform="google"), None),
+        (
+            ScrapeCreatorsSearchOptions(platform="google", date_posted="last-day"),
+            CacheVolatilityTier.REALTIME,
+        ),
+        (
+            ScrapeCreatorsSearchOptions(platform="google", date_posted="last-week"),
+            CacheVolatilityTier.DYNAMIC,
+        ),
+        (
+            ScrapeCreatorsSearchOptions(platform="reddit", sort_by="new"),
+            CacheVolatilityTier.DYNAMIC,
+        ),
+        (
+            ScrapeCreatorsSearchOptions(platform="google", date_posted="last-month"),
+            CacheVolatilityTier.SEMI_STATIC,
+        ),
+    ]
+    for opts, exp_tier in recency_cases:
+        assert sc.scrapecreators_search_recency_tier(opts) is exp_tier
 
 
 # ------------------------------------------- Canonical Aliases, Keys, Project Scope, Semantic Guard
