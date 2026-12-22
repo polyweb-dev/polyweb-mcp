@@ -1,5 +1,6 @@
 """Provider-neutral request, response, usage, and error models."""
 
+from collections.abc import Mapping
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -21,6 +22,8 @@ from polyweb.models.cache import CacheMode, ItemCacheInfo, ResponseCacheInfo
 from polyweb.models.provider_access import ALL_BITS
 from polyweb.models.provider_names import ProviderName
 from polyweb.models.provider_options import FetchProviderOptions, SearchProviderOptions
+from polyweb.models.scrapecreators.options import resolve_fetch_route
+from polyweb.models.scrapecreators.url_matchers import validate_raw_fetch_url
 
 
 def parse_decimal(value: object, *, allow_negative: bool = False) -> Decimal:
@@ -209,6 +212,22 @@ class FetchRequest(ContractModel):
     provider_options: FetchProviderOptions | None = Field(default=None, alias="providerOptions")
     cache_mode: CacheMode = CacheMode.AUTO
 
+    @model_validator(mode="before")
+    @classmethod
+    def _validate_raw_scrapecreators_url(cls, value: Any) -> Any:
+        if not isinstance(value, Mapping):
+            return value
+        opts = value.get("providerOptions")
+        if opts is None:
+            opts = value.get("provider_options")
+        has_sc = (isinstance(opts, Mapping) and opts.get("scrapecreators") is not None) or (
+            isinstance(opts, FetchProviderOptions) and opts.scrapecreators is not None
+        )
+        raw_url = value.get("url")
+        if has_sc and isinstance(raw_url, str):
+            validate_raw_fetch_url(raw_url)
+        return value
+
     @model_validator(mode="after")
     def validate_supported_providers(self) -> Self:
         unsupported = list(
@@ -221,6 +240,10 @@ class FetchRequest(ContractModel):
         if unsupported:
             joined = ", ".join(unsupported)
             raise ValueError(f"provider {joined!r} does not support 'fetch'")
+        if self.provider_options is not None and self.provider_options.scrapecreators is not None:
+            if self.zero_data_retention:
+                raise ValueError("ScrapeCreators does not support zero_data_retention")
+            resolve_fetch_route(str(self.url), self.provider_options.scrapecreators)
         return self
 
 

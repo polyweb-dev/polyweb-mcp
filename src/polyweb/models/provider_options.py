@@ -7,8 +7,12 @@ they do not accept arbitrary vendor payloads.
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
+from polyweb.models.scrapecreators.options import (
+    ScrapeCreatorsFetchOptions,
+    ScrapeCreatorsSearchOptions,
+)
 from polyweb.models.tavily import TavilyExtractParams, TavilySearchParams
 
 
@@ -618,10 +622,20 @@ class SearchProviderOptions(ProviderOptionModel):
     firecrawl: FirecrawlSearchOptions | None = None
     keenable: KeenableSearchOptions | None = None
     parallel: ParallelSearchOptions | None = None
+    scrapecreators: ScrapeCreatorsSearchOptions | None = None
     serper: SerperSearchOptions | None = None
     tavily: TavilySearchParams | None = None
     tinyfish: TinyfishSearchOptions | None = None
     you: YouSearchOptions | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_unset_scrapecreators(self, handler: Any) -> Any:
+        # Keep unset scrapecreators off the wire so serialized existing-provider
+        # requests (forwarded bodies, queue byte budgets, cache keys) stay unchanged.
+        payload = handler(self)
+        if self.scrapecreators is None:
+            payload.pop("scrapecreators", None)
+        return payload
 
 
 class FetchProviderOptions(ProviderOptionModel):
@@ -629,10 +643,18 @@ class FetchProviderOptions(ProviderOptionModel):
     firecrawl: FirecrawlFetchOptions | None = None
     keenable: KeenableFetchOptions | None = None
     parallel: ParallelFetchOptions | None = None
+    scrapecreators: ScrapeCreatorsFetchOptions | None = None
     serper: SerperFetchOptions | None = None
     tavily: TavilyExtractParams | None = None
     tinyfish: TinyfishFetchOptions | None = None
     you: YouFetchOptions | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_unset_scrapecreators(self, handler: Any) -> Any:
+        payload = handler(self)
+        if self.scrapecreators is None:
+            payload.pop("scrapecreators", None)
+        return payload
 
 
 __all__ = [
@@ -646,6 +668,8 @@ __all__ = [
     "KeenableSearchOptions",
     "ParallelFetchOptions",
     "ParallelSearchOptions",
+    "ScrapeCreatorsFetchOptions",
+    "ScrapeCreatorsSearchOptions",
     "SearchProviderOptions",
     "SerperFetchOptions",
     "SerperSearchOptions",
