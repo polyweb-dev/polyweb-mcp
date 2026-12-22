@@ -89,10 +89,23 @@ Accepted at the top level or on any subcommand:
 | `--api-url URL` | env/profile | Override the Polyweb API base URL. |
 | `--profile NAME` | active profile | Select a saved profile. |
 | `--allow-insecure-http` | `false` | Allow plain `http://` outside loopback. |
-| `--output {text,json,compact}` | auto (TTY) | Explicitly set the output format. |
+| `--output {text,json,compact}` | auto (TTY=`text`, piped=`compact`) | Explicitly set the output format. |
 | `--json` / `--compact` | off | Pretty-printed or single-line JSON output. |
+| `--schema` | off | Print the compact JSON schema for the command (including `--body` fields) without executing it. |
 | `--timeout SECONDS` | `30.0` | HTTP request timeout. |
 | `-y`, `--yes` | `false` | Confirm destructive actions without prompting. |
+
+### On-demand command and schema discovery (`describe` / `--schema`)
+
+```bash
+# Compact index of all commands with destructive and JSON-body markers
+uv run polyweb-admin describe
+uv run polyweb-admin describe --query limit
+
+# Inspect required arguments and compact JSON Schema for any --body command
+uv run polyweb-admin settings system-set --schema
+uv run polyweb-admin describe limits update
+```
 
 ## Command groups
 
@@ -188,7 +201,7 @@ uv run polyweb-admin cache project-models-get PROJECT_UUID
 
 ## Output formats and exit codes
 
-`polyweb-admin` uses the same TTY auto-detection (text on a TTY, pretty JSON when piped), `--json`/`--compact`/`--output text` flags, `stderr` error redaction, and exit codes (`0`–`5`) as [`polyweb`](/cli/search-and-fetch/):
+`polyweb-admin` auto-detects TTYs (human-readable text on a TTY, compact single-line JSON when piped; pass `--json` for pretty-printed JSON or `--output text` for plain text) and uses the same `stderr` error redaction and exit codes (`0`–`5`) as [`polyweb`](/cli/search-and-fetch/):
 
 | Code | Name | Meaning |
 | --- | --- | --- |

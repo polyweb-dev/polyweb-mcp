@@ -7,12 +7,12 @@ import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, Never
 
 import httpx
 from pydantic import ValidationError
 
-from polyweb.cli import _io
+from polyweb.cli import _io, admin_describe
 from polyweb.infrastructure import client_credentials as creds
 from polyweb.models import client as mclient
 from polyweb.services import admin_client as ac
@@ -35,6 +35,7 @@ def add_admin_flags(p: argparse.ArgumentParser, *, suppress_defaults: bool = Fal
     _io.add_common_client_flags(p, suppress_defaults=suppress_defaults)
     d: Any = argparse.SUPPRESS if suppress_defaults else False
     p.add_argument("-y", "--yes", action="store_true", default=d)
+    p.add_argument("--schema", action="store_true", default=d, help="Print compact JSON schema")
 
 
 def add_cmd(
@@ -102,6 +103,47 @@ class AdminCliContext:
         return emit(self.fmt, items, lambda: print("\n".join(row(x) for x in items) or empty))
 
 
+class _AdminParser(_io.SecretSafeParser):
+    def error(self, message: str) -> Never:
+        if message.startswith("the following arguments are required:"):
+            raise _io.CliUsageError(message)
+        if "expected one argument" in message or "not allowed with argument" in message:
+            raise _io.CliUsageError(message)
+        if "invalid choice:" in message and "(choose from" in message:
+            head, tail = message.split("invalid choice:", 1)
+            choices = tail[tail.rindex("(choose from") :]
+            raise _io.CliUsageError(f"{head}invalid choice {choices}")
+        raise _io.CliUsageError("invalid command arguments")
+
+
+def _resolve_admin_format(explicit: str | None) -> _io.OutputFormat:
+    if explicit is not None:
+        return _io.resolve_output_format(explicit)
+    return "text" if _io.resolve_output_format(None) == "text" else "compact"
+
+
+def _sniff_admin_format(raw: Sequence[str]) -> _io.OutputFormat:
+    pre = raw[: raw.index("--")] if "--" in raw else raw
+    has_explicit = any(
+        t in {"--json", "--compact", "--output"} or t.startswith("--output=") for t in pre
+    )
+    return _io.sniff_output_format(raw) if has_explicit else _resolve_admin_format(None)
+
+
+async def _cmd_describe(ctx: AdminCliContext) -> int:
+    path = [str(p) for p in (ctx.ns.path or ())]
+    data = admin_describe.describe_commands(
+        _build_parser(),
+        path,
+        query=ctx.ns.query,
+        include_schema=bool(ctx.ns.include_schema or ctx.ns.schema),
+    )
+    if ctx.fmt == "text":
+        _io.emit_json(data, compact=False)
+        return _io.ExitCode.OK
+    return ctx.emit(data, "")
+
+
 def _build_parser() -> _io.SecretSafeParser:
     from polyweb.cli import (
         admin_auth,
@@ -113,9 +155,18 @@ def _build_parser() -> _io.SecretSafeParser:
         admin_vault,
     )
 
-    p = _io.SecretSafeParser(prog="polyweb-admin", description="Polyweb control-plane CLI.")
+    p = _AdminParser(
+        prog="polyweb-admin",
+        description="Polyweb control-plane CLI. Global flags apply to any subcommand.",
+    )
     add_admin_flags(p)
     sub = p.add_subparsers(dest="group", required=True)
+    p_desc = add_cmd(
+        sub, "describe", fn=_cmd_describe, help="Inspect command catalog or JSON --body schema"
+    )
+    p_desc.add_argument("path", nargs="*", help="Command path (e.g. settings system-set)")
+    p_desc.add_argument("--query", default=None, help="Filter commands by keyword")
+    p_desc.add_argument("--include-schema", action="store_true", help="Include body schemas")
     mods = (
         admin_auth,
         admin_projects,
@@ -127,6 +178,7 @@ def _build_parser() -> _io.SecretSafeParser:
     )
     for mod in mods:
         mod.register(sub)
+    admin_describe.tidy_parser_help(p)
     return p
 
 
@@ -134,11 +186,16 @@ async def _run(
     argv: Sequence[str] | None = None, *, store: _Store | None = None, transport: _Tx = None
 ) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
-    fmt = _io.sniff_output_format(raw)
+    fmt = _sniff_admin_format(raw)
     try:
         _io.reject_secret_flags(raw)
-        ns = _build_parser().parse_args(raw)
-        fmt = _io.resolve_output_format(ns.output)
+        parser = _build_parser()
+        if (schema_path := admin_describe.extract_schema_path(parser, raw)) is not None:
+            data = admin_describe.describe_commands(parser, schema_path)
+            _io.emit_json(data, compact=fmt == "compact")
+            return _io.ExitCode.OK
+        ns = parser.parse_args(raw)
+        fmt = _resolve_admin_format(ns.output)
         s = creds.FileCredentialStore() if store is None else store
         handler: AdminHandler = ns._handler
         return await handler(AdminCliContext(ns, s, fmt, transport, bool(ns.yes)))
