@@ -89,6 +89,10 @@ _HOST_ALIASES: Final[dict[str, str]] = {
     "m.tiktok.com": "www.tiktok.com",
     "instagram.com": "www.instagram.com",
     "m.instagram.com": "www.instagram.com",
+    "fb.com": "www.facebook.com",
+    "www.fb.com": "www.facebook.com",
+    "instagr.am": "www.instagram.com",
+    "www.instagr.am": "www.instagram.com",
     "facebook.com": "www.facebook.com",
     "m.facebook.com": "www.facebook.com",
     "mbasic.facebook.com": "www.facebook.com",
@@ -113,6 +117,20 @@ _HOST_ALIASES: Final[dict[str, str]] = {
     "www.lnk.bio": "lnk.bio",
     "www.link.me": "link.me",
 }
+
+for _host in (
+    "soundcloud.com",
+    "kwai.com",
+    "cosmos.so",
+    "flickr.com",
+    "kick.com",
+    "rumble.com",
+    "amazon.com",
+    "amazon.ca",
+    "amazon.co.uk",
+    "amazon.de",
+):
+    _HOST_ALIASES.update({f"www.{_host}": _host, f"m.{_host}": _host})
 
 _LOWERCASE_FIRST_SEG_HOSTS: Final[frozenset[str]] = frozenset(
     {
@@ -213,9 +231,9 @@ def provider_key_includes_scrapecreators(provider_key: str) -> bool:
     for prefix in ("auto:", "require:", "fanout:"):
         if cleaned.startswith(prefix):
             tokens = cleaned[len(prefix) :].split(",")
-            return any(
-                tok == SCRAPECREATORS_PROVIDER or tok.startswith(f"{SCRAPECREATORS_PROVIDER}:")
-                for tok in tokens
+            return len(tokens) == 1 and (
+                tokens[0] == SCRAPECREATORS_PROVIDER
+                or tokens[0].startswith(f"{SCRAPECREATORS_PROVIDER}:")
             )
     return False
 
@@ -239,6 +257,8 @@ def scrapecreators_cache_max_age_seconds(opts: ScrapeCreatorsFetchOptions | None
 def _canonicalize_youtube(
     host: str, segs: list[str], query_pairs: list[tuple[str, str]]
 ) -> tuple[str, list[str], list[tuple[str, str]]]:
+    if host in {"youtu.be", "www.youtube.com"}:
+        query_pairs = [(k, v) for k, v in query_pairs if k.lower() != "si"]
     if host == "youtu.be" and segs:
         filtered = [(k, v) for k, v in query_pairs if k.lower() != "si"]
         return "www.youtube.com", ["watch"], [("v", segs[0]), *filtered]

@@ -57,6 +57,7 @@ class _Call[ReqT]:
     wkey: str
     extra: str | None = None
     icls: _Cls | None = None
+    provider_key: str = ""
 
 
 def _utc(dt: datetime) -> datetime:
@@ -85,11 +86,11 @@ def _resolve[R: (ct.SearchResponse, ct.FetchResponse)](
     dec, cls = ctx.decision, item.classification
     cat = cls.category if cls is not None else dec.category
     ttl = cls.recommended_ttl_seconds if cls is not None else dec.effective_ttl_seconds
-    if is_f and (item.cached_at_store or item.upstream_hit):
+    if is_f and item.cached_at_store:
         p, cost = item.response.provider, item.cost_usd
         ms = max(0.0, (time.perf_counter() - ctx.started_monotonic) * 1000.0)
         origin = cm.CacheOrigin.UPSTREAM if item.upstream_hit else cm.CacheOrigin.LOCAL
-        tier = hit_tier if item.cached_at_store else cm.CacheHitTier.UPSTREAM
+        tier = hit_tier
         stored_at = (
             item.upstream_cached_at
             if (item.upstream_hit and item.upstream_cached_at is not None)
@@ -176,14 +177,21 @@ def _search_plan(
         classification=icls,
         provider_key=pkey,
     )
-    prev = req.query[:_PREVIEW_MAX] if dec.allow_read and not dec.bypass_reason else None
+    prev = (
+        req.query[:_PREVIEW_MAX]
+        if dec.allow_read
+        and not dec.bypass_reason
+        and "scrapecreators" not in pkey
+        and not sc.request_uses_scrapecreators(req)
+        else None
+    )
     ctx = rt.CallContext("search", pol, dec, acc, at, time.perf_counter(), now, prev)
     if not (dec.allow_read or dec.allow_write):
         return _Call(ctx, req, obs, "", "", "", icls=icls), icls
     nq, ch = cp.normalize_query(req.query), cp.search_context_hash(req, provider_key=pkey)
     ek, ws = cp.exact_search_key, dec.write_scope
     wk = ek(scope=ws, normalized_query=nq, context_hash=ch) if dec.allow_write else ""
-    return _Call(ctx, req, obs, nq, ch, wk, icls=icls), icls
+    return _Call(ctx, req, obs, nq, ch, wk, icls=icls, provider_key=pkey), icls
 
 
 def _fetch_plan(
@@ -210,67 +218,28 @@ def _fetch_plan(
     ws = raw.write_scope if (can_w := raw.allow_write and icls.cacheable) else ""
     upd = {"category": icls.category, "effective_ttl_seconds": ttl, "allow_write": can_w}
     dec = raw.model_copy(update=upd | {"write_scope": ws})
-    prev = url[:_PREVIEW_MAX] if dec.allow_read and not dec.bypass_reason else None
+    prev = (
+        url[:_PREVIEW_MAX]
+        if dec.allow_read
+        and not dec.bypass_reason
+        and "scrapecreators" not in pkey
+        and not sc.request_uses_scrapecreators(req)
+        else None
+    )
     ctx = rt.CallContext("fetch", pol, dec, acc, at, time.perf_counter(), now, prev)
     ph, dk = cp.fetch_extraction_profile_hash(req, provider_key=pkey), cp.document_fetch_key
     wk = dk(scope=ws, canonical_url=url, extraction_profile_hash=ph) if can_w else ""
-    return _Call(ctx, req, obs, url, ph, wk, icls=icls), icls
+    return _Call(ctx, req, obs, url, ph, wk, icls=icls, provider_key=pkey), icls
 
 
-def _replan_for_scrapecreators(c: _Call[Any], pk: str, *, is_search: bool) -> None:
-    ctx = c.ctx
-    if is_search:
-        planned, icls = _search_plan(
-            c.req, ctx.policy, ctx.account_id, ctx.attribution, pk, ctx.now, c.obs
-        )
-    else:
-        planned, icls = _fetch_plan(
-            c.req, ctx.policy, ctx.account_id, ctx.attribution, pk, ctx.now, c.obs
-        )
-    c.ctx = replace(planned.ctx, started_monotonic=ctx.started_monotonic)
-    c.k1, c.k2, c.wkey, c.icls = planned.k1, planned.k2, planned.wkey, icls
-
-
-async def _prepare_key(
-    mode: cm.CacheMode,
-    c: _Call[Any],
-    prep: Callable[[], Awaitable[str]] | None,
-    *,
-    is_search: bool,
-    telemetry: CacheTelemetryBatcher | None = None,
-) -> Callable[[], Awaitable[None]] | None:
-    if prep is None:
-        return None
-    dec = c.ctx.decision
-
-    async def _run() -> None:
-        pk = await prep()
-        if sc.provider_key_includes_scrapecreators(pk):
-            _replan_for_scrapecreators(c, pk, is_search=is_search)
-            if mode is cm.CacheMode.CACHED and not c.ctx.decision.allow_read:
-                reason = (c.ctx.decision.bypass_reason or "").strip() or "cache_bypass"
-                rt.raise_cache_only_miss(c.ctx, reason, cm.CacheHitTier.BYPASS, telemetry)
-            return
-        cur_dec = c.ctx.decision
-        if not (cur_dec.allow_read or cur_dec.allow_write):
-            return
-        hfn = cp.search_context_hash if is_search else cp.fetch_extraction_profile_hash
-        c.k2 = hfn(c.req, provider_key=pk)
-        if cur_dec.allow_write:
-            ws = cur_dec.write_scope
-            c.wkey = (
-                cp.exact_search_key(scope=ws, normalized_query=c.k1, context_hash=c.k2)
-                if is_search
-                else cp.document_fetch_key(
-                    scope=ws, canonical_url=c.k1, extraction_profile_hash=c.k2
-                )
-            )
-
-    if dec.allow_read:
-        return _run
-    if mode is cm.CacheMode.CACHED or dec.allow_write:
-        await _run()
-    return None
+def _read_scopes(c: _Call[Any]) -> tuple[str, ...]:
+    scopes = c.ctx.decision.read_scopes
+    if "scrapecreators" not in c.provider_key:
+        return scopes
+    _, project = cp.resolve_scope_keys(
+        scope=cm.CacheScope.PROJECT, account_id=c.ctx.account_id, project_id=c.ctx.project_id
+    )
+    return tuple(dict.fromkeys((*scopes, project)))
 
 
 def _refine_search(ic: _Cls | None, q: _SReq, rs: _SResp, pol: _Pol, now: datetime) -> _Cls | None:
@@ -522,14 +491,9 @@ class CacheService:
         prepare_provider_key: Callable[[], Awaitable[str]] | None = None,
     ) -> _SResp:
         now_utc, obs = _utc(now or self._clock()), self._observability or oi.current_observability()
+        if prepare_provider_key is not None:
+            provider_key = await prepare_provider_key()
         c, _ = _search_plan(request, policy, account_id, attribution, provider_key, now_utc, obs)
-        prep = await _prepare_key(
-            request.cache_mode,
-            c,
-            prepare_provider_key,
-            is_search=True,
-            telemetry=self._telemetry,
-        )
         hooks = rt.OpHooks(
             lambda: self._lookup_search(c),
             lambda: _timed_up(
@@ -543,7 +507,6 @@ class CacheService:
                 c.ctx.decision.write_scope, c.wkey, request.limit, project_id=c.ctx.project_id
             ),
             lambda out: rt.MissContext(out.response.provider if out else None),
-            prepare_lookup=prep,
             can_write=lambda: c.ctx.decision.allow_write and bool(c.wkey),
         )
         sf, tel, orch = self._search_sf, self._telemetry, rt.orchestrate_cached_call
@@ -553,7 +516,7 @@ class CacheService:
         ctx, ma, fn = c.ctx, c.ctx.decision.caller_max_age_seconds, self._store.get_exact
         if not ctx.decision.allow_read:
             return None
-        for s in ctx.decision.read_scopes:
+        for s in _read_scopes(c):
             k = cp.exact_search_key(scope=s, normalized_query=c.k1, context_hash=c.k2)
             e = await fn(scopes=(s,), cache_key_by_scope={s: k}, now=ctx.now, record_hit=False)
             if e is None or not rt.exact_entry_satisfies(e, c.req, max_age_seconds=ma, now=ctx.now):
@@ -608,7 +571,11 @@ class CacheService:
             return False
         if not put.written or put.entry_version is None:
             return False
-        self._index_semantic(entry, put.entry_version, r, ctx.policy)
+        if ctx.decision.allow_semantic and not (
+            r.provider == sc.SCRAPECREATORS_PROVIDER
+            and sc.scrapecreators_disables_semantic_lookup(c.req, provider_key=r.provider)
+        ):
+            self._index_semantic(entry, put.entry_version, r, ctx.policy)
         return True
 
     def _index_semantic(self, e: cm.ExactCacheEntry, ver: int, resp: _SResp, pol: _Pol) -> None:
@@ -632,24 +599,25 @@ class CacheService:
         prepare_provider_key: Callable[[], Awaitable[str]] | None = None,
     ) -> _FResp:
         now_utc, obs = _utc(now or self._clock()), self._observability or oi.current_observability()
+        if prepare_provider_key is not None:
+            provider_key = await prepare_provider_key()
         c, _ = _fetch_plan(request, policy, account_id, attribution, provider_key, now_utc, obs)
-        prep = await _prepare_key(
-            request.cache_mode,
-            c,
-            prepare_provider_key,
-            is_search=False,
-            telemetry=self._telemetry,
-        )
         hooks = rt.OpHooks(
             lambda: self._lookup_fetch(c),
             lambda: self._run_fetch_upstream(c, upstream),
             lambda hit: _finish_fetch(c, hit),
             lambda outcome, *, is_follower: _finish_fetch(c, outcome, is_follower),
             lambda: rt.flight_key(
-                c.ctx.decision.write_scope, c.wkey, request.max_chars, project_id=c.ctx.project_id
+                c.ctx.decision.write_scope,
+                c.wkey
+                + ":freshness="
+                + str(
+                    (c.ctx.decision.caller_max_age_seconds, c.ctx.decision.effective_ttl_seconds)
+                ),
+                request.max_chars,
+                project_id=c.ctx.project_id,
             ),
             lambda out: rt.MissContext(out.response.provider if out else None),
-            prepare_lookup=prep,
             can_write=lambda: c.ctx.decision.allow_write and bool(c.wkey),
         )
         sf, tel, orch = self._fetch_sf, self._telemetry, rt.orchestrate_cached_call
@@ -678,7 +646,7 @@ class CacheService:
             raw = await upstream()
         elapsed = (time.perf_counter() - t0) * 1000.0
         fcls = c.icls
-        if fcls is None and raw.provider == sc.SCRAPECREATORS_PROVIDER:
+        if raw.provider == sc.SCRAPECREATORS_PROVIDER:
             fcls = sc.classify_scrapecreators_fetch_volatility(c.req, policy=c.ctx.policy)
         cost = rt.estimate_response_cost_usd(raw)
         if sc.is_confirmed_upstream_hit(raw.upstream_cache):
@@ -724,9 +692,15 @@ class CacheService:
         if not ctx.decision.allow_read:
             return None
         fn, now = self._store.get_document, ctx.now
-        for s in ctx.decision.read_scopes:
+        for s in _read_scopes(c):
             k = cp.document_fetch_key(scope=s, canonical_url=c.k1, extraction_profile_hash=c.k2)
             e = await fn(scopes=(s,), cache_key_by_scope={s: k}, now=now, record_hit=False)
+            if e is not None and e.provider == sc.SCRAPECREATORS_PROVIDER:
+                cls = sc.classify_scrapecreators_fetch_volatility(c.req, policy=ctx.policy)
+                cap = cls.recommended_ttl_seconds if cls is not None else 0
+                ma = cap if ma is None else min(ma, cap)
+                if cap <= 0:
+                    continue
             if e is None or not rt.document_entry_satisfies(e, c.req, max_age_seconds=ma, now=now):
                 continue
             if (dec := _decode(ct.FetchResponse, e.payload_json, e.cache_key)) is not None:

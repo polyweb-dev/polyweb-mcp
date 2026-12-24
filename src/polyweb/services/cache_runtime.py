@@ -562,13 +562,10 @@ async def _run_miss[RespT](c: CallContext, hooks: OpHooks[RespT], d: _Deps, ms: 
         o, is_f = await _flight(), False
     if is_f:
         mc = hooks.miss_context(o)
-        if o.cached_at_store or o.upstream_hit:
+        if o.cached_at_store:
             cls, dec, prov = o.classification, c.decision, _clean(mc.provider) or "cache"
             origin = CacheOrigin.UPSTREAM if o.upstream_hit else CacheOrigin.LOCAL
-            if o.cached_at_store:
-                t = CacheHitTier.EXACT if c.operation == "search" else CacheHitTier.URL
-            else:
-                t = CacheHitTier.UPSTREAM
+            t = CacheHitTier.EXACT if c.operation == "search" else CacheHitTier.URL
             stored_at = o.upstream_cached_at if (o.upstream_hit and o.upstream_cached_at) else c.now
             cat = cls.category if cls else dec.category
             ttl = cls.recommended_ttl_seconds if cls else dec.effective_ttl_seconds

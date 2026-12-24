@@ -924,9 +924,226 @@ async def test_sqlite_v1_additive_origin_upgrade_and_metrics_roundtrip(tmp_path:
             ]
         )
         snap = await store.get_metrics_snapshot(scope=scope, now=NOW)
+        assert snap.avg_hit_latency_ms == 141.5
         assert snap.total_hits == 1
         assert snap.hits_by_tier == {"upstream": 1}
         assert snap.estimated_savings_usd == Decimal("0.00188")
         assert any(b.upstream_hits == 1 for b in snap.timeline)
     finally:
         await store.aclose()
+
+
+@pytest.mark.parametrize("sc_ttl", [0, 2592000])
+async def test_mixed_auto_preserves_other_provider_cache_policy(
+    tmp_path: Path, sc_ttl: int
+) -> None:
+    store = SQLiteCacheStore(tmp_path / "mixed.db")
+    svc = CacheService(store, clock=lambda: NOW)
+    policy = EffectiveCachePolicy(
+        cache_enabled=True,
+        fetch_cache_ttl_seconds=3600,
+        scrapecreators_fetch_cache_ttl_seconds=sc_ttl,
+        cache_scope=CacheScope.ACCOUNT,
+    )
+    calls = 0
+
+    async def upstream() -> FetchResponse:
+        nonlocal calls
+        calls += 1
+        return FetchResponse(
+            provider="tavily",
+            document=FetchedDocument(
+                url=AnyHttpUrl("https://www.youtube.com/watch?v=abc"),
+                content="Public video",
+                fetched_at=NOW,
+            ),
+        )
+
+    async def prepare() -> str:
+        return "auto:scrapecreators:binding,tavily"
+
+    req = FetchRequest(url="https://www.youtube.com/watch?v=abc")
+    try:
+        first = await svc.execute_fetch(
+            req,
+            policy=policy,
+            account_id=ACC,
+            attribution=ATTR_A,
+            provider_key="",
+            prepare_provider_key=prepare,
+            upstream=upstream,
+        )
+        second = await svc.execute_fetch(
+            req,
+            policy=policy,
+            account_id=ACC,
+            attribution=ATTR_B,
+            provider_key="",
+            prepare_provider_key=prepare,
+            upstream=upstream,
+        )
+        assert first.cache is not None and first.cache.ttl_seconds <= 3600
+        assert second.cache is not None and second.cache.cached
+        assert calls == 1
+    finally:
+        await svc.aclose()
+
+
+@pytest.mark.parametrize("age", [timedelta(days=10), timedelta(seconds=-1)])
+async def test_concurrent_fetches_respect_freshness_and_rejected_origins(
+    tmp_path: Path, age: timedelta
+) -> None:
+    import asyncio
+
+    store = SQLiteCacheStore(tmp_path / "flights.db")
+    svc = CacheService(store, clock=lambda: NOW)
+    policy = EffectiveCachePolicy(
+        cache_enabled=True,
+        scrapecreators_upstream_cache_enabled=True,
+        scrapecreators_fetch_cache_ttl_seconds=2592000,
+    )
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def upstream() -> FetchResponse:
+        nonlocal calls
+        calls += 1
+        entered.set()
+        await release.wait()
+        return FetchResponse(
+            provider="scrapecreators",
+            document=FetchedDocument(
+                url=AnyHttpUrl("https://www.youtube.com/watch?v=abc"),
+                content="Transcript",
+                fetched_at=NOW,
+            ),
+            upstream_cache=UpstreamCacheObservation(
+                cached=True,
+                cached_at_raw=(NOW - age).isoformat(),
+                credits_charged=0,
+                estimated_live_credits=1,
+            ),
+        )
+
+    async def run(max_age: str | None) -> FetchResponse:
+        req = _sc_fetch(
+            "https://www.youtube.com/watch?v=abc",
+            opts=ScrapeCreatorsFetchOptions(resource="transcript", cache_max_age=max_age),
+        )
+        return await svc.execute_fetch(
+            req,
+            policy=policy,
+            account_id=ACC,
+            attribution=ATTR_A,
+            provider_key="scrapecreators:binding",
+            upstream=upstream,
+        )
+
+    try:
+        leader = asyncio.create_task(run(None))
+        await entered.wait()
+        follower = asyncio.create_task(run("1d" if age.days > 0 else None))
+        await asyncio.sleep(0.02)
+        release.set()
+        _, response = await asyncio.gather(leader, follower)
+        if age.days > 0:
+            assert calls == 2, "different freshness budgets must not share a flight"
+        else:
+            assert calls == 1
+            assert response.cache is not None and not response.cache.cached
+    finally:
+        await svc.aclose()
+
+
+async def test_resolved_bypass_telemetry_suppresses_query_preview(tmp_path: Path) -> None:
+    from polyweb.services.cache_telemetry import CacheTelemetryBatcher
+
+    store = SQLiteCacheStore(tmp_path / "telemetry.db")
+    telemetry = CacheTelemetryBatcher(event_sink=store)
+    svc = CacheService(store, clock=lambda: NOW, telemetry=telemetry)
+
+    async def prepare() -> str:
+        return "scrapecreators:binding"
+
+    async def upstream() -> FetchResponse:
+        return FetchResponse(
+            provider="scrapecreators",
+            document=FetchedDocument(
+                url=AnyHttpUrl("https://x.com/github"), content="Public profile", fetched_at=NOW
+            ),
+        )
+
+    try:
+        response = await svc.execute_fetch(
+            FetchRequest(url="https://x.com/github"),
+            policy=EffectiveCachePolicy(
+                cache_enabled=True, scrapecreators_fetch_cache_ttl_seconds=0
+            ),
+            account_id=ACC,
+            attribution=ATTR_A,
+            provider_key="",
+            prepare_provider_key=prepare,
+            upstream=upstream,
+        )
+        assert response.cache is not None and response.cache.tier is CacheHitTier.BYPASS
+        await telemetry.flush()
+        with sqlite3.connect(tmp_path / "telemetry.db") as db:
+            assert db.execute(
+                "SELECT tier, bypass_reason, query_preview FROM cache_events"
+            ).fetchall() == [("bypass", "ttl_zero", None)]
+    finally:
+        await svc.aclose()
+
+
+@pytest.mark.parametrize("provider", ["tavily", "scrapecreators"])
+async def test_mixed_search_preserves_actual_provider_scope_and_ttl(
+    tmp_path: Path, provider: str
+) -> None:
+    store = SQLiteCacheStore(tmp_path / "search.db")
+    svc = CacheService(store, clock=lambda: NOW)
+    policy = EffectiveCachePolicy(
+        cache_enabled=True, cache_scope=CacheScope.ACCOUNT, cache_ttl_evergreen_seconds=604800
+    )
+    calls = 0
+
+    async def upstream() -> SearchResponse:
+        nonlocal calls
+        calls += 1
+        return SearchResponse(
+            provider=provider,
+            query="what is rust",
+            results=[
+                SearchResult(
+                    title="Rust",
+                    url=AnyHttpUrl("https://www.rust-lang.org/"),
+                    snippet="A programming language",
+                )
+            ],
+        )
+
+    req = SearchRequest(query="what is rust")
+    try:
+        response = await svc.execute_search(
+            req,
+            policy=policy,
+            account_id=ACC,
+            attribution=ATTR_A,
+            provider_key="auto:scrapecreators:binding,tavily",
+            upstream=upstream,
+        )
+        assert response.cache is not None
+        if provider == "scrapecreators":
+            assert response.cache.ttl_seconds <= 900
+        else:
+            assert response.cache.ttl_seconds > 900
+        await svc.execute_search(
+            req,
+            policy=policy,
+            account_id=ACC,
+            attribution=ATTR_B,
+            provider_key="auto:scrapecreators:binding,tavily",
+            upstream=upstream,
+        )
+        assert calls == (2 if provider == "scrapecreators" else 1)
+    finally:
+        await svc.aclose()

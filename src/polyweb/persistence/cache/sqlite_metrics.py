@@ -201,7 +201,9 @@ def _event_summary(
     where, params = win
     lat_sql = (
         f"SELECT AVG(CASE WHEN {_HIT_SQL} AND lookup_ms >= 0.0 AND lookup_ms < 9e999 "
-        "THEN lookup_ms END), "
+        "THEN CASE WHEN tier = 'upstream' THEN "
+        "CASE WHEN upstream_ms >= 0.0 AND upstream_ms < 9e999 THEN lookup_ms + upstream_ms END "
+        "ELSE lookup_ms END END), "
         f"AVG(CASE WHEN {_MISS_SQL} AND upstream_ms >= 0.0 AND upstream_ms < 9e999 "
         "THEN upstream_ms END), "
         f"AVG(CASE WHEN ({_HIT_SQL} OR hit = 0) AND lookup_ms >= 0.0 AND lookup_ms < 9e999 "
