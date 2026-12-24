@@ -36,7 +36,7 @@ import logging
 import random
 import sqlite3
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from typing import Any, ClassVar, TypeGuard, cast
@@ -256,6 +256,7 @@ from polyweb.services.limits_sync import (
     group_credentials_by_pool,
     make_scoped_sync_members,
     sync_scoped_group,
+    sync_vault_key_with_siblings,
     visible_scoped_pool,
 )
 from polyweb.services.monitoring import (
@@ -480,13 +481,13 @@ class ExecutionService:
         self._adapter_cache.retire_credentials(credential_ids)
 
     async def _sync_materials(
-        self, provider: str, now: datetime, *, credential_id: UUID | None = None
+        self, provider: str, now: datetime, *, credential_ids: Collection[UUID] | None = None
     ) -> list[ResolvedCredential] | SyncResult:
         if self._closed or self._limits is None:
             return _sync_skipped(provider, now, "no_limit_service")
         try:
             credentials = await self._credentials.system_materials(
-                provider, credential_id=credential_id
+                provider, credential_ids=credential_ids
             )
         except (CredentialStorageUnavailable, ProjectStorageUnavailable):
             return _sync_skipped(provider, now, "credential_store_unavailable")
@@ -535,6 +536,8 @@ class ExecutionService:
         credentials: Sequence[ResolvedCredential],
         upstream_pool_id: UUID | None,
         now: datetime,
+        *,
+        load_members: Callable[[], Awaitable[Sequence[Any] | SyncResult]] | None = None,
     ) -> SyncResult:
         """Run one single-flight claimed sync across a team's eligible sibling keys."""
 
@@ -555,6 +558,7 @@ class ExecutionService:
             quota_repository=self._repository,
             retire_adapters=self.retire_credential_adapters,
             acquire_slot=acquire_slot,
+            load_members=load_members,
         )
 
     async def _sync_credential_limits(
@@ -568,12 +572,23 @@ class ExecutionService:
     async def sync_vault_key_limits(
         self, provider: str, credential_id: UUID, now: datetime
     ) -> SyncResult:
-        """Poll one previously authorized vault key without changing it."""
+        """Poll one previously authorized vault key, falling back to owned team siblings."""
 
-        materials = await self._sync_materials(provider, now, credential_id=credential_id)
-        if isinstance(materials, SyncResult):
-            return materials
-        return await self._sync_credential_limits(materials[0], now)
+        if self._closed or self._limits is None:
+            return _sync_skipped(provider, now, "no_limit_service")
+        return await sync_vault_key_with_siblings(
+            self._repository,
+            self._account_id,
+            provider,
+            credential_id,
+            now,
+            load_materials=self._sync_materials,
+            lease_for_sync=self._lease_for_sync,
+            sync_single=self._sync_credential_limits,
+            sync_team=lambda pid, fn: self._sync_credential_group(
+                provider, (), pid, now, load_members=fn
+            ),
+        )
 
     async def _vault_usage_credentials(self, provider: str) -> list[UsagePollingCredential]:
         async with self._repository.session() as session:

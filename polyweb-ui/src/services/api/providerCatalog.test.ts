@@ -26,10 +26,11 @@ describe("PROVIDER_CATALOG", () => {
     { id: "parallel", backendId: "parallel", capabilities: ["search", "extract", "fetch"] },
     { id: "tinyfish", backendId: "tinyfish", capabilities: ["search", "fetch"] },
     { id: "serper", backendId: "serper", capabilities: ["search", "fetch"] },
+    { id: "scrapecreators", backendId: "scrapecreators", capabilities: ["search", "fetch"] },
   ]
 
-  it("contains exactly 9 static entries", () => {
-    expect(PROVIDER_CATALOG).toHaveLength(9)
+  it("contains exactly 10 static entries", () => {
+    expect(PROVIDER_CATALOG).toHaveLength(10)
   })
 
   it("uses the pinned UI ids in registry order", () => {
@@ -64,9 +65,9 @@ describe("PROVIDER_CATALOG", () => {
     }
   })
 
-  it("never invents providers beyond the canonical nine", () => {
+  it("never invents providers beyond the canonical ten", () => {
     const ids = new Set(PROVIDER_CATALOG.map((entry) => entry.id))
-    expect(ids.size).toBe(9)
+    expect(ids.size).toBe(10)
     for (const extra of ["google", "bing", "openai", "custom"]) {
       expect(ids.has(extra)).toBe(false)
     }
@@ -78,6 +79,7 @@ describe("PROVIDER_CATALOG", () => {
     expect(catalogNameOf("exa")).toBe("Exa")
     expect(catalogNameOf("tinyfish")).toBe("Tinyfish")
     expect(catalogNameOf("serper")).toBe("Serper")
+    expect(catalogNameOf("scrapecreators")).toBe("ScrapeCreators")
     expect(catalogNameOf("unknown_id")).toBeUndefined()
   })
 
@@ -133,6 +135,19 @@ describe("PROVIDER_CATALOG", () => {
       description: "Fast Google Search API across web, news, scholar, and URL scraping.",
       baseUrl: "https://google.serper.dev",
       authHeaderName: "X-API-KEY",
+      capabilities: ["search", "fetch"],
+    })
+  })
+
+  it("exposes canonical metadata for scrapecreators", () => {
+    const entry = catalogEntryForId("scrapecreators")
+    expect(entry).toEqual({
+      id: "scrapecreators",
+      backendId: "scrapecreators",
+      name: "ScrapeCreators",
+      description: "Social, creator, ad-library, and Google search and fetch API with prepaid credits.",
+      baseUrl: "https://api.scrapecreators.com",
+      authHeaderName: "x-api-key",
       capabilities: ["search", "fetch"],
     })
   })

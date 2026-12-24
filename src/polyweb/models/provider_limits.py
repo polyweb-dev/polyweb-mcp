@@ -809,6 +809,23 @@ class ProviderLimitsResponse(ContractModel):
         return next((entry for entry in self.auths if entry.auth_mode is auth_mode), None)
 
 
+VaultKeyStatus = Literal["active", "key_limit_exceeded", "auth_error", "inactive"]
+
+
+class VaultKeyAllocation(ContractModel):
+    """Sanitized project allocation and remaining local budget for one vault key."""
+
+    project_id: UUID
+    project_name: str
+    pool_label: str
+    budget_limit_usd: OptionalExactDecimal = None
+    budget_used_usd: ExactDecimal = Decimal("0")
+    budget_remaining_usd: OptionalExactDecimal = None
+    budget_period: BudgetPeriod | None = None
+    rate_limit: int | None = None
+    rate_window_seconds: int = 60
+
+
 class VaultKeyUsage(ContractModel):
     """Sanitized quota observation for one vault key."""
 
@@ -817,6 +834,10 @@ class VaultKeyUsage(ContractModel):
     auth_mode: CredentialAuthMode = CredentialAuthMode.API_KEY
     oauth_connected: bool | None = None
     balance: NativePool | None = None
+    team_pool_id: UUID | None = None
+    team_pool_label: str | None = None
+    key_status: VaultKeyStatus = "active"
+    allocations: list[VaultKeyAllocation] = Field(default_factory=list)
 
 
 class LimitStoreUnavailable(RuntimeError):

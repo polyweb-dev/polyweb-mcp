@@ -51,6 +51,10 @@ from polyweb.persistence.oauth_grants import CredentialOAuthGrantRow
 from polyweb.persistence.pools import UpstreamPoolRepository
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services.provider_limits import ProviderLimitsService
+from polyweb.services.vault_team_lookup import (
+    order_team_sync_materials,
+    owned_team_sibling_ids,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -219,6 +223,7 @@ async def sync_scoped_group(
     interval_seconds: int | None = None,
     owner: str | None = None,
     acquire_slot: Callable[[], AbstractAsyncContextManager[Any]] | None = None,
+    load_members: Callable[[], Awaitable[Sequence[ScopedSyncMember] | SyncResult]] | None = None,
 ) -> SyncResult:
     """Coalesce and execute one claimed sync across a team's eligible sibling keys.
 
@@ -236,11 +241,19 @@ async def sync_scoped_group(
     )
 
     async def _run_flight() -> SyncResult:
+        active_members: Sequence[ScopedSyncMember] = members
+        if load_members is not None:
+            loaded = await load_members()
+            if isinstance(loaded, SyncResult):
+                return loaded
+            if not loaded:
+                return _skipped(provider, now, "no_credential")
+            active_members = loaded
         return await _execute_scoped_group_flight(
             repository=repository,
             limits=limits,
             provider=provider,
-            members=members,
+            members=active_members,
             upstream_pool_id=upstream_pool_id,
             now=now,
             quota_repository=quota_repository,
@@ -252,6 +265,45 @@ async def sync_scoped_group(
 
     result, _ = await coalescer.do(flight_key, _run_flight)
     return result
+
+
+async def sync_vault_key_with_siblings(
+    repository: SQLiteRepository,
+    account_id: UUID,
+    provider: str,
+    credential_id: UUID,
+    now: datetime,
+    *,
+    load_materials: Callable[..., Awaitable[Sequence[Any] | SyncResult]],
+    lease_for_sync: Callable[[Any], Awaitable[Any]],
+    sync_single: Callable[[Any, datetime], Awaitable[SyncResult]],
+    sync_team: Callable[
+        [UUID, Callable[[], Awaitable[Sequence[ScopedSyncMember] | SyncResult]]],
+        Awaitable[SyncResult],
+    ],
+) -> SyncResult:
+    """Sync one vault key; explicit team keys join single-flight before decrypting siblings."""
+
+    async with repository.session() as session:
+        pool_id, ids = await owned_team_sibling_ids(
+            session, account_id=account_id, provider=provider, credential_id=credential_id
+        )
+    if pool_id is None:
+        materials = await load_materials(provider, now, credential_ids={credential_id})
+        if isinstance(materials, SyncResult):
+            return materials
+        return await sync_single(materials[0], now)
+
+    async def _load_team() -> Sequence[ScopedSyncMember] | SyncResult:
+        materials = await load_materials(provider, now, credential_ids=frozenset(ids))
+        if isinstance(materials, SyncResult):
+            return materials
+        ordered = order_team_sync_materials(
+            materials, ids, credential_id_of=lambda item: item.credential_id
+        )
+        return make_scoped_sync_members(ordered, lease_for_sync)
+
+    return await sync_team(pool_id, _load_team)
 
 
 async def _prepare_group_pool_id(

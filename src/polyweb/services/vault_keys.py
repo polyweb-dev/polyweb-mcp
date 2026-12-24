@@ -68,6 +68,7 @@ from polyweb.services.oauth_flow_guard import end_unauthorized_oauth_flows
 from polyweb.services.parallel_oauth import ParallelOAuthError
 from polyweb.services.pool_materializer import detach_pool_allocations, materialize_pools
 from polyweb.services.project_routing import ProjectRoutingService
+from polyweb.services.vault_team_lookup import explicit_team_for_credentials
 
 
 async def _require_vault(session: AsyncSession, user_id: UUID) -> None:
@@ -249,6 +250,8 @@ class VaultKeyService:
                 .limit(1)
             )
         ).scalar_one_or_none()
+        team_map = await explicit_team_for_credentials(session, [credential.id])
+        team = team_map.get(credential.id)
         return VaultKeyDetails(
             id=credential.id,
             provider_type=credential.provider_type,
@@ -269,6 +272,8 @@ class VaultKeyService:
             pool_count=len(await KeyPoolRepository(session).list_for_key(credential.id)),
             rotated_at=rotated_at,
             health=health.get(credential.id, (None, None))[0],
+            team_pool_id=team[0] if team is not None else None,
+            team_pool_label=team[1] if team is not None else None,
         )
 
     async def list_keys(self, actor: UserPrincipal) -> list[VaultKeyDetails]:
