@@ -158,6 +158,25 @@ def _entry_base(
     return a | b | c | {"last_accessed_at": now}
 
 
+def _scope_provider_key(pkey: str, scope: str) -> str:
+    return sc.shared_account_provider_key(pkey) if scope.startswith("account:") else pkey
+
+
+def _primary_scope(dec: cm.CachePolicyDecision) -> str:
+    return dec.write_scope or (dec.read_scopes[0] if dec.read_scopes else "")
+
+
+def _scope_hash(c: _Call[Any], scope: str, *, is_search: bool) -> str:
+    primary = _primary_scope(c.ctx.decision)
+    if scope.startswith("account:") == primary.startswith("account:"):
+        return c.k2
+    if not sc.provider_key_has_scrapecreators(c.provider_key):
+        return c.k2
+    pk = _scope_provider_key(c.provider_key, scope)
+    hfn = cp.search_context_hash if is_search else cp.fetch_extraction_profile_hash
+    return hfn(c.req, provider_key=pk)
+
+
 def _search_plan(
     req: _SReq, pol: _Pol, acc: UUID, at: _Attr, pkey: str, now: datetime, obs: _Obs
 ) -> tuple[_Call[_SReq], _Cls | None]:
@@ -181,14 +200,15 @@ def _search_plan(
         req.query[:_PREVIEW_MAX]
         if dec.allow_read
         and not dec.bypass_reason
-        and "scrapecreators" not in pkey
+        and not sc.provider_key_has_scrapecreators(pkey)
         and not sc.request_uses_scrapecreators(req)
         else None
     )
     ctx = rt.CallContext("search", pol, dec, acc, at, time.perf_counter(), now, prev)
     if not (dec.allow_read or dec.allow_write):
-        return _Call(ctx, req, obs, "", "", "", icls=icls), icls
-    nq, ch = cp.normalize_query(req.query), cp.search_context_hash(req, provider_key=pkey)
+        return _Call(ctx, req, obs, "", "", "", icls=icls, provider_key=pkey), icls
+    k2_pk = _scope_provider_key(pkey, _primary_scope(dec))
+    nq, ch = cp.normalize_query(req.query), cp.search_context_hash(req, provider_key=k2_pk)
     ek, ws = cp.exact_search_key, dec.write_scope
     wk = ek(scope=ws, normalized_query=nq, context_hash=ch) if dec.allow_write else ""
     return _Call(ctx, req, obs, nq, ch, wk, icls=icls, provider_key=pkey), icls
@@ -202,7 +222,7 @@ def _fetch_plan(
     )
     if not (raw.allow_read or raw.allow_write):
         ctx = rt.CallContext("fetch", pol, raw, acc, at, time.perf_counter(), now)
-        return _Call(ctx, req, obs, "", "", ""), None
+        return _Call(ctx, req, obs, "", "", "", provider_key=pkey), None
     url = cp.canonical_fetch_url(req, provider_key=pkey)
     sc_cls = (
         sc.classify_scrapecreators_fetch_volatility(req, policy=pol)
@@ -222,19 +242,20 @@ def _fetch_plan(
         url[:_PREVIEW_MAX]
         if dec.allow_read
         and not dec.bypass_reason
-        and "scrapecreators" not in pkey
+        and not sc.provider_key_has_scrapecreators(pkey)
         and not sc.request_uses_scrapecreators(req)
         else None
     )
     ctx = rt.CallContext("fetch", pol, dec, acc, at, time.perf_counter(), now, prev)
-    ph, dk = cp.fetch_extraction_profile_hash(req, provider_key=pkey), cp.document_fetch_key
+    k2_pk = _scope_provider_key(pkey, _primary_scope(dec))
+    ph, dk = cp.fetch_extraction_profile_hash(req, provider_key=k2_pk), cp.document_fetch_key
     wk = dk(scope=ws, canonical_url=url, extraction_profile_hash=ph) if can_w else ""
     return _Call(ctx, req, obs, url, ph, wk, icls=icls, provider_key=pkey), icls
 
 
 def _read_scopes(c: _Call[Any]) -> tuple[str, ...]:
     scopes = c.ctx.decision.read_scopes
-    if "scrapecreators" not in c.provider_key:
+    if not sc.provider_key_has_scrapecreators(c.provider_key):
         return scopes
     _, project = cp.resolve_scope_keys(
         scope=cm.CacheScope.PROJECT, account_id=c.ctx.account_id, project_id=c.ctx.project_id
@@ -551,7 +572,8 @@ class CacheService:
         if not ctx.decision.allow_read:
             return None
         for s in _read_scopes(c):
-            k = cp.exact_search_key(scope=s, normalized_query=c.k1, context_hash=c.k2)
+            h = _scope_hash(c, s, is_search=True)
+            k = cp.exact_search_key(scope=s, normalized_query=c.k1, context_hash=h)
             e = await fn(scopes=(s,), cache_key_by_scope={s: k}, now=ctx.now, record_hit=False)
             if e is None or not rt.exact_entry_satisfies(e, c.req, max_age_seconds=ma, now=ctx.now):
                 continue
@@ -582,7 +604,7 @@ class CacheService:
         ttl = cl.recommended_ttl_seconds if cl is not None else 0
         if not ctx.decision.allow_write or cl is None or not ok(r, ttl_seconds=ttl):
             return False
-        write_scope, cache_key = ctx.decision.write_scope, c.wkey
+        write_scope, cache_key, ctx_hash = ctx.decision.write_scope, c.wkey, c.k2
         if r.provider == sc.SCRAPECREATORS_PROVIDER:
             _, proj_scope = cp.resolve_scope_keys(
                 scope=cm.CacheScope.PROJECT,
@@ -591,13 +613,14 @@ class CacheService:
             )
             if write_scope != proj_scope:
                 write_scope = proj_scope
+                ctx_hash = _scope_hash(c, write_scope, is_search=True)
                 cache_key = cp.exact_search_key(
-                    scope=write_scope, normalized_query=c.k1, context_hash=c.k2
+                    scope=write_scope, normalized_query=c.k1, context_hash=ctx_hash
                 )
         try:
             base = _entry_base(ctx, r.provider, r.model_dump_json(), cl, d, scope=write_scope)
             ex1 = {"cache_key": cache_key, "operation": "search", "normalized_query": c.k1}
-            ex2 = {"raw_query": c.req.query, "context_hash": c.k2, "cached_limit": c.req.limit}
+            ex2 = {"raw_query": c.req.query, "context_hash": ctx_hash, "cached_limit": c.req.limit}
             entry = cm.ExactCacheEntry.model_validate(base | ex1 | ex2)
             put = await self._store.put_exact(entry, replace=ctx.should_replace)
         except Exception:
@@ -730,7 +753,8 @@ class CacheService:
             return None
         fn, now = self._store.get_document, ctx.now
         for s in _read_scopes(c):
-            k = cp.document_fetch_key(scope=s, canonical_url=c.k1, extraction_profile_hash=c.k2)
+            h = _scope_hash(c, s, is_search=False)
+            k = cp.document_fetch_key(scope=s, canonical_url=c.k1, extraction_profile_hash=h)
             e = await fn(scopes=(s,), cache_key_by_scope={s: k}, now=now, record_hit=False)
             entry_ma = ma
             if e is not None and e.provider == sc.SCRAPECREATORS_PROVIDER:
@@ -763,7 +787,7 @@ class CacheService:
         ttl = cl.recommended_ttl_seconds if cl is not None else 0
         if not ctx.decision.allow_write or cl is None or not ok(r, ttl_seconds=ttl):
             return False
-        write_scope, cache_key = ctx.decision.write_scope, c.wkey
+        write_scope, cache_key, prof_hash = ctx.decision.write_scope, c.wkey, c.k2
         if r.provider == sc.SCRAPECREATORS_PROVIDER:
             _, proj_scope = cp.resolve_scope_keys(
                 scope=cm.CacheScope.PROJECT,
@@ -772,8 +796,9 @@ class CacheService:
             )
             if write_scope != proj_scope:
                 write_scope = proj_scope
+                prof_hash = _scope_hash(c, write_scope, is_search=False)
                 cache_key = cp.document_fetch_key(
-                    scope=write_scope, canonical_url=c.k1, extraction_profile_hash=c.k2
+                    scope=write_scope, canonical_url=c.k1, extraction_profile_hash=prof_hash
                 )
         try:
             base = _entry_base(
@@ -787,7 +812,11 @@ class CacheService:
                 created_at=created_at,
                 expires_at=expires_at,
             )
-            ex1 = {"cache_key": cache_key, "canonical_url": c.k1, "extraction_profile_hash": c.k2}
+            ex1 = {
+                "cache_key": cache_key,
+                "canonical_url": c.k1,
+                "extraction_profile_hash": prof_hash,
+            }
             ex2 = {"max_chars": c.req.max_chars, "etag": rt.extract_fetch_etag(r)}
             entry = cm.DocumentCacheEntry.model_validate(base | ex1 | ex2)
             return await self._store.put_document(entry, replace=ctx.should_replace)

@@ -959,8 +959,14 @@ async def test_mixed_auto_preserves_other_provider_cache_policy(
             ),
         )
 
-    async def prepare() -> str:
-        return "auto:scrapecreators:binding,tavily"
+    pk_a = f"auto:scrapecreators:{uuid4()},tavily"
+    pk_b = f"auto:scrapecreators:{uuid4()},tavily"
+
+    async def prepare_a() -> str:
+        return pk_a
+
+    async def prepare_b() -> str:
+        return pk_b
 
     req = FetchRequest(url="https://www.youtube.com/watch?v=abc")
     try:
@@ -970,7 +976,7 @@ async def test_mixed_auto_preserves_other_provider_cache_policy(
             account_id=ACC,
             attribution=ATTR_A,
             provider_key="",
-            prepare_provider_key=prepare,
+            prepare_provider_key=prepare_a,
             upstream=upstream,
         )
         second = await svc.execute_fetch(
@@ -979,7 +985,7 @@ async def test_mixed_auto_preserves_other_provider_cache_policy(
             account_id=ACC,
             attribution=ATTR_B,
             provider_key="",
-            prepare_provider_key=prepare,
+            prepare_provider_key=prepare_b,
             upstream=upstream,
         )
         assert first.cache is not None and first.cache.ttl_seconds <= 3600
@@ -1144,28 +1150,86 @@ async def test_mixed_search_preserves_actual_provider_scope_and_ttl(
         )
 
     req = SearchRequest(query="what is rust")
+    pk_a = f"auto:scrapecreators:{uuid4()},tavily"
+    pk_a_swapped = f"auto:scrapecreators:{uuid4()},tavily"
+    pk_b = f"auto:scrapecreators:{uuid4()},tavily"
     try:
         response = await svc.execute_search(
             req,
             policy=policy,
             account_id=ACC,
             attribution=ATTR_A,
-            provider_key="auto:scrapecreators:binding,tavily",
+            provider_key=pk_a,
             upstream=upstream,
         )
         assert response.cache is not None
         if provider == "scrapecreators":
             assert response.cache.ttl_seconds <= 900
+            # Same project & same binding hits; swapped binding or foreign project misses.
+            same_a = await svc.execute_search(
+                req,
+                policy=policy,
+                account_id=ACC,
+                attribution=ATTR_A,
+                provider_key=pk_a,
+                upstream=upstream,
+            )
+            assert same_a.cache is not None and same_a.cache.cached is True and calls == 1
+            swapped_a = await svc.execute_search(
+                req,
+                policy=policy,
+                account_id=ACC,
+                attribution=ATTR_A,
+                provider_key=pk_a_swapped,
+                upstream=upstream,
+            )
+            assert swapped_a.cache is not None and swapped_a.cache.cached is False and calls == 2
         else:
             assert response.cache.ttl_seconds > 900
-        await svc.execute_search(
+        res_b = await svc.execute_search(
             req,
             policy=policy,
             account_id=ACC,
             attribution=ATTR_B,
-            provider_key="auto:scrapecreators:binding,tavily",
+            provider_key=pk_b,
             upstream=upstream,
         )
-        assert calls == (2 if provider == "scrapecreators" else 1)
+        assert res_b.cache is not None
+        assert res_b.cache.cached is (provider == "tavily")
+        assert calls == (3 if provider == "scrapecreators" else 1)
     finally:
         await svc.aclose()
+
+
+def test_multi_binding_scrapecreators_only_retains_sc_rules() -> None:
+    u1, u2 = uuid4(), uuid4()
+    multi_auto = f"auto:scrapecreators:{u1},scrapecreators:{u2}"
+    multi_req = f"require:scrapecreators:{u1},scrapecreators:{u2}"
+    mixed_multi = f"auto:scrapecreators:{u1},scrapecreators:{u2},tavily"
+    assert sc.provider_key_includes_scrapecreators(multi_auto) is True
+    assert sc.provider_key_includes_scrapecreators(multi_req) is True
+    assert sc.provider_key_includes_scrapecreators(mixed_multi) is False
+    assert sc.provider_key_has_scrapecreators(mixed_multi) is True
+    assert sc.shared_account_provider_key(multi_auto) == multi_auto
+    assert sc.shared_account_provider_key(mixed_multi) == "auto:scrapecreators,tavily"
+    assert sc.shared_account_provider_key("auto:exa,tavily") == "auto:exa,tavily"
+
+    pol_zero = EffectiveCachePolicy(
+        cache_enabled=True,
+        cache_scope=CacheScope.ACCOUNT,
+        cache_semantic_enabled=True,
+        fetch_cache_ttl_seconds=3600,
+        scrapecreators_fetch_cache_ttl_seconds=0,
+    )
+    f_req = FetchRequest(url=AnyHttpUrl("https://twitter.com/OpenAI"))
+    dec_f = cp.evaluate_fetch_policy(
+        f_req, policy=pol_zero, account_id=ACC, project_id=PROJ_A, provider_key=multi_auto
+    )
+    assert dec_f.allow_read is False and dec_f.bypass_reason == "ttl_zero"
+    assert cp.canonical_fetch_url(f_req, provider_key=multi_auto) == "https://x.com/openai"
+    s_req = SearchRequest(query="python", country_code="US")
+    dec_s = cp.evaluate_search_policy(
+        s_req, policy=pol_zero, account_id=ACC, project_id=PROJ_A, provider_key=multi_auto
+    )
+    assert dec_s.allow_semantic is False
+    assert dec_s.write_scope == f"project:{ACC}:{PROJ_A}"

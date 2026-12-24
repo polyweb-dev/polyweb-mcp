@@ -46,9 +46,14 @@ from polyweb.models.cache import (
     EffectiveCachePolicy,
 )
 from polyweb.models.contracts import (
+    FetchedDocument,
     FetchRequest,
+    FetchResponse,
     RoutingMode,
     RoutingPreference,
+    SearchRequest,
+    SearchResponse,
+    SearchResult,
     UnitKind,
 )
 from polyweb.models.credentials import CredentialOperation
@@ -895,3 +900,273 @@ async def test_rest_local_mcp_forwarded_mcp_parity_traces_and_analytics(
         assert _stable_cache(local_up["cache"]) == _stable_cache(rest_up_cache)
         assert _stable_cache(local_l3["cache"]) == _stable_cache(rest_l3_cache)
     await shutdown_injected_observability(srv_local)
+
+
+async def test_real_two_project_mixed_auto_account_sharing_and_sc_binding_isolation(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prove real ExecutionService shares ACCOUNT cache for Tavily across projects with distinct
+    ScrapeCreators binding UUIDs while isolating ScrapeCreators entries by project and binding."""
+    from polyweb.adapters.base import ProviderAdapter, ProviderCapabilities
+    from polyweb.infrastructure.resilience import ProviderError, ProviderOperationError
+    from polyweb.models.project_routing import (
+        OperationOrderUpdate,
+        RoutingOperation,
+        RoutingStrategy,
+    )
+    from polyweb.services.project_routing import ProjectRoutingService
+
+    repo: SQLiteRepository = world["repo"]
+    secret_store: EncryptedDbSecretStore = world["secret_store"]
+    admin: UserPrincipal = world["admin"]
+    proj_a: UUID = world["proj_a"]
+    proj_b: UUID = world["proj_b"]
+    limits: ProviderLimitsService = world["limits"]
+    assert world["binding_a"] != world["binding_b"]
+    await persist_provider_config(repo, ProviderName.TAVILY, ProviderConfig(enable_mask=7))
+
+    tav_state = {"search": 0, "fetch": 0, "fail_fetch": False}
+    sc_state = {"fetch": 0}
+
+    class _StubTavily(ProviderAdapter):
+        @property
+        def name(self) -> str:
+            return "tavily"
+
+        @property
+        def capabilities(self) -> ProviderCapabilities:
+            return ProviderCapabilities(search=True, fetch=True, cost_estimate=False)
+
+        async def estimate_cost(self, *_a: Any, **_kw: Any) -> Any:
+            return None
+
+        async def search(self, request: SearchRequest) -> SearchResponse:
+            tav_state["search"] += 1
+            return SearchResponse(
+                query=request.query,
+                provider="tavily",
+                results=[
+                    SearchResult(
+                        title="Asyncio",
+                        url="https://docs.python.org/3/library/asyncio.html",
+                        snippet="Python asyncio event loop guide.",
+                    )
+                ],
+            )
+
+        async def fetch(self, request: FetchRequest) -> FetchResponse:
+            tav_state["fetch"] += 1
+            if tav_state["fail_fetch"]:
+                raise ProviderOperationError(
+                    ProviderError(
+                        provider="tavily",
+                        code="provider_error",
+                        message="transient tavily failure",
+                        retryable=False,
+                        status_code=503,
+                    )
+                )
+            return FetchResponse(
+                provider="tavily",
+                document=FetchedDocument(
+                    url=request.url,
+                    content="Tavily extracted YouTube page content.",
+                    fetched_at=NOW,
+                ),
+            )
+
+    class _StubSC(ProviderAdapter):
+        @property
+        def name(self) -> str:
+            return "scrapecreators"
+
+        @property
+        def capabilities(self) -> ProviderCapabilities:
+            return ProviderCapabilities(search=True, fetch=True, cost_estimate=False)
+
+        async def estimate_cost(self, *_a: Any, **_kw: Any) -> Any:
+            return None
+
+        async def search(self, request: SearchRequest) -> SearchResponse:
+            return SearchResponse(
+                query=request.query,
+                provider="scrapecreators",
+                results=[
+                    SearchResult(
+                        title="SC",
+                        url="https://example.org/sc",
+                        snippet="SC search result.",
+                    )
+                ],
+            )
+
+        async def fetch(self, request: FetchRequest) -> FetchResponse:
+            sc_state["fetch"] += 1
+            return FetchResponse(
+                provider="scrapecreators",
+                document=FetchedDocument(
+                    url=request.url,
+                    content="ScrapeCreators failover transcript.",
+                    fetched_at=NOW,
+                    metadata={"platform": "youtube", "resource": "video"},
+                ),
+                provider_metadata={
+                    "route_id": "youtube.video.fetch",
+                    "platform": "youtube",
+                    "resource": "video",
+                },
+            )
+
+    # Bind Tavily to both real projects (each already has its own distinct SC binding UUID!).
+    vk = VaultKeyService(repo, secret_store)
+    tav_key = await vk.create(
+        admin,
+        VaultKeyCreate(
+            provider_type="tavily",
+            label="Tavily Shared",
+            secret=SecretStr("tvly-test-key-0000000001"),
+        ),
+    )
+    async with repo.session() as session:
+        kp_repo = KeyPoolRepository(session)
+        for pid, lbl in ((proj_a, "Tavily Pool A"), (proj_b, "Tavily Pool B")):
+            await kp_repo.create(
+                credential_id=tav_key.id,
+                project_id=pid,
+                provider_type="tavily",
+                created_by=admin.id,
+                values=KeyPoolValues(label=lbl, operations=["search", "fetch"]),
+            )
+        await kp_repo.create(
+            credential_id=world["cred_a"],
+            project_id=proj_b,
+            provider_type="scrapecreators",
+            created_by=admin.id,
+            values=KeyPoolValues(
+                label="D09 Budget B",
+                budget_limit=50_000,
+                budget_window_seconds=2_592_000,
+                operations=["search", "fetch"],
+            ),
+        )
+        await materialize_pools(session)
+        await session.commit()
+    for pid, lbl in ((proj_a, "tav-a"), (proj_b, "tav-b")):
+        await _bind(
+            repo,
+            project_id=pid,
+            credential_id=tav_key.id,
+            actor_id=admin.id,
+            label=lbl,
+        )
+    routing_svc = ProjectRoutingService(repo)
+    for pid in (proj_a, proj_b):
+        for op in (RoutingOperation.SEARCH, RoutingOperation.FETCH):
+            await routing_svc.set(
+                admin,
+                pid,
+                op,
+                OperationOrderUpdate(
+                    strategy=RoutingStrategy.CUSTOM, order=["tavily", "scrapecreators"]
+                ),
+            )
+
+    tav_adapter, sc_adapter = _StubTavily(), _StubSC()
+
+    def _build_stub(factory: Any, *_a: Any, **_kw: Any) -> ProviderAdapter:
+        return tav_adapter if "tavily" in repr(factory).lower() else sc_adapter
+
+    monkeypatch.setattr("polyweb.services.execution.build_adapter_with_secret", _build_stub)
+    assert world["binding_a"] != world["binding_b"]
+    svc = ExecutionService(
+        repository=repo,
+        secret_store=secret_store,
+        limits=limits,
+        enable_cache=True,
+    )
+    assert svc.cache_service is not None
+    svc.cache_service._clock = lambda: NOW
+    pol = EffectiveCachePolicy(
+        cache_enabled=True,
+        cache_scope=CacheScope.ACCOUNT,
+        fetch_cache_ttl_seconds=3600,
+        scrapecreators_fetch_cache_ttl_seconds=2_592_000,
+    )
+    try:
+        sres_a = await resolve_execution_boundary(
+            repo, human_principal(admin), project_id=proj_a, action=PermissionAction.SEARCH_EXECUTE
+        )
+        sres_b = await resolve_execution_boundary(
+            repo, human_principal(admin), project_id=proj_b, action=PermissionAction.SEARCH_EXECUTE
+        )
+        ctx_a, ctx_b = sres_a.context, sres_b.context
+        attr_a, attr_b = execution_attribution(ctx_a), execution_attribution(ctx_b)
+
+        # 1. Mixed auto Search served by Tavily shares ACCOUNT cache across Alpha -> Beta!
+        sq = SearchRequest(query="what is python asyncio event loop")
+        sa = await svc.search(sq, attribution=attr_a, context=ctx_a, cache_policy=pol)
+        sb = await svc.search(sq, attribution=attr_b, context=ctx_b, cache_policy=pol)
+        assert sa.provider == "tavily" and sa.cache and sa.cache.tier is CacheHitTier.MISS
+        assert sb.provider == "tavily" and sb.cache and sb.cache.tier is CacheHitTier.EXACT
+        assert tav_state["search"] == 1
+
+        # 2. Mixed auto 98-host Fetch served by Tavily shares ACCOUNT cache across Alpha -> Beta!
+        fattr_a, fctx_a = await _boundary(repo, admin, proj_a)
+        fattr_b, fctx_b = await _boundary(repo, admin, proj_b)
+        fq_tav = FetchRequest(url="https://www.youtube.com/watch?v=realmixedtav1")
+        fa = await svc.fetch(fq_tav, attribution=fattr_a, context=fctx_a, cache_policy=pol)
+        fb = await svc.fetch(fq_tav, attribution=fattr_b, context=fctx_b, cache_policy=pol)
+        assert fa.provider == "tavily" and fa.cache and fa.cache.ttl_seconds == 3600
+        assert fb.provider == "tavily" and fb.cache and fb.cache.tier is CacheHitTier.URL
+        assert tav_state["fetch"] == 1
+
+        # 3. Failover to ScrapeCreators on Alpha stays strictly PROJECT + binding isolated!
+        tav_state["fail_fetch"] = True
+        fq_sc = FetchRequest(url="https://www.youtube.com/watch?v=realmixedsc01")
+        sc_a1 = await svc.fetch(fq_sc, attribution=fattr_a, context=fctx_a, cache_policy=pol)
+        assert sc_a1.provider == "scrapecreators" and sc_state["fetch"] == 1
+        sc_a2 = await svc.fetch(fq_sc, attribution=fattr_a, context=fctx_a, cache_policy=pol)
+        assert sc_a2.provider == "scrapecreators" and sc_a2.cache and sc_a2.cache.cached is True
+        assert sc_state["fetch"] == 1
+        # Project B misses Alpha's ScrapeCreators failover entry!
+        sc_b = await svc.fetch(fq_sc, attribution=fattr_b, context=fctx_b, cache_policy=pol)
+        assert sc_b.provider == "scrapecreators" and sc_b.cache and sc_b.cache.cached is False
+        assert sc_state["fetch"] == 2
+
+        # 4. Revoking Alpha's ScrapeCreators binding prevents Alpha from reading its prior SC entry!
+        async with repo.session() as session:
+            await session.execute(
+                text(
+                    "DELETE FROM project_provider_bindings "
+                    "WHERE project_id = :pid AND credential_id = :cid"
+                ),
+                {"pid": str(proj_a), "cid": str(world["cred_a"])},
+            )
+            await session.commit()
+        with pytest.raises(CacheOnlyMissError) as miss_after_revoke:
+            await svc.fetch(
+                fq_sc.model_copy(update={"cache_mode": CacheMode.CACHED}),
+                attribution=fattr_a,
+                context=fctx_a,
+                cache_policy=pol,
+            )
+        assert miss_after_revoke.value.tier is CacheHitTier.MISS
+
+        # Binding a new SC credential (new UUID) must still miss prior binding_a entry.
+        await _bind(
+            repo,
+            project_id=proj_a,
+            credential_id=world["cred_b"],
+            actor_id=admin.id,
+            label="sc-a-replacement",
+        )
+        with pytest.raises(CacheOnlyMissError) as miss_after_swap:
+            await svc.fetch(
+                fq_sc.model_copy(update={"cache_mode": CacheMode.CACHED}),
+                attribution=fattr_a,
+                context=fctx_a,
+                cache_policy=pol,
+            )
+        assert miss_after_swap.value.tier is CacheHitTier.MISS
+    finally:
+        await svc.aclose()

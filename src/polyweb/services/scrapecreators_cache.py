@@ -221,30 +221,56 @@ def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
-def provider_key_includes_scrapecreators(provider_key: str) -> bool:
-    """Return whether a resolved cache ``provider_key`` includes ScrapeCreators."""
+def _is_scrapecreators_token(token: str) -> bool:
+    return token == SCRAPECREATORS_PROVIDER or token.startswith(f"{SCRAPECREATORS_PROVIDER}:")
+
+
+def _split_provider_key(provider_key: str) -> tuple[str, list[str]]:
     cleaned = provider_key.strip()
     if not cleaned:
-        return False
-    if cleaned == SCRAPECREATORS_PROVIDER or cleaned.startswith(f"{SCRAPECREATORS_PROVIDER}:"):
-        return True
+        return "", []
     for prefix in ("auto:", "require:", "fanout:"):
         if cleaned.startswith(prefix):
-            tokens = cleaned[len(prefix) :].split(",")
-            return len(tokens) == 1 and (
-                tokens[0] == SCRAPECREATORS_PROVIDER
-                or tokens[0].startswith(f"{SCRAPECREATORS_PROVIDER}:")
-            )
-    return False
+            return prefix, [tok for tok in cleaned[len(prefix) :].split(",") if tok]
+    return "", [cleaned]
+
+
+def provider_key_has_scrapecreators(provider_key: str) -> bool:
+    """Return whether a resolved cache ``provider_key`` contains any ScrapeCreators token."""
+    _, tokens = _split_provider_key(provider_key)
+    return any(_is_scrapecreators_token(tok) for tok in tokens)
+
+
+def provider_key_includes_scrapecreators(provider_key: str) -> bool:
+    """Return whether a resolved cache ``provider_key`` routes exclusively to ScrapeCreators."""
+    _, tokens = _split_provider_key(provider_key)
+    return bool(tokens) and all(_is_scrapecreators_token(tok) for tok in tokens)
+
+
+def shared_account_provider_key(provider_key: str) -> str:
+    """Strip per-project ``scrapecreators:<binding_id>`` tokens for mixed ``account:`` hashes."""
+    prefix, tokens = _split_provider_key(provider_key)
+    if not prefix or not tokens:
+        return provider_key.strip()
+    if all(_is_scrapecreators_token(tok) for tok in tokens) or not any(
+        _is_scrapecreators_token(tok) for tok in tokens
+    ):
+        return provider_key.strip()
+    normalized = sorted(
+        {SCRAPECREATORS_PROVIDER if _is_scrapecreators_token(tok) else tok for tok in tokens}
+    )
+    return f"{prefix}{','.join(normalized)}"
 
 
 def request_uses_scrapecreators(
     request: SearchRequest | FetchRequest, *, provider_key: str = ""
 ) -> bool:
-    """Return whether ``request`` explicitly targets or resolved to ScrapeCreators."""
-    return _request_targets_scrapecreators(request) or provider_key_includes_scrapecreators(
-        provider_key
-    )
+    """Return whether ``request`` explicitly targets or resolved exclusively to ScrapeCreators."""
+    if provider_key.strip():
+        return provider_key_includes_scrapecreators(provider_key)
+    if request.routing.providers:
+        return set(request.routing.providers) == {SCRAPECREATORS_PROVIDER}
+    return _request_targets_scrapecreators(request)
 
 
 def scrapecreators_cache_max_age_seconds(opts: ScrapeCreatorsFetchOptions | None) -> int | None:
@@ -260,8 +286,7 @@ def _canonicalize_youtube(
     if host in {"youtu.be", "www.youtube.com"}:
         query_pairs = [(k, v) for k, v in query_pairs if k.lower() != "si"]
     if host == "youtu.be" and segs:
-        filtered = [(k, v) for k, v in query_pairs if k.lower() != "si"]
-        return "www.youtube.com", ["watch"], [("v", segs[0]), *filtered]
+        return "www.youtube.com", ["watch"], [("v", segs[0]), *query_pairs]
     if host == "www.youtube.com" and segs and segs[0].startswith("@"):
         return host, [segs[0].lower(), *segs[1:]], query_pairs
     return host, segs, query_pairs
@@ -602,6 +627,7 @@ __all__ = [
     "is_confirmed_upstream_hit",
     "is_validated_structured_scrapecreators_response",
     "normalize_scrapecreators_profile_options",
+    "provider_key_has_scrapecreators",
     "provider_key_includes_scrapecreators",
     "request_uses_scrapecreators",
     "resolve_scrapecreators_fetch_descriptor",
@@ -610,5 +636,6 @@ __all__ = [
     "scrapecreators_disables_semantic_lookup",
     "scrapecreators_search_recency_tier",
     "select_upstream_cache_max_age",
+    "shared_account_provider_key",
     "validate_upstream_origin_timestamp",
 ]
