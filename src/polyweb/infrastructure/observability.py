@@ -94,6 +94,8 @@ _SENSITIVE_KEY_FRAGMENTS = frozenset(
         "authheader",
         "bearer",
         "cookie",
+        "creditcount",
+        "creditsremaining",
         "credential",
         "header",
         "password",
@@ -130,6 +132,15 @@ def is_sensitive_key(key: str) -> bool:
 
 
 _JSON_LEAD_CHARS = frozenset("{[ \t\r\n")
+_INLINE_SCRAPECREATORS_KEY_RE = re.compile(r"\bsc_(?:live_|mock|test_)?[A-Za-z0-9_-]{12,}\b")
+
+
+def _scrub_inline_tokens(value: str) -> str:
+    """Redact inline ScrapeCreators API tokens embedded inside free-form strings."""
+
+    if "sc_" not in value:
+        return value
+    return _INLINE_SCRAPECREATORS_KEY_RE.sub("[REDACTED]", value)
 
 
 class _ScrubbedJson(str):
@@ -146,21 +157,21 @@ def scrubbed_json_dumps(payload: object) -> str:
 def _scrub_json_text(value: str) -> str:
     """Scrub JSON containers in text; never buffer oversized JSON candidates."""
 
-    if not value or value[0] not in _JSON_LEAD_CHARS:
+    if not value:
         return value
-    if not value.lstrip().startswith(("{", "[")):
-        return value
+    if value[0] not in _JSON_LEAD_CHARS or not value.lstrip().startswith(("{", "[")):
+        return _scrub_inline_tokens(value)
     if len(value) > _MAX_JSON_TEXT_CHARS:
         return _OMITTED_JSON
     try:
         decoded = json.loads(value)
     except json.JSONDecodeError:
-        return value
+        return _scrub_inline_tokens(value)
     except (RecursionError, ValueError):
         return _OMITTED_JSON
     try:
         cleaned = _redact(decoded, json_mode=True)
-        return json.dumps(cleaned) if cleaned != decoded else value
+        return json.dumps(cleaned) if cleaned != decoded else _scrub_inline_tokens(value)
     except (RecursionError, ValueError):
         return _OMITTED_JSON
 
@@ -922,7 +933,15 @@ class OtelObservability:
                     _ROOT_SPAN.reset(token)
 
     def annotate_root(self, attributes: Mapping[str, object]) -> None:
-        if attributes.get(TraceAttribute.PROVIDER) == ProviderName.SCRAPECREATORS.value:
+        routing_providers = attributes.get(TraceAttribute.ROUTING_PROVIDERS)
+        sc_in_routing = isinstance(routing_providers, (list, tuple)) and (
+            ProviderName.SCRAPECREATORS.value in routing_providers
+        )
+        if (
+            attributes.get(TraceAttribute.PROVIDER) == ProviderName.SCRAPECREATORS.value
+            or attributes.get(TraceAttribute.CAPTURE_PAYLOAD) is False
+            or sc_in_routing
+        ):
             suppress_payload_capture()
         root = _ROOT_SPAN.get()
         if root is not None:

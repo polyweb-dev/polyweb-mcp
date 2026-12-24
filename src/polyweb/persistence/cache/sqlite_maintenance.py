@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
+from urllib.parse import urlsplit
 
 from polyweb.models import cache as cm
 from polyweb.persistence.cache.protocols import EntryFilterKind, EntryKind
@@ -164,7 +165,7 @@ def _build_list_queries(
         if pinned_only:
             clauses.append("pinned != 0")
         if like_pat is not None:
-            clauses.append(like_sql)
+            clauses.append(f"provider != 'scrapecreators' AND {like_sql}")
             params.extend((like_pat,) * like_sql.count("?"))
         pred = " AND ".join(clauses)
         counts.append(f"(SELECT COUNT(*) FROM {table} WHERE {pred})")
@@ -179,9 +180,20 @@ def _build_list_queries(
     return cnt_q, pg_q, all_params
 
 
+def _safe_entry_label(provider: str, kind: str, raw_label: str) -> str:
+    if provider != "scrapecreators":
+        return raw_label
+    if kind == "fetch":
+        host = (urlsplit(raw_label).hostname or "").strip().lower()
+        return f"ScrapeCreators fetch ({host})" if host else "ScrapeCreators fetch (redacted)"
+    return "ScrapeCreators search (redacted)"
+
+
 def _row_to_summary(row: sqlite3.Row, now_utc: datetime) -> cm.CacheEntrySummary:
     ts = {c: _utc_from_epoch(row[c]) for c in ("created_at", "expires_at", "last_accessed_at")}
+    provider, kind, raw_label = str(row["provider"]), str(row["kind"]), str(row["label"])
     ext = {
+        "label": _safe_entry_label(provider, kind, raw_label),
         "category": _category(row["category"]),
         "origin": _origin(row["origin"]),
         "pinned": bool(row["pinned"]),

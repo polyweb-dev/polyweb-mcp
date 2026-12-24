@@ -253,4 +253,40 @@ describe("SearchResults View details", () => {
     expect(screen.queryByText("Expires in")).toBeNull()
     expect(screen.queryByText(/NaN%|150%/)).toBeNull()
   })
+
+  it("shows ScrapeCreators native credits, pending metering, retries, truncated tag, and Load next page continuation", async () => {
+    const user = userEvent.setup()
+    const handleLoadNextPage = vi.fn(() => Promise.resolve())
+    const scSearch: SearchResponse = {
+      ...result("scrapecreators"),
+      costEstimateCredits: 25,
+      costUnitKind: "CREDIT",
+      costUsd: 0.047,
+      costSource: "estimated",
+      retryCount: 2,
+      truncated: true,
+      providerMetadata: { nextCursor: "cur-next-99", platform: "google", resource: "company_ads" },
+    }
+    const { rerender } = render(
+      <SearchResults
+        controller={{ ...controller(), handleLoadNextPage, scSubmitBlocked: false } as never}
+        renderTraceDetails={renderTraceDetails}
+        result={scSearch}
+      />
+    )
+    expect(screen.getByText("25 credits (~$0.0470)")).toBeInTheDocument()
+    expect(screen.getByText("Retries")).toBeInTheDocument()
+    expect(screen.getByText("Truncated")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Load next page" }))
+    expect(handleLoadNextPage).toHaveBeenCalledWith("cur-next-99")
+
+    rerender(
+      <SearchResults
+        controller={{ ...controller(), handleLoadNextPage, scSubmitBlocked: false } as never}
+        renderTraceDetails={renderTraceDetails}
+        result={{ ...scSearch, pendingMetering: true }}
+      />
+    )
+    expect(screen.getByText("Pending metering")).toBeInTheDocument()
+  })
 })

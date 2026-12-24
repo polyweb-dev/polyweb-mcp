@@ -2,7 +2,7 @@ import type { ReactNode } from "react"
 import { cn } from "cn"
 import type { TraceDetail, TraceProviderAttempt } from "@/domains/activity"
 import { providerIdentity } from "@/domains/providers"
-import { formatCacheAge, formatCacheDuration, formatCacheModeLabel, formatCacheSavingsUsd, formatPolicyBypassReason, formatSimilarityPercent, formatVolatilityLabel, isCacheHitTier } from "@/shared/lib/cacheProvenance"
+import { formatCacheAge, formatCacheDuration, formatCacheModeLabel, formatCacheOriginLabel, formatCacheSavingsUsd, formatPolicyBypassReason, formatSimilarityPercent, formatVolatilityLabel, isCacheHitTier } from "@/shared/lib/cacheProvenance"
 import { formatLatency } from "@/shared/lib/formatTime"
 import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
@@ -74,6 +74,7 @@ function cacheFact(label: string, value: ReactNode): CacheFact {
 function hitCacheFacts(trace: TraceDetail): (CacheFact | false)[] {
   const sim = formatSimilarityPercent(trace.cacheSimilarity)
   return [
+    trace.cacheOrigin !== undefined && cacheFact("Origin", formatCacheOriginLabel(trace.cacheOrigin)),
     (trace.cacheSavingsUsd ?? 0) > 0 && cacheFact("Saved", <span className="font-medium text-[var(--accent-seafoam)]">{formatCacheSavingsUsd(trace.cacheSavingsUsd)}</span>),
     (trace.cacheAgeSeconds !== undefined || trace.cachedAt !== undefined) && cacheFact("Age", <span title={trace.cachedAt}>{formatCacheAge(trace.cacheAgeSeconds, trace.cachedAt)}</span>),
     trace.cacheTtlRemainingSeconds !== undefined && cacheFact("Expires in", formatCacheDuration(trace.cacheTtlRemainingSeconds)),
@@ -113,25 +114,52 @@ function cacheProvenanceStrip(trace: TraceDetail, isCached: boolean): ReactNode 
 
 type MetaCell = readonly [label: string, value: ReactNode, spanClass: string, title?: string]
 
-function billingCell(trace: TraceDetail, hasRouting: boolean): MetaCell | null {
-  if (trace.billed === null && trace.costUsd === null && trace.outcome !== "error") return null
-  const b = formatTraceBilling(trace.billed, trace.costUsd, trace.outcome)
-  const value = <span className={b.muted ? "text-[var(--muted)]" : undefined}>{b.detailText}</span>
-  return ["Charge", value, hasRouting ? "lg:col-span-1" : "col-span-full", b.tooltip]
+function billingCell(trace: TraceDetail, hasExtra: boolean): MetaCell | null {
+  const hasBilling =
+    trace.billed !== null ||
+    trace.costUsd !== null ||
+    trace.pendingMetering === true ||
+    trace.nativeUnits !== undefined ||
+    trace.outcome === "error"
+  if (!hasBilling) return null
+  const b = formatTraceBilling(trace.billed, trace.costUsd, trace.outcome, {
+    nativeUnits: trace.nativeUnits,
+    unitKind: trace.unitKind,
+    costEstimated: trace.costEstimated,
+    pendingMetering: trace.pendingMetering,
+  })
+  const cls = trace.pendingMetering ? "text-[var(--status-warning)]" : b.muted ? "text-[var(--muted)]" : undefined
+  const value = <span className={cls}>{b.detailText}</span>
+  return ["Charge", value, hasExtra ? "lg:col-span-1" : "col-span-full", b.tooltip]
+}
+
+function routingCells(trace: TraceDetail, hasCharge: boolean, hasRetries: boolean): MetaCell[] {
+  if (trace.routing === null) return []
+  const routing = formatTraceRouting(trace.routing)
+  const routingText = routing.providersText ? `${routing.modeLabel} · ${routing.providersText}` : routing.modeLabel
+  return [
+    ["Routing", routingText, hasCharge ? "lg:col-span-2" : "lg:col-span-3", routing.tooltip],
+    ["Fallback", routing.fallbackLabel, hasRetries ? "lg:col-span-1" : "lg:col-span-2"],
+  ]
+}
+
+function retriesCell(retries: number, hasRouting: boolean): MetaCell | null {
+  if (retries <= 0) return null
+  const label = `${retries} ${retries === 1 ? "retry" : "retries"}`
+  return ["Retries", label, hasRouting ? "lg:col-span-1" : "lg:col-span-2"]
 }
 
 function billingAndRoutingStrip(trace: TraceDetail): ReactNode {
-  const routing = trace.routing === null ? null : formatTraceRouting(trace.routing)
-  const charge = billingCell(trace, routing !== null)
-  if (charge === null && routing === null) return null
-  const routingText = routing?.providersText ? `${routing.modeLabel} · ${routing.providersText}` : routing?.modeLabel
+  const retries = trace.retryCount ?? 0
+  const hasRouting = trace.routing !== null
+  const charge = billingCell(trace, hasRouting || retries > 0)
+  const retry = retriesCell(retries, hasRouting)
   const items: MetaCell[] = [
     ...(charge ? [charge] : []),
-    ...(routing ? [
-      ["Routing", routingText, charge ? "lg:col-span-2" : "lg:col-span-3", routing.tooltip] as const,
-      ["Fallback", routing.fallbackLabel, "lg:col-span-2"] as const,
-    ] : []),
+    ...routingCells(trace, charge !== null, retries > 0),
+    ...(retry ? [retry] : []),
   ]
+  if (items.length === 0) return null
   return (
     <dl aria-label="Billing and routing" className={cn(SUMMARY_GRID, "border-t border-[var(--hairline)]")}>
       {items.map(([label, value, spanClass, title], index) => (

@@ -67,6 +67,38 @@ const COPY: Readonly<Record<string, TraceErrorCopy>> = {
   not_permitted: NOT_ALLOWED,
   forbidden: NOT_ALLOWED,
   policy_denied: NOT_ALLOWED,
+  multi_credit_disabled: {
+    title: "Multi-credit operations are disabled",
+    hint: "Enable multi-credit ScrapeCreators operations in Project Settings → Execution.",
+  },
+  paid_transcript_disabled: {
+    title: "Paid AI transcription is disabled",
+    hint: "Enable paid AI transcription in Project Settings → Execution.",
+  },
+  upstream_cache_disabled: {
+    title: "Upstream freshness cache reads are disabled",
+    hint: "Enable ScrapeCreators upstream cache reads in Project Settings → Execution.",
+  },
+  max_credits_exceeded: {
+    title: "Request exceeds per-call credit cap",
+    hint: "Raise the per-call credit cap in Project Settings → Execution or pick a lower-cost route.",
+  },
+  unbounded_paid_transcript: {
+    title: "Long AI transcription is blocked",
+    hint: "Unbounded per-minute transcription cannot be dispatched without an enforceable cap.",
+  },
+  team_pool_mapping_required: {
+    title: "Team pool mapping required",
+    hint: "Map this project to a ScrapeCreators team pool key on Provider keys.",
+  },
+  route_suspended: {
+    title: "Route temporarily suspended",
+    hint: "Try another route or provider while the upstream schema change is reviewed.",
+  },
+  api_key_credit_limit_exceeded: {
+    title: "Project API key credit limit reached",
+    hint: "Raise the key's credit limit or wait for the quota window to reset.",
+  },
   not_found: { title: "Result not found", hint: null },
   request_rejected: { title: "The request was rejected", hint: "Polyweb could not accept this request as sent." },
   execution_failed: FAILED,

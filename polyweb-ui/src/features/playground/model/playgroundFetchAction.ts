@@ -4,6 +4,7 @@ import type { ProjectExecutionValue } from "@/domains/execution/state/projectExe
 import type { CacheMode } from "@/shared/lib/cacheProvenance"
 import type { PlaygroundMode } from "@/store/playgroundSlice"
 import { cacheModeOverride } from "./playgroundExecuteAction"
+import { SCRAPECREATORS_STANDARD_TIMEOUT_MS } from "./scrapecreatorsCatalog"
 
 export interface FetchResultDeps {
   selectedProviderId: string
@@ -46,7 +47,7 @@ export function createFetchResultHandler(
       url,
       ...(providerId !== undefined ? { providerId } : {}),
       format: "markdown",
-      timeoutMs: 15000,
+      timeoutMs: providerId === "scrapecreators" ? SCRAPECREATORS_STANDARD_TIMEOUT_MS : 15000,
       ...cacheModeOverride(deps.cacheMode),
     })
   }

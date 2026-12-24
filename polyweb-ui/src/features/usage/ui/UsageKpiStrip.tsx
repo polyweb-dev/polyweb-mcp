@@ -23,30 +23,50 @@ function processedStat(summary: UsageSummary, state: UsageCacheState): StatProps
   return { label: "Processed calls", value: num(summary.calls + hits), detail: `${num(hits)} cached, ${num(summary.calls)} live` }
 }
 
+function speedDetail(d: Extract<UsageCacheState, { status: "ready" }>["data"], hit: string): string {
+  const upstreamLat = d.avgUpstreamHitLatencyMs ?? 0
+  if ((d.upstreamHits ?? 0) > 0 && upstreamLat > 0) {
+    return `${hitLatency(d.avgLocalHitLatencyMs ?? d.avgHitLatencyMs)} local · ${hitLatency(upstreamLat)} upstream`
+  }
+  return d.avgMissLatencyMs > 0 ? `${hit} hit vs ${formatLatency(d.avgMissLatencyMs)} live` : `${hit} average hit`
+}
+
 function speedStat(state: UsageCacheState): StatProps {
   if (state.status !== "ready") return pendingCacheStat("Cache speed", state)
   const d = state.data
   if (d.totalHits === 0) return { label: "Cache speed", value: "—", detail: "Waiting for cache hits" }
   const hit = hitLatency(d.avgHitLatencyMs)
   const value = d.speedupFactor !== null && d.speedupFactor >= 1 ? `${d.speedupFactor.toFixed(1)}x faster` : hit
-  const detail = d.avgMissLatencyMs > 0 ? `${hit} hit vs ${formatLatency(d.avgMissLatencyMs)} live` : `${hit} average hit`
-  return { label: "Cache speed", value, detail }
+  return { label: "Cache speed", value, detail: speedDetail(d, hit) }
 }
 
 function hitStat(state: UsageCacheState): StatProps {
   if (state.status !== "ready") return pendingCacheStat("Cache hits", state)
   const d = state.data
-  return { label: "Cache hits", value: num(d.totalHits), detail: d.totalLookups > 0 ? `${formatPercent(d.hitRate)} hit rate` : "No lookups in this window" }
+  const upstreamHits = d.upstreamHits ?? 0
+  const localHits = d.localHits ?? Math.max(0, d.totalHits - upstreamHits)
+  const split = upstreamHits > 0 ? ` · ${num(localHits)} local, ${num(upstreamHits)} upstream` : ""
+  return {
+    label: "Cache hits",
+    value: num(d.totalHits),
+    detail: d.totalLookups > 0 ? `${formatPercent(d.hitRate)} hit rate${split}` : "No lookups in this window",
+  }
 }
 
 function savingsStat(state: UsageCacheState): StatProps {
   if (state.status !== "ready") return pendingCacheStat("Estimated cache savings", state)
-  const saved = state.data.estimatedSavingsUsd
-  const avoided = state.data.quotaCallsAvoided
+  const d = state.data
+  const saved = d.estimatedSavingsUsd
+  const avoided = d.quotaCallsAvoided
+  const upstreamSaved = d.upstreamSavingsUsd ?? 0
+  const localSaved = d.localSavingsUsd ?? Math.max(0, saved - upstreamSaved)
+  const detail = upstreamSaved > 0
+    ? `${formatCacheSavingsUsd(localSaved)} local · ${formatCacheSavingsUsd(upstreamSaved)} upstream`
+    : `${num(avoided)} upstream ${avoided === 1 ? "call" : "calls"} avoided`
   return {
     label: "Estimated cache savings",
     value: <span className={saved > 0 ? "text-[var(--accent-seafoam)]" : undefined}>{formatCacheSavingsUsd(saved)}</span>,
-    detail: `${num(avoided)} upstream ${avoided === 1 ? "call" : "calls"} avoided`,
+    detail,
   }
 }
 
@@ -55,12 +75,43 @@ function liveStat(summary: UsageSummary): StatProps {
   if (summary.calls > 0 && summary.costUsd === 0 && summary.unpricedCalls > 0) {
     detail = summary.credits > 0
       ? `${formatMetric(summary.credits, "credits")} provider ${summary.credits === 1 ? "credit" : "credits"}`
-      : "Cost not reported"
+      : summary.unknownCreditCalls > 0
+        ? "Credits unknown / pending"
+        : "Cost not reported"
   } else {
     const amount = formatMetric(summary.costUsd, "cost")
     detail = summary.costEstimated && summary.costUsd > 0 ? <><EstimatedMark />{amount} spent</> : `${amount} spent`
   }
   return { label: "Live upstream calls", value: num(summary.calls), detail }
+}
+
+function pendingHoldItem(pending: UsageSummary["pendingMetering"]) {
+  if (pending.count === 0) return null
+  const noun = pending.count === 1 ? "hold" : "holds"
+  return (
+    <span className="text-[var(--status-warning)]">
+      Pending metering: <strong className="font-medium">{num(pending.count)} {noun}</strong>
+      {pending.reservedCredits > 0 && (
+        <> ({formatMetric(pending.reservedCredits, "credits")} cr reserved, ~{formatMetric(pending.reservedCostUsd, "cost")})</>
+      )}
+    </span>
+  )
+}
+
+function meteringNotice(summary: UsageSummary) {
+  const { retryCount, pendingMetering, zeroCreditCalls, unknownCreditCalls } = summary
+  if (retryCount + pendingMetering.count + zeroCreditCalls + unknownCreditCalls === 0) return null
+  return (
+    <div
+      data-testid="usage-metering-strip"
+      className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--elevated)] px-3.5 py-2 text-[12px] tnum"
+    >
+      {retryCount > 0 && <span className="text-[var(--muted)]">Retries: <strong className="font-medium text-[var(--text-strong)]">{num(retryCount)}</strong></span>}
+      {pendingHoldItem(pendingMetering)}
+      {zeroCreditCalls > 0 && <span className="text-[var(--muted)]">Confirmed 0-credit calls: <strong className="font-medium text-[var(--text-strong)]">{num(zeroCreditCalls)}</strong></span>}
+      {unknownCreditCalls > 0 && <span className="text-[var(--muted)]">Unknown credit calls: <strong className="font-medium text-[var(--status-warning)]">{num(unknownCreditCalls)}</strong></span>}
+    </div>
+  )
 }
 
 /** One row of window totals: every call the project served, split into cache hits and live upstream calls. */
@@ -77,6 +128,7 @@ export function UsageKpiStrip({ summary, cacheState }: { summary: UsageSummary; 
       <dl className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         {stats.map((stat) => <Stat key={stat.label} {...stat} />)}
       </dl>
+      {meteringNotice(summary)}
     </Section>
   )
 }

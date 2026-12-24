@@ -11,6 +11,7 @@ back. Child spans keep their own low-cardinality attributes.
 """
 
 import re
+from collections import Counter
 from collections.abc import Sequence
 from contextlib import suppress
 from contextvars import ContextVar
@@ -30,12 +31,14 @@ from polyweb.infrastructure.observability import (
 )
 from polyweb.models.cache import CacheMode, ResponseCacheInfo
 from polyweb.models.contracts import (
+    CostSource,
     FetchRequest,
     FetchResponse,
     RoutingMode,
     SearchRequest,
     SearchResponse,
     SearchResult,
+    UnitKind,
 )
 from polyweb.models.observability import (
     TraceAttribute,
@@ -48,7 +51,7 @@ from polyweb.models.provider_names import ProviderName
 type _Billing = tuple[bool | None, str | None]
 _INLINE_SECRET_RE = re.compile(
     r"(?i)(\b(?:api[_-]?key|authorization|password|secret|token)[=:])[^\s,;\"'\\]+"
-    r"|Bearer\s+[^\s\"\\]+|pw_[\w-]{8,}|sk-[\w-]{12,}"
+    r"|Bearer\s+[^\s\"\\]+|pw_[\w-]{8,}|sk-[\w-]{12,}|sc_(?:live_|mock|test_)?[\w-]{12,}"
 )
 _PRE_CONNECT_HTTPX = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 _U = {"all_providers_failed", "execution_failed", "fetch_failed", "http_error", "timeout_error"}
@@ -194,15 +197,104 @@ def _aggregate_failure_billing(items: Sequence[_Billing]) -> _Billing:
     return (False, "0") if items and all(b is False for b, _ in items) else (None, None)
 
 
+def _error_targets_scrapecreators(error: BaseException) -> bool:
+    sc_id = ProviderName.SCRAPECREATORS.value
+    if _obs.provider_of_error(error) == sc_id:
+        return True
+    for attr in ("failures", "errors", "attempts"):
+        items = getattr(error, attr, None)
+        if (
+            isinstance(items, Sequence)
+            and not isinstance(items, (str, bytes))
+            and any(
+                getattr(item, "provider", None) == sc_id
+                or (isinstance(item, BaseException) and _obs.provider_of_error(item) == sc_id)
+                for item in items
+            )
+        ):
+            return True
+    return False
+
+
+def _error_is_pending_metering(error: BaseException) -> bool:
+    pe = getattr(error, "error", None)
+    if getattr(pe, "provider", None) != ProviderName.SCRAPECREATORS.value:
+        return False
+    details = getattr(pe, "details", None)
+    if not isinstance(details, dict):
+        return False
+    return bool(
+        details.get("billing_gap") in {"missing", "malformed"}
+        or details.get("dispatch_phase") == "post_send"
+    )
+
+
+def _response_is_pending_metering(resp: SearchResponse | FetchResponse) -> bool:
+    if resp.provider != ProviderName.SCRAPECREATORS.value:
+        return False
+    gap = resp.usage_gap
+    if isinstance(gap, dict) and gap.get("reason") in {
+        "missing-credits-charged",
+        "malformed-credits-charged",
+    }:
+        return True
+    meta = resp.usage.metadata if resp.usage is not None else None
+    return isinstance(meta, dict) and (
+        meta.get("pending_settlement") is True or meta.get("metering_gap") is True
+    )
+
+
+def _retry_count_of_waterfall(wf: Sequence[Any]) -> int:
+    counts = Counter(item.provider for item in wf if getattr(item, "provider", None))
+    return sum(count - 1 for count in counts.values() if count > 1)
+
+
+def _usage_billing_attributes(resp: SearchResponse | FetchResponse) -> dict[str, object]:
+    usage = resp.usage
+    if usage is None:
+        return {}
+    ta = TraceAttribute
+    out: dict[str, object] = {ta.NATIVE_UNITS: str(usage.units)}
+    if usage.unit_kind is not None:
+        out[ta.UNIT_KIND] = usage.unit_kind.value
+    if usage.cost_source is not None:
+        out[ta.COST_ESTIMATED] = usage.cost_source is CostSource.ESTIMATED
+    if usage.cost_usd is not None:
+        out[ta.BILLED] = usage.cost_usd > 0
+        out[ta.COST_USD] = str(usage.cost_usd)
+    elif usage.unit_kind is UnitKind.CREDIT:
+        out[ta.BILLED] = usage.units > 0
+    return out
+
+
 def _response_billing_attributes(resp: SearchResponse | FetchResponse) -> dict[str, object]:
     ta = TraceAttribute
+    retries = _retry_count_of_waterfall(resp.waterfall)
+    extra: dict[str, object] = {ta.RETRY_COUNT: retries} if retries > 0 else {}
+    if _response_is_pending_metering(resp):
+        return {**extra, ta.PENDING_METERING: True}
     if resp.cache and resp.cache.cached:
-        return {ta.BILLED: False, ta.COST_USD: "0"}
+        cached_attrs: dict[str, object] = {**extra, ta.BILLED: False, ta.COST_USD: "0"}
+        if resp.usage is not None and resp.usage.unit_kind is not None:
+            cached_attrs[ta.NATIVE_UNITS] = str(resp.usage.units)
+            cached_attrs[ta.UNIT_KIND] = resp.usage.unit_kind.value
+        return cached_attrs
     wf = resp.waterfall
     known = [i.cost_usd for i in wf if i.cost_usd is not None]
     if known and all(i.cost_usd is not None or i.status != "success" for i in wf):
-        return {ta.BILLED: (t := sum(known, Decimal("0"))) > 0, ta.COST_USD: str(t)}
-    return {ta.BILLED: True} if any(c > 0 for c in known) else {}
+        base: dict[str, object] = {
+            **extra,
+            ta.BILLED: (t := sum(known, Decimal("0"))) > 0,
+            ta.COST_USD: str(t),
+        }
+        usage_attrs = _usage_billing_attributes(resp)
+        for key in (ta.NATIVE_UNITS, ta.UNIT_KIND, ta.COST_ESTIMATED):
+            if key in usage_attrs:
+                base[key] = usage_attrs[key]
+        return base
+    if any(c > 0 for c in known):
+        return {**extra, ta.BILLED: True}
+    return {**extra, **_usage_billing_attributes(resp)}
 
 
 def _operation_name(request: SearchRequest | FetchRequest) -> TraceOperation:
@@ -263,16 +355,21 @@ def _annotate_root_error(
     prev = _ROOT_BILLING.get()
     if billing is not None or prev is None or prev[0] is not error:
         _ROOT_BILLING.set((error, b))
+    sc_error = (
+        prov == ProviderName.SCRAPECREATORS.value
+        or _error_targets_scrapecreators(error)
+        or (request is not None and _request_disables_content_capture(request))
+    )
+    if sc_error:
+        _obs.suppress_payload_capture()
     raw: dict[str, object] = {ta.ERROR_TYPE: error_type_of(error), ta.PROVIDER: prov, ta.BILLED: b}
     raw[ta.ERROR_REASON], raw[ta.COST_USD] = _obs.error_reason_of(error, provider=prov), cost
+    if _error_is_pending_metering(error):
+        raw[ta.PENDING_METERING] = True
     attrs: dict[str, object] = {k: v for k, v in raw.items() if v is not None}
     if request is not None:
         attrs.update(_request_attributes(request))
-        if (
-            _should_project_payload(obs)
-            and not _request_disables_content_capture(request)
-            and prov != ProviderName.SCRAPECREATORS.value
-        ):
+        if _should_project_payload(obs) and not sc_error:
             s = isinstance(request, SearchRequest)
             k, v = (ta.REQUEST_QUERY, request.query) if s else (ta.REQUEST_URL, str(request.url))
             attrs.update({k: v, **_opt_attrs(request)})
@@ -314,6 +411,8 @@ def _annotate_cache_miss_root(
         attributes[TraceAttribute.CACHE_MODE] = mode
     if (reason := sanitize_cache_code(getattr(error, "reason", None))) is not None:
         attributes[TraceAttribute.CACHE_BYPASS_REASON] = reason
+    if _request_disables_content_capture(request):
+        _obs.suppress_payload_capture()
     if (
         _should_project_payload(observability)
         and cache_hit_tier != "bypass"
@@ -447,11 +546,12 @@ def _annotate_search_root(
         **_cache_root_attributes(response, request),
         **_response_billing_attributes(response),
     }
-    if (
-        _should_project_payload(observability)
-        and not _request_disables_content_capture(request)
-        and not _response_targets_scrapecreators(response)
-    ):
+    suppress = _request_disables_content_capture(request) or _response_targets_scrapecreators(
+        response
+    )
+    if suppress:
+        _obs.suppress_payload_capture()
+    if _should_project_payload(observability) and not suppress:
         output_dict: dict[str, object] = {
             "kind": "search_results",
             "query": response.query,
@@ -479,11 +579,12 @@ def _annotate_fetch_root(
         **_cache_root_attributes(response, request),
         **_response_billing_attributes(response),
     }
-    if (
-        _should_project_payload(observability)
-        and not _request_disables_content_capture(request)
-        and not _response_targets_scrapecreators(response)
-    ):
+    suppress = _request_disables_content_capture(request) or _response_targets_scrapecreators(
+        response
+    )
+    if suppress:
+        _obs.suppress_payload_capture()
+    if _should_project_payload(observability) and not suppress:
         document = response.document
         output_dict: dict[str, object] = {
             "kind": "fetch_document",

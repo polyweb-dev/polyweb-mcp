@@ -36,8 +36,11 @@ function operationRows(usage: ProjectUsage, order: ProjectOrder | undefined, met
         key: row.operation,
         label: usageOperationLabel(row.operation),
         free: meta !== undefined && meta.free && !meta.unreported,
-        costEstimated: meta?.estimated ?? false,
-        creditsRecorded: meta?.creditsRecorded ?? false,
+        costEstimated: row.costEstimated || (meta?.estimated ?? false),
+        creditsRecorded: (meta?.creditsRecorded ?? false) || row.zeroCreditCalls > 0,
+        zeroCreditCalls: row.zeroCreditCalls,
+        unknownCreditCalls: row.unknownCreditCalls,
+        retryCount: row.retryCount,
       }
     }),
     (row) => metricValue(row, metric), (row) => row.label,

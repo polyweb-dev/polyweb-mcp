@@ -3,7 +3,8 @@
  * ever see validated ids, parsed timestamps, and finite durations.
  */
 
-import type { CacheHitTier, CacheMode, CacheVolatilityTier } from "@/shared/lib/cacheProvenance"
+import type { UnitKind } from "@/shared/api/units"
+import type { CacheHitTier, CacheMode, CacheOrigin, CacheVolatilityTier } from "@/shared/lib/cacheProvenance"
 
 export type TraceOperation = "search" | "fetch"
 export type TraceOutcome = "success" | "partial" | "error"
@@ -58,9 +59,15 @@ export interface TraceSummary extends TraceCacheFields {
   error: TraceError | null
   billed: boolean | null
   costUsd: string | null
+  nativeUnits?: number | null
+  unitKind?: UnitKind | null
+  costEstimated?: boolean
+  retryCount?: number
+  pendingMetering?: boolean
   routing: TraceRouting | null
   providerOptions: Record<string, unknown> | null
   actor: TraceActor
+  cacheOrigin?: CacheOrigin
   cacheTtlRemainingSeconds?: number
   cacheSavingsUsd?: number
   cacheBypassReason?: string

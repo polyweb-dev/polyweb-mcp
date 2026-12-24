@@ -13,6 +13,9 @@ export interface UsageRollupRow extends UsageFigures {
   free?: boolean
   costEstimated?: boolean
   creditsRecorded?: boolean
+  zeroCreditCalls?: number
+  unknownCreditCalls?: number
+  retryCount?: number
   cache?: { hits: number; misses: number; savedUsd: number }
 }
 
@@ -30,13 +33,35 @@ function renderCostCell(row: UsageRollupRow) {
     )
   }
   if (row.free) return <td className={NUM}>{formatCallCost(0)}</td>
+  if ((row.zeroCreditCalls ?? 0) > 0 && (row.unknownCreditCalls ?? 0) === 0) {
+    return <td className={NUM}>$0.00</td>
+  }
   return <td className={NUM}><span className="text-[var(--muted)]">—</span></td>
+}
+
+function renderCreditsCell(row: UsageRollupRow) {
+  const unknown = row.unknownCreditCalls ?? 0
+  if (unknown > 0 && row.credits === 0) {
+    return <td className={NUM} title="Credit charge unknown or pending metering"><span className="text-[var(--muted)]">Unknown</span></td>
+  }
+  if (unknown > 0 && row.credits > 0) {
+    return (
+      <td className={NUM} title={`${unknown} call(s) with unknown or pending credit charge`}>
+        {formatMetric(row.credits, "credits")} <span className="text-[11px] text-[var(--muted)]">(+{unknown}?)</span>
+      </td>
+    )
+  }
+  const hasZero = row.creditsRecorded || (row.zeroCreditCalls ?? 0) > 0
+  return <td className={NUM}>{dash(formatMetric(row.credits, "credits"), row.credits === 0 && !hasZero)}</td>
 }
 
 /** Operation or day rollups with an inline share bar of the active metric; per-day rows add cache columns. */
 export function UsageRollupTable({ heading, rows, metric }: { heading: string; rows: readonly UsageRollupRow[]; metric: UsageMetric }) {
   const withCache = rows.some((row) => row.cache !== undefined)
-  const withCredits = rows.some((row) => row.credits > 0)
+  const withCredits = rows.some(
+    (row) => row.credits > 0 || row.creditsRecorded || (row.zeroCreditCalls ?? 0) > 0 || (row.unknownCreditCalls ?? 0) > 0,
+  )
+  const withRetries = rows.some((row) => (row.retryCount ?? 0) > 0)
   const total = rows.reduce((sum, row) => sum + metricValue(row, metric), 0)
   const columns: UsageColumn[] = [
     { label: heading }, { label: "Share" }, { label: "Calls", numeric: true },
@@ -44,6 +69,7 @@ export function UsageRollupTable({ heading, rows, metric }: { heading: string; r
     { label: "Cost", numeric: true },
     ...(withCache ? [{ label: "Avoided", numeric: true, hint: "Spend the cache avoided, estimated from catalog prices" }] : []),
     ...(withCredits ? [{ label: "Provider credits", numeric: true }] : []),
+    ...(withRetries ? [{ label: "Retries", numeric: true }] : []),
   ]
   return renderUsageTable({
     label: "Usage breakdown",
@@ -64,7 +90,8 @@ export function UsageRollupTable({ heading, rows, metric }: { heading: string; r
           )}
           {renderCostCell(row)}
           {withCache && <td className={`${NUM} text-[var(--accent-seafoam)]`}>{dash(formatCacheSavingsUsd(cache.savedUsd), cache.savedUsd === 0)}</td>}
-          {withCredits && <td className={NUM}>{dash(formatMetric(row.credits, "credits"), row.credits === 0 && !row.creditsRecorded)}</td>}
+          {withCredits && renderCreditsCell(row)}
+          {withRetries && <td className={NUM}>{dash((row.retryCount ?? 0).toLocaleString("en-US"), (row.retryCount ?? 0) === 0)}</td>}
         </tr>
       )
     }),

@@ -13,6 +13,8 @@ export interface UsageAmounts {
   /** At least one call ran on a free (keyless) allowance. */
   free: boolean
   unreportedCost: boolean
+  /** At least one credit-billed call had an unknown/pending credit charge. */
+  unknownCredits: boolean
   /** Part of the dollar amount is estimated from the catalog price. */
   estimated: boolean
 }
@@ -38,7 +40,7 @@ const OPERATION_ORDER: Readonly<Record<string, number>> = { search: 0, fetch: 1 
 function emptyAmounts(): UsageAmounts {
   return {
     calls: 0, usd: null, requests: null, credits: null, other: null,
-    free: false, unreportedCost: false, estimated: false,
+    free: false, unreportedCost: false, unknownCredits: false, estimated: false,
   }
 }
 
@@ -46,11 +48,21 @@ function add(current: number | null, units: number): number {
   return (current ?? 0) + units
 }
 
+function isFreeTotal(total: ProjectUsageTotal, knownFree: boolean): boolean {
+  if (knownFree || total.unitKind === "FREE") return true
+  return total.costUsd === 0 && total.unpricedCount === 0 && total.provider !== "scrapecreators"
+}
+
+function isUnknownCreditTotal(total: ProjectUsageTotal, free: boolean): boolean {
+  return !free && total.unitKind === "CREDIT" && total.totalUnits === 0 && total.unpricedCount > 0
+}
+
 /** Add the USD cost of one ledger total; a free row is never counted as unpriced. */
 function accumulateCost(amounts: UsageAmounts, total: ProjectUsageTotal, knownFree: boolean): void {
   const free = knownFree || total.unitKind === "FREE"
-  if (free || (total.costUsd === 0 && total.unpricedCount === 0)) amounts.free = true
+  if (isFreeTotal(total, knownFree)) amounts.free = true
   if (total.unpricedCount > 0 && !free) amounts.unreportedCost = true
+  if (isUnknownCreditTotal(total, free)) amounts.unknownCredits = true
   if (total.costUsd === null) return
   // Ledger costs arrive as numbers, so remove binary addition noise from every running sum.
   amounts.usd = Number(add(amounts.usd, total.costUsd).toPrecision(15))
@@ -121,12 +133,15 @@ interface UsageAmount {
   estimated: boolean
 }
 
+function isZeroFreeUsd(amounts: UsageAmounts, value: number | null): boolean {
+  return (value === null || value === 0) && amounts.free && !amounts.unreportedCost
+}
+
 /** The cell amount of one unit column; a dash when the row recorded none. */
 export function usageAmount(amounts: UsageAmounts, column: UsageAmountColumn): UsageAmount {
   const value = amounts[column]
-  if (column === "usd" && (value === null || value === 0) && amounts.free && !amounts.unreportedCost) {
-    return { text: formatCallCost(0), estimated: false }
-  }
+  if (column === "usd" && isZeroFreeUsd(amounts, value)) return { text: formatCallCost(0), estimated: false }
+  if (column === "credits" && value === 0 && amounts.unknownCredits) return { text: "Unknown", estimated: false }
   if (value === null) return { text: "—", estimated: false }
   if (column !== "usd") return { text: value.toLocaleString("en-US", AMOUNT_FORMAT), estimated: false }
   // Ledger values arrive as numbers, so remove binary addition noise before display.

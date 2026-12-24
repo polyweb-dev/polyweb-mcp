@@ -38,15 +38,27 @@ function renderMix(title: string, segments: readonly Segment[]): ReactNode {
  */
 export function UsageMixBars({ summary, cache }: { summary: UsageSummary; cache: CacheMetricsSnapshot }) {
   const saved = cache.estimatedSavingsUsd
-  const spend: Segment[] = [
-    { label: "Paid upstream", value: summary.costUsd, display: formatMetric(summary.costUsd, "cost"), tone: "var(--signal-ink)" },
-    { label: "Avoided by cache", value: saved, display: formatMetric(saved, "cost"), tone: "var(--accent-seafoam)" },
-  ]
+  const upstreamSaved = cache.upstreamSavingsUsd ?? 0
+  const localSaved = cache.localSavingsUsd ?? Math.max(0, saved - upstreamSaved)
+  const spend: Segment[] = upstreamSaved > 0
+    ? [
+        { label: "Paid upstream", value: summary.costUsd, display: formatMetric(summary.costUsd, "cost"), tone: "var(--signal-ink)" },
+        { label: "Local cache saved", value: localSaved, display: formatMetric(localSaved, "cost"), tone: "var(--accent-seafoam)" },
+        { label: "Upstream cache saved", value: upstreamSaved, display: formatMetric(upstreamSaved, "cost"), tone: "var(--accent-cyan)" },
+      ]
+    : [
+        { label: "Paid upstream", value: summary.costUsd, display: formatMetric(summary.costUsd, "cost"), tone: "var(--signal-ink)" },
+        { label: "Avoided by cache", value: saved, display: formatMetric(saved, "cost"), tone: "var(--accent-seafoam)" },
+      ]
   const exact = tierSum(cache, ["exact", "url"])
   const semantic = tierSum(cache, ["semantic", "hybrid", "bm25"])
+  const upstream = cache.upstreamHits ?? tierSum(cache, ["upstream"])
   const traffic: Segment[] = [
     { label: "Exact cache (L1)", value: exact, display: exact.toLocaleString("en-US"), tone: "var(--accent-seafoam)" },
     { label: "Semantic cache (L2)", value: semantic, display: semantic.toLocaleString("en-US"), tone: "var(--accent-cyan)" },
+    ...(upstream > 0
+      ? [{ label: "Upstream cache", value: upstream, display: upstream.toLocaleString("en-US"), tone: "var(--accent-gold)" }]
+      : []),
     { label: "Live upstream", value: summary.calls, display: summary.calls.toLocaleString("en-US"), tone: "var(--signal-ink)" },
   ]
   return (

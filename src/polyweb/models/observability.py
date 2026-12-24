@@ -124,6 +124,11 @@ class TraceAttribute:
     ERROR_REASON: Final[str] = "polyweb.error.reason"
     BILLED: Final[str] = "polyweb.billing.billed"
     COST_USD: Final[str] = "polyweb.billing.cost_usd"
+    NATIVE_UNITS: Final[str] = "polyweb.billing.native_units"
+    UNIT_KIND: Final[str] = "polyweb.billing.unit_kind"
+    COST_ESTIMATED: Final[str] = "polyweb.billing.cost_estimated"
+    PENDING_METERING: Final[str] = "polyweb.billing.pending_metering"
+    RETRY_COUNT: Final[str] = "polyweb.execution.retry_count"
     HTTP_REQUEST_METHOD: Final[str] = "http.request.method"
     HTTP_ROUTE: Final[str] = "http.route"
     HTTP_RESPONSE_STATUS_CODE: Final[str] = "http.response.status_code"
@@ -415,6 +420,11 @@ class TraceSummary(_TraceCacheFields):
     error: TraceError | None = None
     billed: bool | None = None
     cost_usd: str | None = None
+    native_units: str | None = None
+    unit_kind: str | None = None
+    cost_estimated: bool | None = None
+    retry_count: int = Field(default=0, ge=0)
+    pending_metering: bool = False
     routing: TraceRequestedRouting | None = None
     provider_options: dict[str, Any] | None = None
     cache_savings_usd: str | None = None

@@ -28,8 +28,17 @@ describe("FetchErrorBanner", () => {
 
     expect(screen.getByText("Fetch Request Timed Out")).toBeInTheDocument()
     expect(
-      screen.getByText(/did not respond within 15 seconds/i)
+      screen.getByText(/did not respond within the timeout window/i)
     ).toBeInTheDocument()
+  })
+
+  it("renders project policy denial without mislabeling as bot-blocked", () => {
+    render(
+      <FetchErrorBanner error="ScrapeCreators multi-credit operations are disabled for this project. Enable them in Project Settings → Execution." />
+    )
+
+    expect(screen.getByText("Blocked by Project Policy")).toBeInTheDocument()
+    expect(screen.queryByText("Target Site Access Blocked")).not.toBeInTheDocument()
   })
 
   it("renders quota exhausted error state", () => {

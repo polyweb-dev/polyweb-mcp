@@ -35,6 +35,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
+from polyweb.models.contracts import UsageOperation
 from polyweb.models.provider_limits import (
     AuthMode,
     Confidence,
@@ -48,6 +49,7 @@ from polyweb.models.settlement import (
     SettlementState,
     SuspendedRouteRecord,
 )
+from polyweb.models.usage import PendingMeteringSummary
 from polyweb.persistence.limit_ledger import (
     SCRAPECREATORS_PROVIDER,
     _decimal,
@@ -1300,6 +1302,55 @@ async def read_scrapecreators_policy(
     )
 
 
+async def pending_metering_for_project(
+    session: AsyncSession,
+    *,
+    project_id: UUID,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    provider: str | None = None,
+) -> dict[tuple[str, UsageOperation], PendingMeteringSummary]:
+    """Summarize open reserved/pending dispatch settlements in one project usage window."""
+
+    stmt = select(
+        DispatchSettlementRow.provider,
+        DispatchSettlementRow.operation,
+        DispatchSettlementRow.reserved_native_text,
+        DispatchSettlementRow.reserved_micros,
+    ).where(
+        DispatchSettlementRow.project_id == str(project_id),
+        DispatchSettlementRow.state.in_(
+            (SettlementState.RESERVED.value, SettlementState.PENDING.value)
+        ),
+    )
+    if provider is not None:
+        stmt = stmt.where(DispatchSettlementRow.provider == provider)
+    if since is not None:
+        stmt = stmt.where(DispatchSettlementRow.created_at >= _timestamp(since))
+    if until is not None:
+        stmt = stmt.where(DispatchSettlementRow.created_at <= _timestamp(until))
+    rows = (await session.execute(stmt)).all()
+    acc: dict[tuple[str, UsageOperation], tuple[int, Decimal, int]] = {}
+    for row_provider, row_op, reserved_native_text, reserved_micros in rows:
+        try:
+            op = UsageOperation(str(row_op))
+        except ValueError:
+            continue
+        key = (str(row_provider), op)
+        prev_count, prev_credits, prev_micros = acc.get(key, (0, Decimal("0"), 0))
+        native = _decimal(reserved_native_text) or Decimal("0")
+        micros = max(0, int(reserved_micros or 0))
+        acc[key] = (prev_count + 1, prev_credits + native, prev_micros + micros)
+    return {
+        key: PendingMeteringSummary(
+            count=count,
+            reserved_credits=credits,
+            reserved_cost_usd=Decimal(micros) / Decimal("1000000"),
+        )
+        for key, (count, credits, micros) in acc.items()
+    }
+
+
 __all__ = [
     "DispatchSettlementRow",
     "ProviderRouteSuspensionRow",
@@ -1316,6 +1367,7 @@ __all__ = [
     "list_pending_settlements",
     "list_pending_settlements_sync",
     "mark_settlement_pending_sync",
+    "pending_metering_for_project",
     "read_scrapecreators_policy",
     "read_scrapecreators_policy_sync",
     "record_settlement_finalized_sync",

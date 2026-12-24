@@ -1,5 +1,6 @@
 /** HTTP client and wire decoders for project cache metrics, entries, purges, and cleanup endpoints. */
 import { requestJson } from "@/shared/api/client"
+import { parseCacheOrigin } from "@/shared/lib/cacheProvenance"
 import type { UsageWindow } from "@/shared/lib/usageWindow"
 import { asRecord, decodeList, decodeOne, readEnum, readFlag, readInt, readString, type JsonRecord } from "@/shared/api/decode"
 import {
@@ -57,20 +58,45 @@ function decodeBucket(raw: unknown): CacheTimeBucket | null {
   const r = asRecord(raw)
   const bucketStart = r ? readString(r, "bucket_start") : null
   if (r === null || bucketStart === null) return null
+  const upstreamHits = numOr(r, "upstream_hits")
   const hits = numOr(r, "exact_hits") + numOr(r, "semantic_hits") + numOr(r, "bm25_hits") +
-    numOr(r, "hybrid_hits") + numOr(r, "url_hits")
-  return { bucketStart, hits, misses: numOr(r, "misses"), savingsUsd: numOr(r, "savings_usd") }
+    numOr(r, "hybrid_hits") + numOr(r, "url_hits") + upstreamHits
+  const savingsUsd = numOr(r, "savings_usd")
+  const upstreamSavingsUsd = numOr(r, "upstream_savings_usd")
+  const localSavingsUsd = toFiniteNumber(r.local_savings_usd) ?? Math.max(0, savingsUsd - upstreamSavingsUsd)
+  return {
+    bucketStart, hits, upstreamHits, misses: numOr(r, "misses"),
+    savingsUsd, localSavingsUsd, upstreamSavingsUsd,
+  }
+}
+
+function decodeOriginMetrics(d: JsonRecord, totalHits: number, hitsByTier: Record<string, number>) {
+  const upstreamHits = toFiniteNumber(d.upstream_hits) ?? hitsByTier.upstream ?? 0
+  const localHits = toFiniteNumber(d.local_hits) ?? Math.max(0, totalHits - upstreamHits)
+  const estimatedSavingsUsd = numOr(d, "estimated_savings_usd")
+  const upstreamSavingsUsd = numOr(d, "upstream_savings_usd")
+  const localSavingsUsd = toFiniteNumber(d.local_savings_usd) ?? Math.max(0, estimatedSavingsUsd - upstreamSavingsUsd)
+  const avgHitLatencyMs = numOr(d, "avg_hit_latency_ms")
+  return {
+    localHits, upstreamHits, estimatedSavingsUsd, localSavingsUsd, upstreamSavingsUsd,
+    avgHitLatencyMs,
+    avgLocalHitLatencyMs: toFiniteNumber(d.avg_local_hit_latency_ms) ?? avgHitLatencyMs,
+    avgUpstreamHitLatencyMs: numOr(d, "avg_upstream_hit_latency_ms"),
+  }
 }
 
 function decodeMetricsRecord(raw: unknown): CacheMetricsSnapshot | null {
   const d = asRecord(raw)
   if (d === null || readString(d, "generated_at") === null || toFiniteNumber(d.total_lookups) === null) return null
+  const totalHits = numOr(d, "total_hits")
+  const hitsByTier = readNumMap(d, "hits_by_tier")
   return {
-    totalLookups: numOr(d, "total_lookups"), totalHits: numOr(d, "total_hits"),
+    totalLookups: numOr(d, "total_lookups"), totalHits,
     totalMisses: numOr(d, "total_misses"), totalBypasses: numOr(d, "total_bypasses"),
-    hitRate: numOr(d, "hit_rate"), hitsByTier: readNumMap(d, "hits_by_tier"),
-    estimatedSavingsUsd: numOr(d, "estimated_savings_usd"), quotaCallsAvoided: numOr(d, "quota_calls_avoided"),
-    avgHitLatencyMs: numOr(d, "avg_hit_latency_ms"), avgMissLatencyMs: numOr(d, "avg_miss_latency_ms"),
+    hitRate: numOr(d, "hit_rate"), hitsByTier,
+    ...decodeOriginMetrics(d, totalHits, hitsByTier),
+    quotaCallsAvoided: numOr(d, "quota_calls_avoided"),
+    avgMissLatencyMs: numOr(d, "avg_miss_latency_ms"),
     speedupFactor: toFiniteNumber(d.speedup_factor),
     storageEntries: numOr(d, "storage_entries"), storageBytes: numOr(d, "storage_bytes"),
     maxCacheBytes: numOr(d, "max_cache_bytes", 536_870_912),
@@ -93,6 +119,7 @@ function decodeEntryRecord(raw: unknown): CacheEntryRecord | null {
   if (!entryId || kind === null || label === null || category === null) return null
   return {
     entryId, kind, label, category, scope: strOr(r, "scope"), provider: strOr(r, "provider"),
+    origin: parseCacheOrigin(readString(r, "origin")) ?? "local",
     subCategory: readString(r, "sub_category"), pinned: readFlag(r, "pinned"),
     hitCount: numOr(r, "hit_count"), payloadBytes: numOr(r, "payload_bytes"), ageSeconds: numOr(r, "age_seconds"),
     cachedLimit: readInt(r, "cached_limit"), maxChars: readInt(r, "max_chars"),

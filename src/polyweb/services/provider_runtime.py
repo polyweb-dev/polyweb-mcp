@@ -953,7 +953,11 @@ async def suppress_capture_if_scrapecreators_eligible(
     operation = (
         UsageOperation.SEARCH if isinstance(request, SearchRequest) else UsageOperation.FETCH
     )
-    config = await effective_provider_config(repository, ProviderName.SCRAPECREATORS)
+    try:
+        config = await effective_provider_config(repository, ProviderName.SCRAPECREATORS)
+    except Exception:
+        suppress_payload_capture()
+        return
     if config.allows(operation):
         suppress_payload_capture()
 

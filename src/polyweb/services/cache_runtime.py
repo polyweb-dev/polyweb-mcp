@@ -27,7 +27,7 @@ from polyweb.models.cache import (
     ExactCacheEntry,
 )
 from polyweb.models.contracts import FetchRequest, SearchRequest
-from polyweb.models.provider_limits import AuthMode
+from polyweb.models.provider_limits import AuthMode, CRDPriceProfile
 from polyweb.persistence.storage import UsageBatchEntry
 from polyweb.services.cache_telemetry import CacheTelemetryBatcher
 from polyweb.services.cache_volatility import is_entry_fresh
@@ -203,7 +203,11 @@ def _fresh(e: ExactCacheEntry | DocumentCacheEntry, age: int | None, now: dateti
     )
 
 
-def estimate_response_cost_usd(response: _SResp | ct.FetchResponse) -> Decimal:
+def estimate_response_cost_usd(
+    response: _SResp | ct.FetchResponse,
+    *,
+    conversion_profile: CRDPriceProfile | None = None,
+) -> Decimal:
     try:
         if (
             isinstance(response, ct.FetchResponse)
@@ -219,10 +223,20 @@ def estimate_response_cost_usd(response: _SResp | ct.FetchResponse) -> Decimal:
                 unit_kind=ct.UnitKind.CREDIT,
                 observed_at=datetime.now(UTC),
             )
-            priced = usage_cost(synth, auth_mode=AuthMode.KEYED)
+            priced = usage_cost(
+                synth, auth_mode=AuthMode.KEYED, conversion_profile=conversion_profile
+            )
+        elif response.usage is not None and response.usage.cost_usd is not None:
+            return _nonneg_dec(response.usage.cost_usd)
         else:
             priced = (
-                usage_cost(response.usage, auth_mode=AuthMode.KEYED) if response.usage else None
+                usage_cost(
+                    response.usage,
+                    auth_mode=AuthMode.KEYED,
+                    conversion_profile=conversion_profile,
+                )
+                if response.usage
+                else None
             )
     except Exception:
         _LOGGER.warning("cache.estimate_cost_failed; defaulting to 0", exc_info=True)

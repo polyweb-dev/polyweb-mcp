@@ -206,4 +206,18 @@ describe("usageTotalsView", () => {
     expect(usageAmountText(view.total, "usd")).toBe("$0.007")
     expect(usageAmountTitle(view.total, "usd")).toBeUndefined()
   })
+
+  it("distinguishes confirmed 0 credits ($0.00, 0) from unknown credits (—, Unknown) and keyless Free", () => {
+    const view = usageTotalsView([
+      total({ provider: "scrapecreators", operation: "fetch", totalUnits: 0, eventCount: 1, unitKind: "CREDIT", costUsd: 0, costEstimated: false, unpricedCount: 0 }),
+      total({ provider: "scrapecreators", operation: "search", totalUnits: 0, eventCount: 1, unitKind: "CREDIT", costUsd: null, costEstimated: false, unpricedCount: 1 }),
+    ])
+    const searchRow = view.rows.find((row) => row.operation === "search")!
+    const fetchRow = view.rows.find((row) => row.operation === "fetch")!
+
+    expect(usageAmountText(fetchRow, "usd")).toBe("$0.00")
+    expect(usageAmountText(fetchRow, "credits")).toBe("0")
+    expect(usageAmountText(searchRow, "usd")).toBe("—")
+    expect(usageAmountText(searchRow, "credits")).toBe("Unknown")
+  })
 })

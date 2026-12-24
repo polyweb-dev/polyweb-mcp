@@ -127,4 +127,23 @@ describe("formatExecutionError", () => {
   ])("preserves descriptive $name messages", ({ error, expected }) => {
     expect(formatExecutionError(error, "Search failed", catalogNameOf)).toBe(expected);
   });
+
+  it("formats ScrapeCreators policy errors safely and scrubs inline secrets or balance tokens", () => {
+    const multiCredit = new ApiError(403, "policy_denied", {
+      detail: { provider: "scrapecreators", code: "multi_credit_disabled", message: "blocked" },
+    });
+    expect(formatExecutionError(multiCredit, "Search failed", catalogNameOf)).toMatch(
+      /ScrapeCreators multi-credit operations are disabled/i,
+    );
+
+    const leaky = new ApiError(
+      400,
+      "upstream rejected key sc_live_secret_token_99887766 creditCount=987654",
+      { detail: "upstream rejected key sc_live_secret_token_99887766 creditCount=987654" },
+    );
+    const formatted = formatExecutionError(leaky, "Search failed", catalogNameOf);
+    expect(formatted).not.toContain("sc_live_secret_token_99887766");
+    expect(formatted).not.toContain("987654");
+    expect(formatted).toContain("[redacted]");
+  });
 });

@@ -537,19 +537,51 @@ def _suppressed_trace_ids(spans: Sequence[ReadableSpan]) -> frozenset[int]:
 
 
 def _scrapecreators_trace_ids(spans: Sequence[ReadableSpan]) -> frozenset[str]:
-    sc_id = ProviderName.SCRAPECREATORS.value
     return frozenset(
-        format(span.context.trace_id, "032x")
-        for span in spans
-        if (span.attributes or {}).get(TraceAttribute.PROVIDER) == sc_id
+        format(span.context.trace_id, "032x") for span in spans if _span_suppresses_trace(span)
     )
+
+
+def _prior_suppressed_trace_ids(
+    connection: sqlite3.Connection, trace_ids: frozenset[str]
+) -> frozenset[str]:
+    """Return trace IDs already persisted with a suppressed/ScrapeCreators span."""
+
+    if not trace_ids:
+        return frozenset()
+    placeholders = ",".join("?" for _ in trace_ids)
+    rows = connection.execute(
+        "SELECT DISTINCT trace_id FROM trace_spans "
+        f"WHERE trace_id IN ({placeholders}) "
+        "AND (provider = ? OR attributes_json LIKE ?)",
+        (
+            *trace_ids,
+            ProviderName.SCRAPECREATORS.value,
+            f'%"{TraceAttribute.CAPTURE_PAYLOAD}":false%',
+        ),
+    ).fetchall()
+    return frozenset(str(r[0]) for r in rows)
+
+
+_SCRUB_ATTR_DROP = _CONTENT_ATTRIBUTES | frozenset({TraceAttribute.ERROR_REASON})
+
+
+def _scrub_row_dict(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **row,
+        "input_text": None,
+        "output_json": None,
+        "status_message": None,
+        "attributes_json": _scrub_attr_payloads(row["attributes_json"]),
+        "events_json": _scrub_event_payloads(row["events_json"]),
+    }
 
 
 def _scrub_attr_payloads(raw_attrs_json: str) -> str:
     attrs = json.loads(raw_attrs_json)
     if not isinstance(attrs, dict):
         return "{}"
-    safe = {str(k): v for k, v in attrs.items() if str(k) not in _CONTENT_ATTRIBUTES}
+    safe = {str(k): v for k, v in attrs.items() if str(k) not in _SCRUB_ATTR_DROP}
     return json.dumps(safe, separators=(",", ":"), allow_nan=False, default=str)
 
 
@@ -593,7 +625,7 @@ def _scrub_prior_trace_rows(
     if updates:
         connection.executemany(
             "UPDATE trace_spans SET input_text = NULL, output_json = NULL, "
-            "attributes_json = ?, events_json = ? WHERE span_id = ?",
+            "status_message = NULL, attributes_json = ?, events_json = ? WHERE span_id = ?",
             updates,
         )
 
@@ -603,9 +635,13 @@ def _write_rows_and_scrub(
     rows: Sequence[dict[str, Any]],
     scrub_traces: frozenset[str],
 ) -> None:
-    connection.executemany(_INSERT, rows)
-    if scrub_traces:
-        _scrub_prior_trace_rows(connection, scrub_traces, {r["span_id"] for r in rows})
+    incoming_traces = frozenset(str(r["trace_id"]) for r in rows)
+    prior_suppressed = _prior_suppressed_trace_ids(connection, incoming_traces)
+    effective_scrub = scrub_traces | prior_suppressed
+    final_rows = [_scrub_row_dict(r) if str(r["trace_id"]) in effective_scrub else r for r in rows]
+    connection.executemany(_INSERT, final_rows)
+    if effective_scrub:
+        _scrub_prior_trace_rows(connection, effective_scrub, {r["span_id"] for r in final_rows})
 
 
 class SQLiteSpanExporter(SpanExporter):
@@ -777,7 +813,7 @@ class SQLiteSpanExporter(SpanExporter):
         with self._lock:
             try:
                 conn = self._connection_locked()
-                if _write_rows is _DEFAULT_WRITE_ROWS and scrub_traces:
+                if _write_rows is _DEFAULT_WRITE_ROWS:
                     _write_rows_and_scrub(conn, rows, scrub_traces)
                     conn.commit()
                 else:

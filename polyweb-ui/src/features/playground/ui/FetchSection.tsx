@@ -1,3 +1,4 @@
+import type { RenderTraceDetails } from "../model/traceDetailsSlot"
 import type { PlaygroundController } from "../model/usePlaygroundController"
 import { FetchComposer } from "./FetchComposer"
 import { ErrorFixLinks } from "./ErrorFixLinks"
@@ -7,8 +8,13 @@ import { isNoProviderConfigured } from "./noProviderConfigured"
 import { ProviderSetupNotice } from "./ProviderSetupNotice"
 import { pinnedProviderName } from "./setupGuidance"
 
+interface FetchSectionProps {
+  controller: PlaygroundController
+  renderTraceDetails?: RenderTraceDetails
+}
+
 /** Fetch panel: fixed composer position, error banner, document. */
-export function FetchSection({ controller }: { controller: PlaygroundController }) {
+export function FetchSection({ controller, renderTraceDetails }: FetchSectionProps) {
   return (
     <>
       <div
@@ -36,6 +42,13 @@ export function FetchSection({ controller }: { controller: PlaygroundController 
           result={controller.activeFetch}
           copied={controller.copied}
           onCopy={controller.copyToClipboard}
+          renderTraceDetails={renderTraceDetails}
+          onLoadNextPage={
+            controller.activeFetch.providerMetadata?.nextCursor
+              ? (cursor) => void controller.handleLoadNextPage(cursor)
+              : undefined
+          }
+          nextPageDisabled={controller.isFetching || controller.isSearching || controller.scSubmitBlocked}
         />
       )}
     </>

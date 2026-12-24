@@ -1,4 +1,4 @@
-import { useEffect } from "react"
+import { useEffect, useMemo, useState } from "react"
 import type { FormEvent } from "react"
 import { providersForOperation } from "@/domains/providers"
 import type { ProjectProvider } from "@/domains/providers"
@@ -32,6 +32,23 @@ import type { PlaygroundMode } from "@/store/playgroundSlice"
 import { useResultPreview } from "./useResultPreview"
 import { createExecuteHandler } from "./playgroundExecuteAction"
 import { createFetchResultHandler } from "./playgroundFetchAction"
+import {
+  computeScrapeCreatorsCost,
+  createScrapeCreatorsDraft,
+  DEFAULT_SCRAPECREATORS_POLICY,
+  setDraftCacheMaxAge,
+  setDraftCursor,
+  setDraftFilter,
+  setDraftOperation,
+  setDraftPage,
+  setDraftPlatform,
+  setDraftResource,
+  syncDraftWithFetchUrl,
+  type ScrapeCreatorsCostSummary,
+  type ScrapeCreatorsDraft,
+  type ScrapeCreatorsFilterValue,
+  type ScrapeCreatorsPolicy,
+} from "./scrapecreatorsDraft"
 
 export type { PlaygroundMode }
 
@@ -53,6 +70,7 @@ export interface PlaygroundScope {
   retryProviders: () => void
   canSearch: boolean
   canFetch: boolean
+  scrapecreatorsPolicy?: ScrapeCreatorsPolicy
 }
 
 export interface PlaygroundController {
@@ -80,14 +98,28 @@ export interface PlaygroundController {
   fetchError: string | null
   selectedResultForPreview: SearchResult | null
   copied: boolean
+  scDraft: ScrapeCreatorsDraft
+  scPolicy: ScrapeCreatorsPolicy
+  scCost: ScrapeCreatorsCostSummary
+  scSubmitBlocked: boolean
   setQuery: (value: string) => void
   setFetchUrl: (value: string) => void
   setSelectedProviderId: (value: string) => void
   setResultCount: (value: number) => void
   setCacheMode: (value: CacheMode) => void
   setSelectedResultForPreview: (value: SearchResult | null) => void
+  setScPlatform: (platform: string) => void
+  setScResource: (resource: string) => void
+  setScFilter: (key: string, value: ScrapeCreatorsFilterValue | null) => void
+  setScCursor: (cursor: string) => void
+  setScPage: (page: string) => void
+  setScCacheMaxAge: (value: string) => void
+  setScRoutingMode: (mode: "require" | "prefer") => void
+  setScAllowFallback: (allow: boolean) => void
+  setScPaidOptInConfirmed: (confirmed: boolean) => void
   copyToClipboard: (text: string) => void
   handleExecute: (e?: FormEvent) => Promise<void>
+  handleLoadNextPage: (cursor: string) => Promise<void>
   switchMode: (next: PlaygroundMode) => void
   handleFetchResult: (result: SearchResult) => Promise<void>
 }
@@ -133,12 +165,58 @@ function usePlaygroundSliceFields() {
   }
 }
 
+/** Transient ScrapeCreators draft state kept local per Playground session. */
+function useScrapeCreatorsDraftState(
+  mode: PlaygroundMode,
+  fetchUrl: string,
+  selectedProviderId: string,
+  policy: ScrapeCreatorsPolicy,
+) {
+  const [rawDraft, setRawDraft] = useState<ScrapeCreatorsDraft>(() =>
+    createScrapeCreatorsDraft(mode, fetchUrl),
+  )
+  // Keep draft mode synchronized cleanly if permission fallback changed mode.
+  const scDraft = rawDraft.mode === mode ? rawDraft : setDraftOperation(rawDraft, mode, fetchUrl)
+  const scCost = useMemo(() => computeScrapeCreatorsCost(scDraft, policy), [scDraft, policy])
+  const scSubmitBlocked =
+    selectedProviderId === "scrapecreators" && scCost.requiresPaidOptIn && !scDraft.paidOptInConfirmed
+
+  return {
+    scDraft,
+    scCost,
+    scSubmitBlocked,
+    setRawDraft,
+    setScPlatform: (platform: string) => setRawDraft((prev) => setDraftPlatform(prev.mode === mode ? prev : setDraftOperation(prev, mode, fetchUrl), platform)),
+    setScResource: (resource: string) => setRawDraft((prev) => setDraftResource(prev.mode === mode ? prev : setDraftOperation(prev, mode, fetchUrl), resource)),
+    setScFilter: (key: string, value: ScrapeCreatorsFilterValue | null) =>
+      setRawDraft((prev) => setDraftFilter(prev.mode === mode ? prev : setDraftOperation(prev, mode, fetchUrl), key, value)),
+    setScCursor: (cursor: string) => setRawDraft((prev) => setDraftCursor(prev, cursor)),
+    setScPage: (page: string) => setRawDraft((prev) => setDraftPage(prev, page)),
+    setScCacheMaxAge: (value: string) => setRawDraft((prev) => setDraftCacheMaxAge(prev, value)),
+    setScRoutingMode: (routingMode: "require" | "prefer") =>
+      setRawDraft((prev) => ({ ...prev, routingMode })),
+    setScAllowFallback: (allowFallback: boolean) =>
+      setRawDraft((prev) => ({ ...prev, allowFallback })),
+    setScPaidOptInConfirmed: (paidOptInConfirmed: boolean) =>
+      setRawDraft((prev) => ({ ...prev, paidOptInConfirmed })),
+  }
+}
+
+function shouldResetProviderForMode(
+  next: PlaygroundMode,
+  selectedProviderId: string,
+  providers: readonly ProjectProvider[],
+): boolean {
+  if (next === "fetch" && selectedProviderId === "all") return true
+  if (selectedProviderId === "auto" || selectedProviderId === "all") return false
+  return !providersForOperation(providers, next).some((provider) => provider.id === selectedProviderId)
+}
+
 /**
  * Interaction coordination for the project search/fetch playground. Composer
  * drafts, view mode, request options, latest results, and execution status are
- * Redux state of the project store (persisted); only inspector/clipboard
- * presentation state stays local. The picker offers the providers whose
- * project `effective_operations` hold the mode. Rendering lives in ui/.
+ * Redux state of the project store (persisted); only inspector/clipboard and
+ * transient ScrapeCreators option drafts stay local.
  */
 export function usePlaygroundController(scope: PlaygroundScope): PlaygroundController {
   const { providers, providersLoading } = scope
@@ -147,100 +225,66 @@ export function usePlaygroundController(scope: PlaygroundScope): PlaygroundContr
   const sliceFields = usePlaygroundSliceFields()
   const fields = { ...sliceFields, mode: resolveMode(sliceFields.mode, scope) }
   const preview = useResultPreview()
-  const { setSelectedResultForPreview } = preview
-
+  const scPolicy = scope.scrapecreatorsPolicy ?? DEFAULT_SCRAPECREATORS_POLICY
   const eligibleProviders = scope.orderedProviders?.[fields.mode] ?? providersForOperation(providers, fields.mode)
+  const selectedProviderId = resolveEffectiveProviderId(fields.selectedProviderId, eligibleProviders)
 
-  const effectiveSelectedProviderId = resolveEffectiveProviderId(
-    fields.selectedProviderId,
-    eligibleProviders
-  )
-  const isSelectionStale = effectiveSelectedProviderId !== fields.selectedProviderId
-
-  // The project view arrives asynchronously and a persisted provider can lose
-  // its binding between sessions: rewrite the stored choice once the view has
-  // settled so a reload cannot resurrect an ineligible id. Display already
-  // falls back.
   useEffect(() => {
-    if (!providersLoading && isSelectionStale) {
+    if (!providersLoading && selectedProviderId !== fields.selectedProviderId) {
       dispatch(setSelectedProviderIdAction("auto"))
     }
-  }, [dispatch, isSelectionStale, providersLoading])
+  }, [dispatch, fields.selectedProviderId, providersLoading, selectedProviderId])
 
-  const setQuery = (value: string) => dispatch(setQueryAction(value))
-  const setFetchUrl = (value: string) => dispatch(setFetchUrlAction(value))
-  const setSelectedProviderId = (value: string) =>
+  const sc = useScrapeCreatorsDraftState(fields.mode, fields.fetchUrl, selectedProviderId, scPolicy)
+  const setSelectedProviderId = (value: string) => {
     dispatch(setSelectedProviderIdAction(value))
-  const setResultCount = (value: number) => dispatch(setResultCountAction(value))
-  const setCacheMode = (value: CacheMode) => dispatch(setCacheModeAction(value))
-
-  const handleExecute = createExecuteHandler({
-    mode: fields.mode,
-    query: fields.query,
-    fetchUrl: fields.fetchUrl,
-    selectedProviderId: effectiveSelectedProviderId,
-    resultCount: fields.resultCount,
-    cacheMode: fields.cacheMode,
-    eligibleProviders,
-    runSearch,
-    runFetch,
-    showResult: setSelectedResultForPreview,
+    sc.setRawDraft((prev) => ({ ...prev, paidOptInConfirmed: false }))
+  }
+  const setFetchUrl = (value: string) => {
+    dispatch(setFetchUrlAction(value))
+    if (fields.mode === "fetch") {
+      sc.setRawDraft((prev) => syncDraftWithFetchUrl(prev.mode === "fetch" ? prev : createScrapeCreatorsDraft("fetch", value), value))
+    }
+  }
+  const execute = createExecuteHandler({
+    mode: fields.mode, query: fields.query, fetchUrl: fields.fetchUrl, selectedProviderId,
+    resultCount: fields.resultCount, cacheMode: fields.cacheMode, eligibleProviders,
+    scrapecreators: { draft: sc.scDraft, cost: sc.scCost, submitBlocked: sc.scSubmitBlocked },
+    runSearch, runFetch, showResult: preview.setSelectedResultForPreview,
   })
-
   const switchMode = (next: PlaygroundMode) => {
     if (next === "search" ? !scope.canSearch : !scope.canFetch) return
-    const selectionLostForNextMode =
-      effectiveSelectedProviderId !== "auto" &&
-      effectiveSelectedProviderId !== "all" &&
-      !providersForOperation(providers, next).some(
-        (provider) => provider.id === effectiveSelectedProviderId
-      )
-    if (next === "fetch" && effectiveSelectedProviderId === "all") {
-      setSelectedProviderId("auto")
-    } else if (selectionLostForNextMode) {
-      setSelectedProviderId("auto")
-    }
+    if (shouldResetProviderForMode(next, selectedProviderId, providers)) setSelectedProviderId("auto")
+    sc.setRawDraft((prev) => setDraftOperation(prev, next, fields.fetchUrl))
     dispatch(setModeAction(next))
-    setSelectedResultForPreview(null)
+    preview.setSelectedResultForPreview(null)
   }
-
   const fetchResult = createFetchResultHandler({
-    selectedProviderId: effectiveSelectedProviderId,
-    cacheMode: fields.cacheMode,
-    providers,
-    isSearching: fields.isSearching,
-    isFetching: fields.isFetching,
-    runFetch,
-    setSelectedProviderId,
-    setFetchUrl,
-    switchMode,
+    selectedProviderId, cacheMode: fields.cacheMode, providers, isSearching: fields.isSearching,
+    isFetching: fields.isFetching, runFetch, setSelectedProviderId, setFetchUrl, switchMode,
     isEligibleForFetch: (provider) => provider.effectiveOperations.includes("fetch"),
   })
-  const handleFetchResult = async (result: SearchResult) => {
-    if (scope.canFetch) await fetchResult(result)
-  }
 
   return {
     ...fields,
-    projectId: scope.projectId,
-    eligibleProviders,
+    projectId: scope.projectId, eligibleProviders, selectedProviderId,
     noProviderForMode: scope.providersReady && eligibleProviders.length === 0,
-    providersError: scope.providersError,
-    retryProviders: scope.retryProviders,
-    canSearch: scope.canSearch,
-    canFetch: scope.canFetch,
-    selectedProviderId: effectiveSelectedProviderId,
-    selectedResultForPreview: preview.selectedResultForPreview,
-    copied: preview.copied,
-    setQuery,
-    setFetchUrl,
-    setSelectedProviderId,
-    setResultCount,
-    setCacheMode,
-    setSelectedResultForPreview,
-    copyToClipboard: preview.copyToClipboard,
-    handleExecute,
+    providersError: scope.providersError, retryProviders: scope.retryProviders,
+    canSearch: scope.canSearch, canFetch: scope.canFetch,
+    selectedResultForPreview: preview.selectedResultForPreview, copied: preview.copied,
+    scDraft: sc.scDraft, scPolicy, scCost: sc.scCost, scSubmitBlocked: sc.scSubmitBlocked,
+    setQuery: (value) => dispatch(setQueryAction(value)),
+    setFetchUrl, setSelectedProviderId,
+    setResultCount: (value) => dispatch(setResultCountAction(value)),
+    setCacheMode: (value) => dispatch(setCacheModeAction(value)),
+    setSelectedResultForPreview: preview.setSelectedResultForPreview,
+    setScPlatform: sc.setScPlatform, setScResource: sc.setScResource, setScFilter: sc.setScFilter,
+    setScCursor: sc.setScCursor, setScPage: sc.setScPage, setScCacheMaxAge: sc.setScCacheMaxAge,
+    setScRoutingMode: sc.setScRoutingMode, setScAllowFallback: sc.setScAllowFallback,
+    setScPaidOptInConfirmed: sc.setScPaidOptInConfirmed, copyToClipboard: preview.copyToClipboard,
+    handleExecute: (e) => execute(e),
+    handleLoadNextPage: async (cursor) => { sc.setScCursor(cursor); await execute(undefined, cursor) },
     switchMode,
-    handleFetchResult,
+    handleFetchResult: async (result) => { if (scope.canFetch) await fetchResult(result) },
   }
 }

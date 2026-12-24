@@ -111,8 +111,10 @@ describe("FetchResult", () => {
         result={fetchResponse({
           document: { ...fetchResponse().document, title: longUrl, url: longUrl },
           executionTimeMs: 9,
+          costUnitKind: "FREE",
+          costUsd: 0,
           cache: {
-            cached: true, tier: "url", ageSeconds: 240, ttlSeconds: 3600, ttlRemainingSeconds: 3360,
+            cached: true, tier: "url", origin: "local", ageSeconds: 240, ttlSeconds: 3600, ttlRemainingSeconds: 3360,
             category: "semi_static", cachedItemCount: 1, liveItemCount: 0, estimatedSavingsUsd: 0.005,
           },
         })}
@@ -133,6 +135,7 @@ describe("FetchResult", () => {
     expect(screen.getByText("Semi-static")).toBeInTheDocument()
     expect(screen.queryByText("semi_static")).toBeNull()
     expect(screen.getByText("$0.0050")).toBeInTheDocument()
+    expect(screen.queryByText("Charge")).toBeNull()
     expect(screen.getByText("9 ms")).toHaveClass("text-[var(--accent-seafoam)]")
 
     render(
@@ -150,5 +153,54 @@ describe("FetchResult", () => {
     expect(liveValue).not.toHaveClass("border")
     expect(liveValue).not.toHaveClass("text-[11px]")
     expect(screen.getAllByText("Semi-static")).toHaveLength(1)
+  })
+
+  it("shows ScrapeCreators route, credits/pending charge, continuation, structured metadata, and View details popup", async () => {
+    const user = userEvent.setup()
+    const onLoadNextPage = vi.fn()
+    const renderTraceDetails = vi.fn((req) => (
+      <div role="dialog" aria-label="Trace detail">
+        <span>trace {req.traceId}</span>
+        <button type="button" onClick={req.onClose}>Close</button>
+      </div>
+    ))
+    const traceId = "c".repeat(32)
+    render(
+      <FetchResult
+        result={fetchResponse({
+          providerId: "scrapecreators",
+          document: {
+            ...fetchResponse().document,
+            providerId: "scrapecreators",
+            providerName: "scrapecreators",
+            metadata: { author: "@creator", likes: 420, api_key: "sc_live_hidden_00000000" },
+          },
+          costEstimateCredits: 0,
+          costUnitKind: "CREDIT",
+          costUsd: 0,
+          costSource: "reported",
+          retryCount: 1,
+          traceId,
+          providerMetadata: { platform: "instagram", resource: "comments", nextCursor: "cur-2", hasMore: true },
+          cache: { cached: true, tier: "upstream", origin: "upstream", cachedItemCount: 1, liveItemCount: 0, estimatedSavingsUsd: 0.00188 },
+        })}
+        copied={false}
+        onCopy={() => {}}
+        renderTraceDetails={renderTraceDetails}
+        onLoadNextPage={onLoadNextPage}
+      />
+    )
+    expect(screen.getByText("Instagram · Comments")).toBeInTheDocument()
+    expect(screen.getByText("0 credits ($0.00)")).toBeInTheDocument()
+    expect(screen.getByText("Upstream cache")).toBeInTheDocument()
+    expect(screen.getByText("Upstream")).toBeInTheDocument()
+    expect(screen.getByText("@creator")).toBeInTheDocument()
+    expect(screen.queryByText(/sc_live_hidden/)).toBeNull()
+
+    await user.click(screen.getByRole("button", { name: "Load next page" }))
+    expect(onLoadNextPage).toHaveBeenCalledWith("cur-2")
+
+    await user.click(screen.getByRole("button", { name: "View details" }))
+    expect(screen.getByText(`trace ${traceId}`)).toBeInTheDocument()
   })
 })
