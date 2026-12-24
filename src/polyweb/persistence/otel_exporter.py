@@ -522,21 +522,24 @@ def _capture_decision(span: ReadableSpan) -> bool:
     return attributes.get(TraceAttribute.CAPTURE_PAYLOAD) is True
 
 
+def _span_is_scrapecreators(span: ReadableSpan) -> bool:
+    attributes = span.attributes or {}
+    provider = attributes.get(TraceAttribute.PROVIDER)
+    return isinstance(provider, str) and provider == ProviderName.SCRAPECREATORS.value
+
+
 def _span_suppresses_trace(span: ReadableSpan) -> bool:
     """Return whether ``span`` mandates metadata-only storage for its entire trace."""
 
     attributes = span.attributes or {}
-    provider = attributes.get(TraceAttribute.PROVIDER)
-    return attributes.get(TraceAttribute.CAPTURE_PAYLOAD) is False or (
-        isinstance(provider, str) and provider == ProviderName.SCRAPECREATORS.value
-    )
+    return attributes.get(TraceAttribute.CAPTURE_PAYLOAD) is False or _span_is_scrapecreators(span)
 
 
 def _suppressed_trace_ids(spans: Sequence[ReadableSpan]) -> frozenset[int]:
     return frozenset(span.context.trace_id for span in spans if _span_suppresses_trace(span))
 
 
-def _scrapecreators_trace_ids(spans: Sequence[ReadableSpan]) -> frozenset[str]:
+def _scrub_trace_ids(spans: Sequence[ReadableSpan]) -> frozenset[str]:
     return frozenset(
         format(span.context.trace_id, "032x") for span in spans if _span_suppresses_trace(span)
     )
@@ -544,14 +547,14 @@ def _scrapecreators_trace_ids(spans: Sequence[ReadableSpan]) -> frozenset[str]:
 
 def _prior_suppressed_trace_ids(
     connection: sqlite3.Connection, trace_ids: frozenset[str]
-) -> frozenset[str]:
-    """Return trace IDs already persisted with a suppressed/ScrapeCreators span."""
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Return trace IDs already persisted with a metadata-only or ScrapeCreators span."""
 
     if not trace_ids:
-        return frozenset()
+        return frozenset(), frozenset()
     placeholders = ",".join("?" for _ in trace_ids)
     rows = connection.execute(
-        "SELECT DISTINCT trace_id FROM trace_spans "
+        "SELECT DISTINCT trace_id, provider FROM trace_spans "
         f"WHERE trace_id IN ({placeholders}) "
         "AND (provider = ? OR attributes_json LIKE ?)",
         (
@@ -560,18 +563,20 @@ def _prior_suppressed_trace_ids(
             f'%"{TraceAttribute.CAPTURE_PAYLOAD}":false%',
         ),
     ).fetchall()
-    return frozenset(str(r[0]) for r in rows)
+    payload_ids = frozenset(str(r[0]) for r in rows)
+    sc_ids = frozenset(str(r[0]) for r in rows if r[1] == ProviderName.SCRAPECREATORS.value)
+    return payload_ids, sc_ids
 
 
 _SCRUB_ATTR_DROP = _CONTENT_ATTRIBUTES | frozenset({TraceAttribute.ERROR_REASON})
 
 
-def _scrub_row_dict(row: dict[str, Any]) -> dict[str, Any]:
+def _scrub_row_dict(row: dict[str, Any], *, drop_status_message: bool) -> dict[str, Any]:
     return {
         **row,
         "input_text": None,
         "output_json": None,
-        "status_message": None,
+        "status_message": None if drop_status_message else row["status_message"],
         "attributes_json": _scrub_attr_payloads(row["attributes_json"]),
         "events_json": _scrub_event_payloads(row["events_json"]),
     }
@@ -605,7 +610,10 @@ def _scrub_event_payloads(raw_events_json: str) -> str:
 
 
 def _scrub_prior_trace_rows(
-    connection: sqlite3.Connection, trace_ids: frozenset[str], written_span_ids: set[str]
+    connection: sqlite3.Connection,
+    trace_ids: frozenset[str],
+    sc_trace_ids: frozenset[str],
+    written_span_ids: set[str],
 ) -> None:
     """Scrub sibling spans already persisted in an earlier batch for a suppressed trace."""
 
@@ -613,19 +621,24 @@ def _scrub_prior_trace_rows(
         return
     placeholders = ",".join("?" for _ in trace_ids)
     prior = connection.execute(
-        "SELECT span_id, attributes_json, events_json FROM trace_spans "
+        "SELECT span_id, trace_id, status_message, attributes_json, events_json FROM trace_spans "
         f"WHERE trace_id IN ({placeholders})",
         tuple(trace_ids),
     ).fetchall()
     updates = [
-        (_scrub_attr_payloads(attrs_json), _scrub_event_payloads(events_json), span_id)
-        for span_id, attrs_json, events_json in prior
+        (
+            None if str(tid) in sc_trace_ids else status_msg,
+            _scrub_attr_payloads(attrs_json),
+            _scrub_event_payloads(events_json),
+            span_id,
+        )
+        for span_id, tid, status_msg, attrs_json, events_json in prior
         if span_id not in written_span_ids
     ]
     if updates:
         connection.executemany(
             "UPDATE trace_spans SET input_text = NULL, output_json = NULL, "
-            "status_message = NULL, attributes_json = ?, events_json = ? WHERE span_id = ?",
+            "status_message = ?, attributes_json = ?, events_json = ? WHERE span_id = ?",
             updates,
         )
 
@@ -636,12 +649,23 @@ def _write_rows_and_scrub(
     scrub_traces: frozenset[str],
 ) -> None:
     incoming_traces = frozenset(str(r["trace_id"]) for r in rows)
-    prior_suppressed = _prior_suppressed_trace_ids(connection, incoming_traces)
-    effective_scrub = scrub_traces | prior_suppressed
-    final_rows = [_scrub_row_dict(r) if str(r["trace_id"]) in effective_scrub else r for r in rows]
+    incoming_sc = frozenset(
+        str(r["trace_id"]) for r in rows if r.get("provider") == ProviderName.SCRAPECREATORS.value
+    )
+    prior_payload, prior_sc = _prior_suppressed_trace_ids(connection, incoming_traces)
+    effective_payload = scrub_traces | incoming_sc | prior_payload
+    effective_sc = incoming_sc | prior_sc
+    final_rows = [
+        _scrub_row_dict(r, drop_status_message=str(r["trace_id"]) in effective_sc)
+        if str(r["trace_id"]) in effective_payload
+        else r
+        for r in rows
+    ]
     connection.executemany(_INSERT, final_rows)
-    if effective_scrub:
-        _scrub_prior_trace_rows(connection, effective_scrub, {r["span_id"] for r in final_rows})
+    if effective_payload:
+        _scrub_prior_trace_rows(
+            connection, effective_payload, effective_sc, {r["span_id"] for r in final_rows}
+        )
 
 
 class SQLiteSpanExporter(SpanExporter):
@@ -723,7 +747,7 @@ class SQLiteSpanExporter(SpanExporter):
                 logger.warning("trace export skipped %d unattributed span(s)", skipped)
             if not rows:
                 return SpanExportResult.SUCCESS
-            self._persist_rows(rows, scrub_traces=_scrapecreators_trace_ids(spans))
+            self._persist_rows(rows, scrub_traces=_scrub_trace_ids(spans))
         except Exception as error:
             logger.warning(
                 "trace export failed for %d span(s): %s",
@@ -743,7 +767,7 @@ class SQLiteSpanExporter(SpanExporter):
             executor = active_fast_executor(self._database)
             if executor is not None:
                 try:
-                    scrub_traces = _scrapecreators_trace_ids(spans)
+                    scrub_traces = _scrub_trace_ids(spans)
 
                     def _render_and_write(conn: sqlite3.Connection) -> int:
                         rows, skipped = self._render_rows(spans)

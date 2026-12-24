@@ -30,7 +30,7 @@ export function fetchBody(projectId: string, request: FetchRequest): BackendFetc
   return {
     project_id: projectId,
     url: request.url.trim(),
-    max_chars: request.maxChars ?? null,
+    max_chars: null,
     routing: {
       mode,
       providers: request.providerId ? [toBackendId(request.providerId)] : [],

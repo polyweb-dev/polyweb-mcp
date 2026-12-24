@@ -80,6 +80,7 @@ async function runPlaygroundSearch(
   isFanout: boolean,
   scExtras: ScRequestExtras | null,
 ): Promise<void> {
+  const { resultCount } = deps
   const trimmedQuery = deps.query.trim()
   if (!trimmedQuery) return
   const providerIds = resolveSearchProviderIds(selectedProvider, isFanout, deps.eligibleProviders)
@@ -90,7 +91,7 @@ async function runPlaygroundSearch(
     query: trimmedQuery,
     ...(providerIds ? { providerIds } : {}),
     fanout: isFanout,
-    maxResults: deps.resultCount,
+    maxResults: resultCount,
     timeoutMs: scExtras?.timeoutMs ?? (isFanout ? 15000 : 5000),
     ...scOverrides,
     ...cacheModeOverride(deps.cacheMode),
