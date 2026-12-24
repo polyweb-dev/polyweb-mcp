@@ -18,7 +18,12 @@ from pydantic import (
     model_validator,
 )
 
-from polyweb.models.cache import CacheMode, ItemCacheInfo, ResponseCacheInfo
+from polyweb.models.cache import (
+    CacheMode,
+    ItemCacheInfo,
+    ResponseCacheInfo,
+    UpstreamCacheObservation,
+)
 from polyweb.models.provider_access import ALL_BITS
 from polyweb.models.provider_names import ProviderName
 from polyweb.models.provider_options import FetchProviderOptions, SearchProviderOptions
@@ -292,6 +297,7 @@ class FetchResponse(ContractModel):
     document: FetchedDocument
     usage: "UsageEvent | None" = None
     usage_gap: dict[str, Any] | None = Field(default=None, exclude=True)
+    upstream_cache: UpstreamCacheObservation | None = Field(default=None, exclude=True)
     waterfall: list[ProviderTraceItem] = Field(default_factory=list)
     provider_metadata: dict[str, Any] | None = None
     cache: ResponseCacheInfo | None = None

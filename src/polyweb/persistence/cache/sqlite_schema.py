@@ -31,6 +31,7 @@ _TABLE_STATEMENTS: Final[tuple[str, ...]] = (
         payload_bytes INTEGER NOT NULL,
         category TEXT NOT NULL DEFAULT 'semi_static',
         sub_category TEXT,
+        origin TEXT NOT NULL DEFAULT 'local',
         pinned INTEGER NOT NULL DEFAULT 0,
         entry_version INTEGER NOT NULL DEFAULT 1 CHECK (entry_version >= 1),
         created_at INTEGER NOT NULL,
@@ -60,6 +61,7 @@ _TABLE_STATEMENTS: Final[tuple[str, ...]] = (
         etag TEXT,
         category TEXT NOT NULL DEFAULT 'semi_static',
         sub_category TEXT,
+        origin TEXT NOT NULL DEFAULT 'local',
         pinned INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL,
@@ -91,6 +93,7 @@ _TABLE_STATEMENTS: Final[tuple[str, ...]] = (
         provider TEXT,
         tier TEXT NOT NULL,
         hit INTEGER NOT NULL,
+        origin TEXT,
         bypass_reason TEXT,
         category TEXT,
         lookup_ms REAL NOT NULL,
@@ -148,6 +151,21 @@ def _validate_existing_schema_version(conn: sqlite3.Connection) -> None:
         )
 
 
+_ORIGIN_COLUMN_SPECS: Final[tuple[tuple[str, str], ...]] = (
+    ("exact_search_cache", "TEXT NOT NULL DEFAULT 'local'"),
+    ("document_fetch_cache", "TEXT NOT NULL DEFAULT 'local'"),
+    ("cache_events", "TEXT"),
+)
+
+
+def _ensure_origin_columns(conn: sqlite3.Connection) -> None:
+    """Add additive ``origin`` columns idempotently to pre-existing v1 cache databases."""
+    for table, col_def in _ORIGIN_COLUMN_SPECS:
+        existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if "origin" not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN origin {col_def}")
+
+
 def _init_cache_schema_on_connection(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA busy_timeout = 5000")
     _validate_existing_schema_version(conn)
@@ -156,6 +174,7 @@ def _init_cache_schema_on_connection(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA temp_store = MEMORY")
     for statement in _TABLE_STATEMENTS:
         conn.execute(statement)
+    _ensure_origin_columns(conn)
     for index_name, table_name, columns in _INDEX_SPECS:
         conn.execute(f"CREATE INDEX IF NOT EXISTS {index_name} ON {table_name}({columns})")
     conn.execute(

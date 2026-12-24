@@ -49,6 +49,7 @@ from polyweb.models.projects import (
     validate_scrapecreators_execution_controls,
     validate_strict_optional_bool,
     validate_strict_positive_credit_cap,
+    validate_strict_scrapecreators_fetch_ttl,
 )
 
 #: Namespace of the typed system/project settings document.
@@ -257,6 +258,8 @@ class SystemExecutionDefaults(ContractModel):
     scrapecreators_max_credits_per_call: int = Field(default=1, ge=1, le=100)
     scrapecreators_multi_credit_enabled: bool = False
     scrapecreators_paid_transcript_enabled: bool = False
+    scrapecreators_upstream_cache_enabled: bool = False
+    scrapecreators_fetch_cache_ttl_seconds: int = Field(default=604_800, ge=0, le=2_592_000)
 
     @field_validator("scrapecreators_max_credits_per_call", mode="before")
     @classmethod
@@ -272,6 +275,16 @@ class SystemExecutionDefaults(ContractModel):
     @classmethod
     def _validate_sc_paid_transcript(cls, value: object) -> object:
         return validate_strict_optional_bool(value, "scrapecreators_paid_transcript_enabled")
+
+    @field_validator("scrapecreators_upstream_cache_enabled", mode="before")
+    @classmethod
+    def _validate_sc_upstream_cache(cls, value: object) -> object:
+        return validate_strict_optional_bool(value, "scrapecreators_upstream_cache_enabled")
+
+    @field_validator("scrapecreators_fetch_cache_ttl_seconds", mode="before")
+    @classmethod
+    def _validate_sc_fetch_ttl(cls, value: object) -> object:
+        return validate_strict_scrapecreators_fetch_ttl(value)
 
     @model_validator(mode="after")
     def _validate_threshold_order(self) -> SystemExecutionDefaults:
@@ -376,6 +389,14 @@ _EXEC_CACHE_DESCRIPTIONS: Final[dict[str, str]] = {
     ),
     "scrapecreators_paid_transcript_enabled": (
         "Whether paid AI ScrapeCreators transcription routes are enabled (requires bounded cap)."
+    ),
+    "scrapecreators_upstream_cache_enabled": (
+        "Admin opt-in to send ScrapeCreators upstream cache_max_age freshness buckets on "
+        "supported Fetch routes."
+    ),
+    "scrapecreators_fetch_cache_ttl_seconds": (
+        "Extended Fetch cache TTL ceiling (0..30 days) for ScrapeCreators routes only; "
+        "does not change unrelated providers' fetch_cache_ttl_seconds."
     ),
 }
 
@@ -817,6 +838,13 @@ def resolve_cache_policy(
         ),
         cache_ttl_evergreen_seconds=_override(
             syse.cache_ttl_evergreen_seconds, prje.cache_ttl_evergreen_seconds
+        ),
+        scrapecreators_upstream_cache_enabled=_override(
+            syse.scrapecreators_upstream_cache_enabled, prje.scrapecreators_upstream_cache_enabled
+        ),
+        scrapecreators_fetch_cache_ttl_seconds=_override(
+            syse.scrapecreators_fetch_cache_ttl_seconds,
+            prje.scrapecreators_fetch_cache_ttl_seconds,
         ),
         **_overlay_cm(system.cache.model_dump(), project, project_id),
     )

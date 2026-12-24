@@ -19,6 +19,11 @@ from polyweb.models.cache import (
 )
 from polyweb.models.contracts import SearchRequest, SearchResponse
 from polyweb.models.provider_options import FirecrawlSource, SearchProviderOptions
+from polyweb.services.scrapecreators_cache import (
+    SCRAPECREATORS_SEARCH_MAX_TTL_SECONDS,
+    request_uses_scrapecreators,
+    scrapecreators_search_recency_tier,
+)
 
 
 def _word_set(spec: str) -> frozenset[str]:
@@ -228,6 +233,10 @@ def _provider_recency_tier(options: SearchProviderOptions | None) -> CacheVolati
     tiers.extend(tier for value in raw_ranges if (tier := _parse_time_range(value)) is not None)
     if (numeric_tier := _numeric_recency_tier(options)) is not None:
         tiers.append(numeric_tier)
+    if (sc_tier := scrapecreators_search_recency_tier(options.scrapecreators)) is not None:
+        if sc_tier is CacheVolatilityTier.REALTIME:
+            return CacheVolatilityTier.REALTIME
+        tiers.append(sc_tier)
     if options.tavily is not None and options.tavily.topic == "finance":
         tiers.append(CacheVolatilityTier.DYNAMIC)
     return min(tiers, key=_TIER_RANK.__getitem__, default=None)
@@ -285,6 +294,8 @@ def resolve_search_ttl(
     """Resolve search TTL with REALTIME=0, time_range tightening, and optional max-age clamp."""
     effective_tier = resolve_search_tier(category, time_range=time_range, request=request)
     ttl = ttl_for_volatility(effective_tier, policy)
+    if request is not None and request_uses_scrapecreators(request):
+        ttl = min(ttl, SCRAPECREATORS_SEARCH_MAX_TTL_SECONDS)
     return ttl if caller_max_age_seconds is None else min(ttl, max(0, caller_max_age_seconds))
 
 

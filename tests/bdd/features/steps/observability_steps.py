@@ -85,6 +85,7 @@ _LIST_ITEM_KEYS = {
     "routing",
     "provider_options",
     "cache_hit_tier",
+    "cache_origin",
     "cached_at",
     "cache_age_seconds",
     "cache_category",

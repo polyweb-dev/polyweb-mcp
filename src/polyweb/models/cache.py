@@ -43,8 +43,24 @@ class CacheHitTier(StrEnum):
     BM25 = "bm25"
     HYBRID = "hybrid"
     URL = "url"
+    UPSTREAM = "upstream"
     MISS = "miss"
     BYPASS = "bypass"
+
+
+class CacheOrigin(StrEnum):
+    LOCAL = "local"
+    UPSTREAM = "upstream"
+
+
+class UpstreamCacheObservation(_CacheBaseModel):
+    """Internal upstream shared-cache observation attached by an adapter (never serialized)."""
+
+    cached: bool = False
+    cached_at_raw: str | None = None
+    cached_at_malformed: bool = False
+    credits_charged: int | None = Field(default=None, ge=0)
+    estimated_live_credits: int | None = Field(default=None, ge=0)
 
 
 class CacheScope(StrEnum):
@@ -98,6 +114,7 @@ class ClassifierBackendKind(StrEnum):
 
 class _CacheProvenanceBase(_CacheBaseModel):
     cached: bool
+    origin: CacheOrigin | None = None
     cached_at: AwareDatetime | None = None
     age_seconds: int | None = Field(default=None, ge=0)
     category: CacheVolatilityTier | None = None
@@ -136,6 +153,8 @@ class EffectiveCachePolicy(_CacheBaseModel):
     cache_rerank_threshold: float = Field(default=0.90, ge=0.5, le=0.99)
     cache_ttl_dynamic_seconds: int = Field(default=180, ge=0, le=86400)
     cache_ttl_evergreen_seconds: int = Field(default=604800, ge=0, le=2592000)
+    scrapecreators_upstream_cache_enabled: bool = False
+    scrapecreators_fetch_cache_ttl_seconds: int = Field(default=604_800, ge=0, le=2_592_000)
     backend: CacheBackendKind = CacheBackendKind.SQLITE
     qdrant_url: str | None = None
     qdrant_collection: str = "polyweb_semantic_cache"
@@ -205,6 +224,7 @@ class _StoredCacheEntryBase(_CacheEntryMetaBase):
     account_id: UUID
     payload_json: str
     category: CacheVolatilityTier = CacheVolatilityTier.SEMI_STATIC
+    origin: CacheOrigin = CacheOrigin.LOCAL
     pinned: bool = False
     hit_count: int = Field(default=0, ge=0)
     estimated_unit_cost_usd: Decimal = Field(default=Decimal("0"), ge=0)
@@ -260,6 +280,7 @@ class CacheEventRecord(_CacheBaseModel):
     provider: str | None = None
     tier: CacheHitTier
     hit: bool
+    origin: CacheOrigin | None = None
     bypass_reason: str | None = None
     category: CacheVolatilityTier | None = None
     lookup_ms: float = Field(default=0.0, ge=0.0)
@@ -286,6 +307,7 @@ class CacheEntrySummary(_CacheEntryMetaBase):
     kind: str
     label: str
     category: CacheVolatilityTier
+    origin: CacheOrigin = CacheOrigin.LOCAL
     pinned: bool
     hit_count: int = Field(ge=0)
     age_seconds: int = Field(ge=0)
@@ -311,6 +333,7 @@ class CacheTimeBucket(_CacheBaseModel):
     bm25_hits: int = Field(default=0, ge=0)
     hybrid_hits: int = Field(default=0, ge=0)
     url_hits: int = Field(default=0, ge=0)
+    upstream_hits: int = Field(default=0, ge=0)
     misses: int = Field(default=0, ge=0)
     bypasses: int = Field(default=0, ge=0)
     hit_rate: float = Field(default=0.0, ge=0.0, le=1.0)

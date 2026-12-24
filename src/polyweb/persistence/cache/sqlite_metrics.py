@@ -18,7 +18,7 @@ _MIN_SQLITE_INT: Final[int] = -(1 << 63)
 _MAX_SQLITE_INT: Final[int] = (1 << 63) - 1
 _MIN_EPOCH: Final[int] = -62_135_596_800
 _MAX_EPOCH: Final[int] = 253_402_300_799
-_HIT_TIERS: Final[tuple[str, ...]] = ("bm25", "exact", "hybrid", "semantic", "url")
+_HIT_TIERS: Final[tuple[str, ...]] = ("bm25", "exact", "hybrid", "semantic", "upstream", "url")
 _HIT_SQL: Final[str] = f"hit = 1 AND tier IN ({', '.join(f'{t!r}' for t in _HIT_TIERS)})"
 _MISS_SQL: Final[str] = "hit = 0 AND tier != 'bypass'"
 _BYPASS_SQL: Final[str] = "hit = 0 AND tier = 'bypass'"
@@ -201,7 +201,9 @@ def _event_summary(
     where, params = win
     lat_sql = (
         f"SELECT AVG(CASE WHEN {_HIT_SQL} AND lookup_ms >= 0.0 AND lookup_ms < 9e999 "
-        "THEN lookup_ms END), "
+        "THEN CASE WHEN tier = 'upstream' THEN "
+        "CASE WHEN upstream_ms >= 0.0 AND upstream_ms < 9e999 THEN lookup_ms + upstream_ms END "
+        "ELSE lookup_ms END END), "
         f"AVG(CASE WHEN {_MISS_SQL} AND upstream_ms >= 0.0 AND upstream_ms < 9e999 "
         "THEN upstream_ms END), "
         f"AVG(CASE WHEN ({_HIT_SQL} OR hit = 0) AND lookup_ms >= 0.0 AND lookup_ms < 9e999 "

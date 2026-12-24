@@ -52,6 +52,7 @@ from polyweb.adapters._scrapecreators_support import (
 from polyweb.adapters.base import ProviderAdapter
 from polyweb.infrastructure.observability import suppress_payload_capture
 from polyweb.infrastructure.resilience import ProviderOperationError, ResilientRunner
+from polyweb.models.cache import UpstreamCacheObservation
 from polyweb.models.contracts import (
     CostEstimate,
     FetchRequest,
@@ -444,11 +445,19 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
             billing=parsed.billing,
             now=now,
         )
+        upstream_cache = UpstreamCacheObservation(
+            cached=parsed.billing.upstream_cached,
+            cached_at_raw=parsed.billing.cached_at,
+            cached_at_malformed=parsed.billing.cached_at_malformed,
+            credits_charged=parsed.billing.credits_charged,
+            estimated_live_credits=wire.max_credits,
+        )
         response = FetchResponse(
             provider=self.name,
             document=normalized.document,
             usage=usage,
             usage_gap=usage_gap,
+            upstream_cache=upstream_cache,
             provider_metadata=dict(normalized.provider_metadata),
         )
         if accepted_quota is not None:

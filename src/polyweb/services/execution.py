@@ -1759,6 +1759,28 @@ class ExecutionService:
             prefetched_leg=candidate.prefetched_leg,
         )
 
+    async def verify_candidate_policy(
+        self,
+        context: ProjectContext,
+        leg: _Leg,
+        request: SearchRequest | FetchRequest,
+        operation: UsageOperation,
+    ) -> None:
+        """Verify local ScrapeCreators policy and route suspension before cache reads."""
+        if leg.provider != SCRAPECREATORS_PROVIDER:
+            return
+        async with self._repository.session() as session:
+            await begin_read_snapshot(session)
+            await enforce_scrapecreators_dispatch(
+                session,
+                account_id=self._account_id,
+                project_id=context.project_id,
+                credential_id=leg.credential.credential_id,
+                request=request,
+                plan=scrapecreators_route_plan(request),
+                operation=_limit_operation(operation),
+            )
+
     async def _single(
         self,
         request: SearchRequest | FetchRequest,
