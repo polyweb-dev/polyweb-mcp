@@ -466,6 +466,11 @@ describe("ProjectSettingsPage ScrapeCreators admin controls", () => {
     // Restoring cap to 15 and adjusting cache controls succeeds with exact payload
     await user.clear(capInput)
     await user.type(capInput, "15")
+    // Turning multi-credit off automatically clears paid transcription (never unbounded)
+    await user.click(multiSwitch)
+    expect(paidSwitch).not.toBeChecked()
+    await user.click(multiSwitch)
+    await user.click(paidSwitch)
     await user.click(screen.getByRole("switch", { name: "ScrapeCreators upstream cache reads" }))
     const ttlInput = screen.getByRole("spinbutton", { name: "ScrapeCreators fetch cache lifetime (seconds)" })
     await user.clear(ttlInput)

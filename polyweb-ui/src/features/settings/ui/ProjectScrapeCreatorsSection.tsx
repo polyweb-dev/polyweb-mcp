@@ -40,6 +40,45 @@ function rowExtraProps(field: SettingsField, draft: ProjectSettingsController["d
   }
 }
 
+function clearPaidIfActive(
+  byId: ReadonlyMap<string, SettingsField>,
+  controller: ProjectSettingsController,
+) {
+  const paidField = byId.get(SC_PAID_TRANSCRIPT_ID)
+  if (paidField !== undefined && controlValue(controller.draft, paidField) === true) {
+    controller.setValue(paidField, false)
+  }
+}
+
+interface RowsProps {
+  rows: readonly SettingsField[]
+  controller: ProjectSettingsController
+  meta: RowMeta
+  onFieldChange: (field: SettingsField, value: SettingsValue) => void
+  onInherit: (field: SettingsField) => void
+}
+
+function renderScrapeCreatorsRows({ rows, controller, meta, onFieldChange, onInherit }: RowsProps) {
+  return (
+    <div className="fs-panel divide-y divide-[var(--hairline)]">
+      {rows.map((field) => (
+        <SettingsFieldRow
+          key={field.id}
+          field={field}
+          draft={controller.draft}
+          editable
+          pending={controller.pending}
+          generation={controller.generation}
+          {...rowExtraProps(field, controller.draft, meta)}
+          onChange={onFieldChange}
+          onInherit={onInherit}
+          onValidity={controller.setValidity}
+        />
+      ))}
+    </div>
+  )
+}
+
 /**
  * Admin-only ScrapeCreators project cost and cache controls.
  *
@@ -72,41 +111,17 @@ export function ProjectScrapeCreatorsSection({
 
   if (costRows.length === 0 && cacheRows.length === 0) return null
 
-  const clearPaidIfActive = () => {
-    const paidField = byId.get(SC_PAID_TRANSCRIPT_ID)
-    if (paidField !== undefined && controlValue(controller.draft, paidField) === true) {
-      controller.setValue(paidField, false)
+  const onFieldChange = (field: SettingsField, value: SettingsValue) => {
+    controller.setValue(field, value)
+    if (field.id === SC_MULTI_CREDIT_ID && value === false) clearPaidIfActive(byId, controller)
+  }
+
+  const onInherit = (field: SettingsField) => {
+    controller.inherit(field)
+    if (field.id === SC_MULTI_CREDIT_ID && field.systemDefault === false) {
+      clearPaidIfActive(byId, controller)
     }
   }
-
-  const handleFieldChange = (field: SettingsField, value: SettingsValue) => {
-    controller.setValue(field, value)
-    if (field.id === SC_MULTI_CREDIT_ID && value === false) clearPaidIfActive()
-  }
-
-  const handleInherit = (field: SettingsField) => {
-    controller.inherit(field)
-    if (field.id === SC_MULTI_CREDIT_ID && field.systemDefault === false) clearPaidIfActive()
-  }
-
-  const renderRows = (rows: readonly SettingsField[]) => (
-    <div className="fs-panel divide-y divide-[var(--hairline)]">
-      {rows.map((field) => (
-        <SettingsFieldRow
-          key={field.id}
-          field={field}
-          draft={controller.draft}
-          editable
-          pending={controller.pending}
-          generation={controller.generation}
-          {...rowExtraProps(field, controller.draft, meta)}
-          onChange={handleFieldChange}
-          onInherit={handleInherit}
-          onValidity={controller.setValidity}
-        />
-      ))}
-    </div>
-  )
 
   return (
     <div className="space-y-6">
@@ -115,7 +130,7 @@ export function ProjectScrapeCreatorsSection({
           title="ScrapeCreators cost controls"
           description="Admin-only credit ceiling and opt-in guards for multi-credit routes and paid AI transcription. Provider-wide concurrency is installation-owned."
         >
-          {renderRows(costRows)}
+          {renderScrapeCreatorsRows({ rows: costRows, controller, meta, onFieldChange, onInherit })}
         </Section>
       )}
       {cacheRows.length > 0 && (
@@ -123,7 +138,7 @@ export function ProjectScrapeCreatorsSection({
           title="ScrapeCreators cache controls"
           description="Admin opt-in for ScrapeCreators upstream cache reads and extended Fetch TTL; unrelated providers keep their own Fetch TTL."
         >
-          {renderRows(cacheRows)}
+          {renderScrapeCreatorsRows({ rows: cacheRows, controller, meta, onFieldChange, onInherit })}
         </Section>
       )}
     </div>
