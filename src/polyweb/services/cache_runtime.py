@@ -176,7 +176,7 @@ class OpHooks[RespT]:
     flight_key: Callable[[], str]
     miss_context: Callable[[FlightOutcome[RespT] | None], MissContext]
     prepare_lookup: Callable[[], Awaitable[None]] | None = None
-    can_write: Callable[[], bool] | None = None
+    current_context: Callable[[], CallContext] | None = None
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -447,12 +447,18 @@ async def guarded_lookup[RespT](
     *,
     observability: _Obs | None = None,
     prepare_fn: Callable[[], Awaitable[None]] | None = None,
+    current_ctx: Callable[[], CallContext] | None = None,
 ) -> tuple[RespT, HitMeta] | None:
     """Run optional fail-closed prep then ``lookup_fn`` inside ``CACHE_LOOKUP``."""
     obs, ta = observability or current_observability(), om.TraceAttribute
     with obs.span(om.TraceSpanName.CACHE_LOOKUP, attributes={ta.OPERATION: ctx.operation}) as span:
         if prepare_fn is not None:
             await prepare_fn()
+            if current_ctx is not None:
+                ctx = current_ctx()
+        if not ctx.decision.allow_read:
+            span.set_attributes({ta.CACHE_HIT_TIER: CacheHitTier.BYPASS.value})
+            return None
         t0 = time.perf_counter()
         try:
             hit = await asyncio.wait_for(lookup_fn(), timeout=ctx.lookup_timeout_s)
@@ -554,8 +560,7 @@ async def _run_miss[RespT](c: CallContext, hooks: OpHooks[RespT], d: _Deps, ms: 
             _emit_non_hit(c, CacheHitTier.MISS, tel, hooks.miss_context(out), out, ms, bp)
         return out
 
-    allow_coalesce = c.decision.allow_write if hooks.can_write is None else hooks.can_write()
-    if coalescer is not None and allow_coalesce:
+    if coalescer is not None and c.decision.allow_write:
         k = json.dumps([c.operation, str(c.project_id), hooks.flight_key()], separators=(",", ":"))
         o, is_f = await coalescer.do(k, _flight)
     else:
@@ -602,8 +607,17 @@ async def orchestrate_cached_call[RespT](
         return await _handle_bypass(ctx, hooks, tel)
     t0 = time.perf_counter()
     hit = await guarded_lookup(
-        ctx, hooks.lookup, observability=obs, prepare_fn=hooks.prepare_lookup
+        ctx,
+        hooks.lookup,
+        observability=obs,
+        prepare_fn=hooks.prepare_lookup,
+        current_ctx=hooks.current_context,
     )
+    if hooks.current_context is not None:
+        ctx = hooks.current_context()
+        dec = ctx.decision
+    if not dec.allow_read:
+        return await _handle_bypass(ctx, hooks, tel)
     if hit is not None:
         _emit_hit(ctx, hit[1], (coalescer, tel, obs))
         return hooks.finish_hit(hit)

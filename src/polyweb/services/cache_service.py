@@ -242,6 +242,40 @@ def _read_scopes(c: _Call[Any]) -> tuple[str, ...]:
     return tuple(dict.fromkeys((*scopes, project)))
 
 
+async def _prepare_replan(
+    mode: cm.CacheMode,
+    c: _Call[Any],
+    prep: Callable[[], Awaitable[str]] | None,
+    *,
+    is_search: bool,
+) -> Callable[[], Awaitable[None]] | None:
+    if prep is None:
+        return None
+
+    async def _run() -> None:
+        pk = await prep()
+        ctx = c.ctx
+        planned, icls = (
+            _search_plan(c.req, ctx.policy, ctx.account_id, ctx.attribution, pk, ctx.now, c.obs)
+            if is_search
+            else _fetch_plan(c.req, ctx.policy, ctx.account_id, ctx.attribution, pk, ctx.now, c.obs)
+        )
+        c.ctx = replace(planned.ctx, started_monotonic=ctx.started_monotonic)
+        c.k1, c.k2, c.wkey, c.icls, c.provider_key = (
+            planned.k1,
+            planned.k2,
+            planned.wkey,
+            icls,
+            pk,
+        )
+
+    if c.ctx.decision.allow_read:
+        return _run
+    if mode is cm.CacheMode.CACHED or c.ctx.decision.allow_write:
+        await _run()
+    return None
+
+
 def _refine_search(ic: _Cls | None, q: _SReq, rs: _SResp, pol: _Pol, now: datetime) -> _Cls | None:
     if ic is None:
         return None
@@ -491,9 +525,8 @@ class CacheService:
         prepare_provider_key: Callable[[], Awaitable[str]] | None = None,
     ) -> _SResp:
         now_utc, obs = _utc(now or self._clock()), self._observability or oi.current_observability()
-        if prepare_provider_key is not None:
-            provider_key = await prepare_provider_key()
         c, _ = _search_plan(request, policy, account_id, attribution, provider_key, now_utc, obs)
+        prep = await _prepare_replan(request.cache_mode, c, prepare_provider_key, is_search=True)
         hooks = rt.OpHooks(
             lambda: self._lookup_search(c),
             lambda: _timed_up(
@@ -507,7 +540,8 @@ class CacheService:
                 c.ctx.decision.write_scope, c.wkey, request.limit, project_id=c.ctx.project_id
             ),
             lambda out: rt.MissContext(out.response.provider if out else None),
-            can_write=lambda: c.ctx.decision.allow_write and bool(c.wkey),
+            prepare_lookup=prep,
+            current_context=lambda: c.ctx,
         )
         sf, tel, orch = self._search_sf, self._telemetry, rt.orchestrate_cached_call
         return await orch(c.ctx, hooks, coalescer=sf, telemetry=tel, observability=obs)
@@ -599,9 +633,8 @@ class CacheService:
         prepare_provider_key: Callable[[], Awaitable[str]] | None = None,
     ) -> _FResp:
         now_utc, obs = _utc(now or self._clock()), self._observability or oi.current_observability()
-        if prepare_provider_key is not None:
-            provider_key = await prepare_provider_key()
         c, _ = _fetch_plan(request, policy, account_id, attribution, provider_key, now_utc, obs)
+        prep = await _prepare_replan(request.cache_mode, c, prepare_provider_key, is_search=False)
         hooks = rt.OpHooks(
             lambda: self._lookup_fetch(c),
             lambda: self._run_fetch_upstream(c, upstream),
@@ -618,7 +651,8 @@ class CacheService:
                 project_id=c.ctx.project_id,
             ),
             lambda out: rt.MissContext(out.response.provider if out else None),
-            can_write=lambda: c.ctx.decision.allow_write and bool(c.wkey),
+            prepare_lookup=prep,
+            current_context=lambda: c.ctx,
         )
         sf, tel, orch = self._fetch_sf, self._telemetry, rt.orchestrate_cached_call
         return await orch(c.ctx, hooks, coalescer=sf, telemetry=tel, observability=obs)
@@ -628,34 +662,37 @@ class CacheService:
     ) -> rt.FlightOutcome[_FResp]:
         opts = c.req.provider_options.scrapecreators if c.req.provider_options else None
         descriptor = sc.resolve_scrapecreators_fetch_descriptor(c.req)
-        effective_ttl = (
-            c.icls.recommended_ttl_seconds
-            if c.icls is not None
-            else c.ctx.decision.effective_ttl_seconds
-        )
-        selected_max_age = sc.select_upstream_cache_max_age(
-            descriptor,
-            policy=c.ctx.policy,
-            cache_mode=c.req.cache_mode,
-            effective_ttl_seconds=effective_ttl,
-            caller_max_age_seconds=c.ctx.decision.caller_max_age_seconds,
-            download_media=bool(opts is not None and opts.download_media),
+        sc_cls = sc.classify_scrapecreators_fetch_volatility(c.req, policy=c.ctx.policy)
+        sc_ttl = sc_cls.recommended_ttl_seconds if sc_cls is not None else 0
+        selected_max_age = (
+            sc.select_upstream_cache_max_age(
+                descriptor,
+                policy=c.ctx.policy,
+                cache_mode=c.req.cache_mode,
+                effective_ttl_seconds=sc_ttl,
+                caller_max_age_seconds=c.ctx.decision.caller_max_age_seconds,
+                download_media=bool(opts is not None and opts.download_media),
+            )
+            if c.ctx.decision.allow_read
+            else None
         )
         t0 = time.perf_counter()
         with override_scrapecreators_cache_max_age(selected_max_age):
             raw = await upstream()
         elapsed = (time.perf_counter() - t0) * 1000.0
-        fcls = c.icls
-        if raw.provider == sc.SCRAPECREATORS_PROVIDER:
-            fcls = sc.classify_scrapecreators_fetch_volatility(c.req, policy=c.ctx.policy)
+        fcls = sc_cls if raw.provider == sc.SCRAPECREATORS_PROVIDER else c.icls
+        effective_ttl = (
+            fcls.recommended_ttl_seconds
+            if fcls is not None
+            else c.ctx.decision.effective_ttl_seconds
+        )
         cost = rt.estimate_response_cost_usd(raw)
         if sc.is_confirmed_upstream_hit(raw.upstream_cache):
             assert raw.upstream_cache is not None
-            ttl = fcls.recommended_ttl_seconds if fcls is not None else effective_ttl
             check = sc.validate_upstream_origin_timestamp(
                 raw.upstream_cache,
                 now=c.ctx.now,
-                effective_ttl_seconds=ttl,
+                effective_ttl_seconds=effective_ttl,
                 caller_max_age_seconds=c.ctx.decision.caller_max_age_seconds,
             )
             if check.can_store_locally:
@@ -695,13 +732,16 @@ class CacheService:
         for s in _read_scopes(c):
             k = cp.document_fetch_key(scope=s, canonical_url=c.k1, extraction_profile_hash=c.k2)
             e = await fn(scopes=(s,), cache_key_by_scope={s: k}, now=now, record_hit=False)
+            entry_ma = ma
             if e is not None and e.provider == sc.SCRAPECREATORS_PROVIDER:
                 cls = sc.classify_scrapecreators_fetch_volatility(c.req, policy=ctx.policy)
                 cap = cls.recommended_ttl_seconds if cls is not None else 0
-                ma = cap if ma is None else min(ma, cap)
+                entry_ma = cap if entry_ma is None else min(entry_ma, cap)
                 if cap <= 0:
                     continue
-            if e is None or not rt.document_entry_satisfies(e, c.req, max_age_seconds=ma, now=now):
+            if e is None or not rt.document_entry_satisfies(
+                e, c.req, max_age_seconds=entry_ma, now=now
+            ):
                 continue
             if (dec := _decode(ct.FetchResponse, e.payload_json, e.cache_key)) is not None:
                 c.extra = e.etag

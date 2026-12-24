@@ -1056,13 +1056,23 @@ async def test_concurrent_fetches_respect_freshness_and_rejected_origins(
 
 
 async def test_resolved_bypass_telemetry_suppresses_query_preview(tmp_path: Path) -> None:
+    from opentelemetry import trace as ot
+    from opentelemetry.sdk.trace import TracerProvider
+
+    from polyweb.infrastructure.observability import OtelObservability, use_observability
+    from polyweb.models.observability import TraceSpanName
+    from polyweb.services.cache_runtime import CacheOnlyMissError
     from polyweb.services.cache_telemetry import CacheTelemetryBatcher
 
     store = SQLiteCacheStore(tmp_path / "telemetry.db")
     telemetry = CacheTelemetryBatcher(event_sink=store)
-    svc = CacheService(store, clock=lambda: NOW, telemetry=telemetry)
+    tp = TracerProvider()
+    obs = OtelObservability(tp.get_tracer("t"), tp)
+    svc = CacheService(store, clock=lambda: NOW, telemetry=telemetry, observability=obs)
+    prep_parents: list[str | None] = []
 
     async def prepare() -> str:
+        prep_parents.append(getattr(ot.get_current_span(), "name", None))
         return "scrapecreators:binding"
 
     async def upstream() -> FetchResponse:
@@ -1073,24 +1083,36 @@ async def test_resolved_bypass_telemetry_suppresses_query_preview(tmp_path: Path
             ),
         )
 
+    pol = EffectiveCachePolicy(cache_enabled=True, scrapecreators_fetch_cache_ttl_seconds=0)
     try:
-        response = await svc.execute_fetch(
-            FetchRequest(url="https://x.com/github"),
-            policy=EffectiveCachePolicy(
-                cache_enabled=True, scrapecreators_fetch_cache_ttl_seconds=0
-            ),
-            account_id=ACC,
-            attribution=ATTR_A,
-            provider_key="",
-            prepare_provider_key=prepare,
-            upstream=upstream,
-        )
-        assert response.cache is not None and response.cache.tier is CacheHitTier.BYPASS
+        with use_observability(obs):
+            response = await svc.execute_fetch(
+                FetchRequest(url="https://x.com/github"),
+                policy=pol,
+                account_id=ACC,
+                attribution=ATTR_A,
+                provider_key="",
+                prepare_provider_key=prepare,
+                upstream=upstream,
+            )
+            assert response.cache is not None and response.cache.tier is CacheHitTier.BYPASS
+            with pytest.raises(CacheOnlyMissError) as err:
+                await svc.execute_fetch(
+                    FetchRequest(url="https://x.com/github", cache_mode=CacheMode.CACHED),
+                    policy=pol,
+                    account_id=ACC,
+                    attribution=ATTR_A,
+                    provider_key="",
+                    prepare_provider_key=prepare,
+                    upstream=upstream,
+                )
+        assert err.value.tier is CacheHitTier.BYPASS and err.value.reason == "ttl_zero"
+        assert prep_parents == [TraceSpanName.CACHE_LOOKUP, TraceSpanName.CACHE_LOOKUP]
         await telemetry.flush()
         with sqlite3.connect(tmp_path / "telemetry.db") as db:
             assert db.execute(
                 "SELECT tier, bypass_reason, query_preview FROM cache_events"
-            ).fetchall() == [("bypass", "ttl_zero", None)]
+            ).fetchall() == [("bypass", "ttl_zero", None), ("bypass", "ttl_zero", None)]
     finally:
         await svc.aclose()
 
