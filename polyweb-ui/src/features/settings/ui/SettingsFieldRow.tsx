@@ -2,7 +2,7 @@ import { FIELD_SPECS, disabledOptionReason, fieldLabel, formatSettingsValue } fr
 import type { SettingsField, SettingsValue } from "@/domains/settings"
 import { controlValue, isInheritPending } from "../model/settingsDraft"
 import type { SettingsDraft } from "../model/settingsDraft"
-import type { NumericFloor } from "./NumberSettingControl"
+import type { NumericFloor } from "../model/numericFloor"
 import { SETTING_CONTROL_COLUMN } from "./settingControlStyles"
 import { SettingsFieldControl } from "./SettingsFieldControl"
 import { SettingsFieldHint } from "./SettingsFieldHint"

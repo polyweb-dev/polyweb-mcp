@@ -490,6 +490,28 @@ describe("ProjectSettingsPage ScrapeCreators admin controls", () => {
     })
   })
 
+  it("keeps invalid ScrapeCreators drafts blocked when switching to Trace policy or Caching", async () => {
+    const stub = installSettingsStub()
+    const user = userEvent.setup()
+    renderInProject(<ProjectSettingsPage accountId="acc" />, PROJECT_ALPHA_ID, SCRAPECREATORS_ROUTE)
+
+    const multiSwitch = await screen.findByRole("switch", { name: "Multi-credit operations" })
+    await user.click(multiSwitch)
+    expect(screen.getByText("1 field to fix")).toBeInTheDocument()
+
+    await user.click(screen.getByRole("tab", { name: "Trace policy" }))
+    expect(await screen.findByRole("heading", { level: 3, name: "Trace policy" })).toBeInTheDocument()
+    expect(screen.getByText("1 field to fix")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(screen.getByRole("alert")).toHaveTextContent(/fix the highlighted fields/i)
+    expect(stub.requests.filter((req) => req.method === "PUT")).toHaveLength(0)
+
+    await user.click(screen.getByRole("tab", { name: "Caching" }))
+    expect(screen.getByText("1 field to fix")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(stub.requests.filter((req) => req.method === "PUT")).toHaveLength(0)
+  })
+
   it("hides the ScrapeCreators tab and controls from non-admin members even on direct ?tab=scrapecreators", async () => {
     installSettingsStub({ permissions: PROJECT_MEMBER_PERMISSIONS })
     renderInProject(<ProjectSettingsPage accountId="acc" />, PROJECT_ALPHA_ID, SCRAPECREATORS_ROUTE)

@@ -3,7 +3,7 @@ import type { SettingsField, SettingsValue } from "@/domains/settings"
 import { Switch } from "@/shared/ui/Switch"
 import { EnumSettingControl } from "./EnumSettingControl"
 import { NumberSettingControl } from "./NumberSettingControl"
-import type { NumericFloor } from "./NumberSettingControl"
+import type { NumericFloor } from "../model/numericFloor"
 
 interface SettingsFieldControlProps {
   field: SettingsField

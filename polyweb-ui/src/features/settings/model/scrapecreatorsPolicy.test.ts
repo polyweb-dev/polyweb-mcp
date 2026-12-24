@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest"
 import type { SettingsField } from "@/domains/settings"
 import {
+  SC_FETCH_TTL_ID,
   SC_MAX_CREDITS_ID,
   SC_MULTI_CREDIT_ID,
   SC_PAID_TRANSCRIPT_ID,
   canEnablePaidTranscript,
   paidTranscriptPrereqNote,
   paidTranscriptValidationError,
+  scrapecreatorsInvalidFieldIds,
   scrapecreatorsMaxCreditsFloor,
 } from "./scrapecreatorsPolicy"
 
@@ -75,5 +77,36 @@ describe("scrapecreatorsPolicy", () => {
 
     const lowCap = { [SC_MAX_CREDITS_ID]: 5 }
     expect(paidTranscriptValidationError(byId, lowCap)).toMatch(/10–100/)
+  })
+
+  it("derives invalid ScrapeCreators field IDs purely from draft and fields across tabs", () => {
+    const fields = [
+      field(SC_MAX_CREDITS_ID, 1),
+      field(SC_MULTI_CREDIT_ID, false),
+      field(SC_PAID_TRANSCRIPT_ID, false),
+      field(SC_FETCH_TTL_ID, 0),
+    ]
+    expect(scrapecreatorsInvalidFieldIds(fields, {})).toEqual([])
+    expect(scrapecreatorsInvalidFieldIds(fields, { [SC_MULTI_CREDIT_ID]: true })).toEqual([
+      SC_MAX_CREDITS_ID,
+    ])
+    expect(
+      scrapecreatorsInvalidFieldIds(fields, {
+        [SC_MULTI_CREDIT_ID]: true,
+        [SC_MAX_CREDITS_ID]: 2,
+      }),
+    ).toEqual([])
+    expect(
+      scrapecreatorsInvalidFieldIds(fields, {
+        [SC_PAID_TRANSCRIPT_ID]: true,
+        [SC_MULTI_CREDIT_ID]: true,
+        [SC_MAX_CREDITS_ID]: 5,
+      }),
+    ).toEqual([SC_MAX_CREDITS_ID, SC_PAID_TRANSCRIPT_ID])
+    expect(
+      scrapecreatorsInvalidFieldIds(fields, {
+        [SC_FETCH_TTL_ID]: -1,
+      }),
+    ).toEqual([SC_FETCH_TTL_ID])
   })
 })

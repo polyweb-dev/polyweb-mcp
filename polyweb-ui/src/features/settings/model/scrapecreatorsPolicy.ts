@@ -3,9 +3,9 @@
  * cost and cache controls. Mirrors the backend invariants in
  * `polyweb.models.projects.validate_scrapecreators_execution_controls`.
  */
-import type { SettingsField } from "@/domains/settings"
+import { numericMax, type SettingsField } from "@/domains/settings"
+import type { NumericFloor } from "./numericFloor"
 import { controlValue, type SettingsDraft } from "./settingsDraft"
-import type { NumericFloor } from "../ui/NumberSettingControl"
 
 export const SC_MAX_CREDITS_ID = "execution.scrapecreators_max_credits_per_call"
 export const SC_MULTI_CREDIT_ID = "execution.scrapecreators_multi_credit_enabled"
@@ -27,6 +27,7 @@ export const SC_CACHE_IDS = [
 export const SC_MULTI_CREDIT_MIN_CAP = 2
 export const SC_PAID_TRANSCRIPT_MIN_CAP = 10
 export const SC_MAX_CREDITS_UPPER = 100
+export const SC_FETCH_TTL_UPPER = 2_592_000
 
 function boolValue(byId: ReadonlyMap<string, SettingsField>, draft: SettingsDraft, id: string): boolean {
   const field = byId.get(id)
@@ -101,4 +102,37 @@ export function paidTranscriptPrereqNote(
   if (boolValue(byId, draft, SC_PAID_TRANSCRIPT_ID)) return null
   if (canEnablePaidTranscript(byId, draft)) return null
   return `Enable Multi-credit operations and set Max credits per call to at least ${SC_PAID_TRANSCRIPT_MIN_CAP} to allow bounded paid transcription`
+}
+
+function isMaxCreditsInvalid(byId: ReadonlyMap<string, SettingsField>, draft: SettingsDraft): boolean {
+  const field = byId.get(SC_MAX_CREDITS_ID)
+  if (field === undefined) return false
+  const maxCredits = intValue(byId, draft, SC_MAX_CREDITS_ID)
+  const min = scrapecreatorsMaxCreditsFloor(byId, draft)?.value ?? 1
+  const max = Math.min(SC_MAX_CREDITS_UPPER, numericMax(field, SC_MAX_CREDITS_UPPER))
+  return maxCredits === null || maxCredits < min || maxCredits > max
+}
+
+function isFetchTtlInvalid(byId: ReadonlyMap<string, SettingsField>, draft: SettingsDraft): boolean {
+  const field = byId.get(SC_FETCH_TTL_ID)
+  if (field === undefined) return false
+  const ttl = intValue(byId, draft, SC_FETCH_TTL_ID)
+  const max = Math.min(SC_FETCH_TTL_UPPER, numericMax(field, SC_FETCH_TTL_UPPER))
+  return ttl === null || ttl < 0 || ttl > max
+}
+
+/**
+ * Invalid ScrapeCreators field IDs derived purely from `fields` and `draft`, so
+ * switching away from the ScrapeCreators tab never clears validation guards.
+ */
+export function scrapecreatorsInvalidFieldIds(
+  fields: readonly SettingsField[],
+  draft: SettingsDraft,
+): string[] {
+  const byId = new Map(fields.map((field) => [field.id, field]))
+  const invalid: string[] = []
+  if (isMaxCreditsInvalid(byId, draft)) invalid.push(SC_MAX_CREDITS_ID)
+  if (paidTranscriptValidationError(byId, draft) !== null) invalid.push(SC_PAID_TRANSCRIPT_ID)
+  if (isFetchTtlInvalid(byId, draft)) invalid.push(SC_FETCH_TTL_ID)
+  return invalid
 }

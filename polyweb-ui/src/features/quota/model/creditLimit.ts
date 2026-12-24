@@ -1,5 +1,6 @@
 import type { ProviderAuthLimits } from "@/domains/dashboard"
 import { formatCostTotal } from "@/domains/providers"
+import { formatPoolRate } from "@/domains/vault"
 import { nativeFigure } from "./balanceFigure"
 import type { KeyAllocation, KeyBalance } from "./keyBalances"
 import { isPositiveDecimal } from "./manualQuotaMath"
@@ -44,8 +45,11 @@ function formatAllocation(allocation: KeyAllocation): string {
     return `${allocation.projectName}: ${formatCostTotal(allocation.budgetRemainingUsd)} of ${formatCostTotal(allocation.budgetLimitUsd)}${period} left`
   }
   if (allocation.rateLimit !== null) {
-    const unit = allocation.rateWindowSeconds === 1 ? "/s" : allocation.rateWindowSeconds === 3600 ? "/hr" : "/min"
-    return `${allocation.projectName}: ${allocation.rateLimit} req${unit}`
+    const rate = formatPoolRate(
+      { limit: allocation.rateLimit, window_seconds: allocation.rateWindowSeconds },
+      { short: true },
+    )
+    return `${allocation.projectName}: ${rate}`
   }
   return allocation.projectName
 }

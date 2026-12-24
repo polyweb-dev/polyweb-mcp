@@ -168,7 +168,7 @@ def _register_vault_key_usage_routes(app: FastAPI) -> None:
         keys = await _execution(request).vault_key_usage(provider_id, actor.id)
         repo = control_repository(request)
         with_auth = await add_vault_key_auth_status(repo, keys)
-        return await enrich_vault_key_usage(repo, provider_id, with_auth)
+        return await enrich_vault_key_usage(repo, provider_id, with_auth, actor=actor)
 
     @app.post(
         "/api/v1/providers/{provider_id}/limits/keys/{key_id}/sync", response_model=SyncResult

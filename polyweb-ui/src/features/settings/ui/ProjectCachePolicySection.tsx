@@ -3,7 +3,7 @@ import { AdvancedSection } from "@/shared/ui/AdvancedSection"
 import { Section } from "@/shared/ui/Section"
 import { controlValue } from "../model/settingsDraft"
 import type { ProjectSettingsController } from "../model/useProjectSettingsController"
-import type { NumericFloor } from "./NumberSettingControl"
+import type { NumericFloor } from "../model/numericFloor"
 import { SettingsFieldRow } from "./SettingsFieldRow"
 
 const CORE_IDS = ["execution.cache_enabled", "execution.cache_scope", "execution.cache_ttl_seconds", "execution.fetch_cache_ttl_seconds"] as const

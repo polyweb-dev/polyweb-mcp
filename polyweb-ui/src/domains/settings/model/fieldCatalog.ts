@@ -89,7 +89,7 @@ export const FIELD_SPECS: Readonly<Record<string, FieldSpec>> = {
   },
   "execution.scrapecreators_upstream_cache_enabled": {
     label: "ScrapeCreators upstream cache reads",
-    description: "Opt in to ScrapeCreators upstream cache_max_age freshness buckets on supported Fetch routes",
+    description: "Opt in to ScrapeCreators upstream freshness cache on supported Fetch routes",
     control: { kind: "boolean" },
   },
   "execution.scrapecreators_fetch_cache_ttl_seconds": {

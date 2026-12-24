@@ -304,6 +304,10 @@ from polyweb.services.scrapecreators_routing import (
     scrapecreators_leg_deadline,
     scrapecreators_locks_provider,
 )
+from polyweb.services.vault_team_lookup import (
+    order_team_sync_materials,
+    owned_team_sibling_ids,
+)
 
 logger = logging.getLogger(__name__)
 _DEFAULT_EFFECTIVE_CONFIG_FOR_NAME = effective_config_for_name
@@ -568,12 +572,25 @@ class ExecutionService:
     async def sync_vault_key_limits(
         self, provider: str, credential_id: UUID, now: datetime
     ) -> SyncResult:
-        """Poll one previously authorized vault key without changing it."""
+        """Poll one previously authorized vault key, falling back to owned team siblings."""
 
-        materials = await self._sync_materials(provider, now, credential_id=credential_id)
+        async with self._repository.session() as session:
+            pool_id, ids = await owned_team_sibling_ids(
+                session, account_id=self._account_id, provider=provider, credential_id=credential_id
+            )
+        materials = await self._sync_materials(
+            provider, now, credential_id=credential_id if pool_id is None else None
+        )
         if isinstance(materials, SyncResult):
             return materials
-        return await self._sync_credential_limits(materials[0], now)
+        if pool_id is None:
+            return await self._sync_credential_limits(materials[0], now)
+        members = order_team_sync_materials(
+            materials, ids, credential_id_of=lambda item: item.credential_id
+        )
+        if not members:
+            return _sync_skipped(provider, now, "no_credential")
+        return await self._sync_credential_group(provider, members, pool_id, now)
 
     async def _vault_usage_credentials(self, provider: str) -> list[UsagePollingCredential]:
         async with self._repository.session() as session:

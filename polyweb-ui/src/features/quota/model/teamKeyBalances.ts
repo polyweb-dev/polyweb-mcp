@@ -49,9 +49,9 @@ export function balanceRowSpan(rows: readonly (KeyBalance | null)[], index: numb
   return span
 }
 
-/** Deduplicate refresh calls so each shared team pool syncs once per click. */
+/** Deduplicate refresh calls so each shared team pool syncs once, preferring an active key. */
 export function uniqueRefreshTargets(keys: readonly KeyBalance[]): KeyBalance[] {
-  const seenTeams = new Set<string>()
+  const teamIndex = new Map<string, number>()
   const targets: KeyBalance[] = []
   for (const key of keys) {
     const teamId = key.teamPoolId ?? null
@@ -59,9 +59,18 @@ export function uniqueRefreshTargets(keys: readonly KeyBalance[]): KeyBalance[] 
       targets.push(key)
       continue
     }
-    if (seenTeams.has(teamId)) continue
-    seenTeams.add(teamId)
-    targets.push(key)
+    const existingIndex = teamIndex.get(teamId)
+    if (existingIndex === undefined) {
+      teamIndex.set(teamId, targets.length)
+      targets.push(key)
+      continue
+    }
+    const current = targets[existingIndex]
+    const currentActive = (current?.keyStatus ?? "active") === "active"
+    const candidateActive = (key.keyStatus ?? "active") === "active"
+    if (!currentActive && candidateActive) {
+      targets[existingIndex] = key
+    }
   }
   return targets
 }

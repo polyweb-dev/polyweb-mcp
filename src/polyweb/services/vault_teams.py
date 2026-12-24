@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
 from polyweb.models.credentials import CredentialOperation
 from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID, PermissionAction
-from polyweb.models.providers import PoolCreate
 from polyweb.models.schema_enums import UpstreamScope
 from polyweb.models.users import UserPrincipal
 from polyweb.models.vault import VaultKeyDetails, VaultTeamCreate, VaultTeamRead
@@ -24,15 +23,22 @@ from polyweb.persistence.credentials import CredentialRepository
 from polyweb.persistence.key_pools import KeyPoolRepository
 from polyweb.persistence.pools import UpstreamPoolRepository
 from polyweb.persistence.storage import SQLiteRepository
+from polyweb.services.audit_events import record_system_event
 from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.control_access import (
     require_system_permission,
     run_control_read,
     run_control_write,
 )
-from polyweb.services.control_errors import ResourceInvalid
+from polyweb.services.control_errors import ResourceConflict, ResourceInvalid
 from polyweb.services.pool_materializer import materialize_pools
-from polyweb.services.pools import PROVIDER_TYPE_MISMATCH, PoolService
+from polyweb.services.pools import (
+    POOL_CONFLICT,
+    POOL_CREATED,
+    POOL_LINK_DELETED,
+    PROVIDER_TYPE_MISMATCH,
+    PoolService,
+)
 from polyweb.services.vault_keys import VaultKeyService, _owned
 from polyweb.services.vault_team_lookup import (
     GENERATED_POOL_PREFIX as _GENERATED_POOL_PREFIX,
@@ -119,23 +125,62 @@ class VaultTeamService:
     async def create_team(self, actor: UserPrincipal, body: VaultTeamCreate) -> VaultTeamRead:
         """Create one account-scoped ScrapeCreators team pool."""
 
-        pool_key = _derive_team_pool_key(body.label, body.pool_key)
-        created = await self._pools.create_pool(
-            actor,
-            PoolCreate(
+        label = body.label.strip()
+        pool_key = _derive_team_pool_key(label, body.pool_key)
+
+        async def operation(session: AsyncSession) -> VaultTeamRead:
+            await require_system_permission(
+                session,
+                self._authorization,
+                actor,
+                PermissionAction.SYSTEM_POOLS_MANAGE,
+                account_id=self._account_id,
+            )
+            pools_repo = UpstreamPoolRepository(session)
+            existing = await pools_repo.list_pools(account_id=self._account_id)
+            normalized = label.lower()
+            for pool in existing:
+                if (
+                    pool.provider_type == body.provider_type
+                    and pool.upstream_scope is UpstreamScope.ACCOUNT
+                    and not pool.pool_key.startswith(_GENERATED_POOL_PREFIX)
+                    and pool.label.strip().lower() == normalized
+                ):
+                    raise ResourceConflict(POOL_CONFLICT, "a team with this name already exists")
+            created = await pools_repo.create_pool(
+                account_id=self._account_id,
                 provider_type=body.provider_type,
                 upstream_scope=UpstreamScope.ACCOUNT,
                 pool_key=pool_key,
-                label=body.label.strip(),
-            ),
-        )
-        return VaultTeamRead(
-            id=created.id,
-            provider_type=created.provider_type,
-            pool_key=created.pool_key,
-            label=created.label,
-            credential_ids=[],
-        )
+                label=label,
+                constraints=[],
+                max_concurrency=None,
+                max_queued_requests=None,
+            )
+            await record_system_event(
+                session,
+                account_id=self._account_id,
+                actor=actor,
+                action=POOL_CREATED,
+                target_type="pool",
+                target_id=str(created.id),
+                detail={
+                    "provider_type": created.provider_type,
+                    "upstream_scope": created.upstream_scope.value,
+                    "label": created.label,
+                    "status": created.status.value,
+                    "constraint_count": len(created.constraints),
+                },
+            )
+            return VaultTeamRead(
+                id=created.id,
+                provider_type=created.provider_type,
+                pool_key=created.pool_key,
+                label=created.label,
+                credential_ids=[],
+            )
+
+        return await run_control_write(self._repository, operation, conflict_code=POOL_CONFLICT)
 
     async def link_key(
         self, actor: UserPrincipal, key_id: UUID, team_pool_id: UUID
@@ -188,6 +233,18 @@ class VaultTeamService:
                 if link is not None and link.pool_id == team_id:
                     await pools_repo.unlink_credential(
                         credential_id=key_id, operation=op, pool_id=team_id
+                    )
+                    await record_system_event(
+                        session,
+                        account_id=self._account_id,
+                        actor=actor,
+                        action=POOL_LINK_DELETED,
+                        target_type="pool_link",
+                        target_id=f"{link.pool_id}:{link.credential_id}:{link.operation.value}",
+                        detail={
+                            "provider_type": link.provider_type,
+                            "operation_scope": link.operation.value,
+                        },
                     )
             for kp in await KeyPoolRepository(session).list_for_key(key_id):
                 if kp.project_id is not None:

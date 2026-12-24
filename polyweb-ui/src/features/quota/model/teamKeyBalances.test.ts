@@ -37,14 +37,15 @@ describe("teamKeyBalances", () => {
     expect(balanceRowSpan(ordered, 3)).toBe(1)
   })
 
-  it("deduplicates refresh targets so a multi-key team syncs once", () => {
+  it("deduplicates refresh targets so a multi-key team syncs once, preferring an active sibling", () => {
     const keys = [
-      keyRow({ keyId: "a1", teamPoolId: "team-a" }),
-      keyRow({ keyId: "a2", teamPoolId: "team-a" }),
-      keyRow({ keyId: "b1", teamPoolId: "team-b" }),
+      keyRow({ keyId: "a1", teamPoolId: "team-a", keyStatus: "key_limit_exceeded" }),
+      keyRow({ keyId: "a2", teamPoolId: "team-a", keyStatus: "active" }),
+      keyRow({ keyId: "b1", teamPoolId: "team-b", keyStatus: "auth_error" }),
+      keyRow({ keyId: "b2", teamPoolId: "team-b", keyStatus: "inactive" }),
       keyRow({ keyId: "solo" }),
     ]
-    expect(uniqueRefreshTargets(keys).map((k) => k.keyId)).toEqual(["a1", "b1", "solo"])
+    expect(uniqueRefreshTargets(keys).map((k) => k.keyId)).toEqual(["a2", "b1", "solo"])
   })
 
   it("maps per-key statuses to user-facing badges without confusing key caps with team exhaustion", () => {

@@ -1,10 +1,18 @@
 """Wire contracts for vault keys and their project pools."""
 
+import unicodedata
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+)
 
 from polyweb.models.credentials import CredentialCreate
 from polyweb.models.provider_limits import MAX_RATE_WINDOW_SECONDS
@@ -140,10 +148,39 @@ class VaultKeyDetails(VaultKeyRead):
     team_pool_label: str | None = None
 
 
+_RESERVED_TEAM_POOL_PREFIX = "vault-key:"
+
+
+def _validate_team_text(value: str, field_name: str, *, max_length: int) -> str:
+    if any(unicodedata.category(character).startswith("C") for character in value):
+        raise ValueError(f"{field_name} must not contain control characters")
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"{field_name} must not be blank")
+    if len(cleaned) > max_length:
+        raise ValueError(f"{field_name} must be at most {max_length} characters")
+    return cleaned
+
+
 class VaultTeamCreate(VaultModel):
     provider_type: Literal["scrapecreators"] = "scrapecreators"
     label: str = Field(min_length=1, max_length=100)
     pool_key: str | None = Field(default=None, min_length=1, max_length=160)
+
+    @field_validator("label")
+    @classmethod
+    def _validate_label(cls, value: str) -> str:
+        return _validate_team_text(value, "label", max_length=100)
+
+    @field_validator("pool_key")
+    @classmethod
+    def _validate_pool_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = _validate_team_text(value, "pool_key", max_length=160)
+        if cleaned.startswith(_RESERVED_TEAM_POOL_PREFIX):
+            raise ValueError("pool_key uses a reserved prefix")
+        return cleaned
 
 
 class VaultTeamLink(VaultModel):

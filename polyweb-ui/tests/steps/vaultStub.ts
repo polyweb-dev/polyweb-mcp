@@ -24,7 +24,7 @@ interface Team {
   provider_type: string
   pool_key: string
   label: string
-  status: string
+  credential_ids: string[]
 }
 
 interface Pool {
@@ -201,11 +201,18 @@ function handleKeys(route: Route, parts: string[], method: string): Promise<void
     if (method === "PUT") {
       const team = teams.find((item) => item.id === String(input.team_pool_id))
       if (!team) return json(route, { detail: "Not found" }, 404)
+      for (const existing of teams) {
+        existing.credential_ids = existing.credential_ids.filter((cid) => cid !== key.id)
+      }
+      team.credential_ids.push(key.id)
       key.team_pool_id = team.id
       key.team_pool_label = team.label
       return json(route, keyRead(key))
     }
     if (method === "DELETE") {
+      for (const existing of teams) {
+        existing.credential_ids = existing.credential_ids.filter((cid) => cid !== key.id)
+      }
       key.team_pool_id = null
       key.team_pool_label = null
       return json(route, keyRead(key))
@@ -288,7 +295,7 @@ export async function installVaultRoutes(page: Page, bridge: Bridge): Promise<vo
           provider_type: String(input.provider_type ?? "scrapecreators"),
           pool_key: String(input.pool_key ?? ""),
           label: String(input.label ?? ""),
-          status: "active",
+          credential_ids: [],
         }
         teams.push(team)
         return json(route, team, 201)

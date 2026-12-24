@@ -5,16 +5,22 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from uuid import UUID
 
 import httpx
 import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
+from sqlalchemy import select, update
 
 from polyweb.configuration.config import get_settings
 from polyweb.infrastructure.secrets import PROVIDER_ENV_VARS
+from polyweb.models.contracts import HealthStatus, ProviderHealth
+from polyweb.persistence.audit import SystemAuditEventRow
+from polyweb.persistence.projects import ProjectMembershipRow
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.routers.api import create_app
+from polyweb.services.pools import POOL_LINK_DELETED
 from tests.encrypted_secrets_helpers import assert_no_sentinels
 from tests.fixtures.auth import (
     account_id_from_pair,
@@ -30,6 +36,7 @@ _PASSPHRASE = "scrapecreators-dashboard-passphrase-10"
 _PRIMARY_SECRET = "sc_test_team_primary_secret_0001"
 _CAPPED_SECRET = "sc_test_team_capped_secret_0002"
 _ROTATED_SECRET = "sc_test_team_rotated_secret_0003"
+_INVALID_SECRET = "sc_test_team_invalid_secret_0004"
 
 
 class _TeamScrapeCreatorsWire:
@@ -39,6 +46,7 @@ class _TeamScrapeCreatorsWire:
         self.team_credits = 25000
         self.balance_status = 200
         self.capped_key_secret = _CAPPED_SECRET
+        self.invalid_key_secrets: set[str] = set()
         self.balance_calls = 0
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -46,6 +54,8 @@ class _TeamScrapeCreatorsWire:
             return httpx.Response(404, json={"error": "unexpected_host"})
         if request.url.path == "/v1/account/credit-balance":
             self.balance_calls += 1
+            if request.headers.get("x-api-key") in self.invalid_key_secrets:
+                return httpx.Response(401, json={"error": "Invalid API key"})
             if self.balance_status != 200:
                 return httpx.Response(self.balance_status, json={"error": "service_unavailable"})
             return httpx.Response(
@@ -347,13 +357,181 @@ async def test_team_mapping_shared_balance_key_status_stale_and_topup(
         assert by_id[primary_id]["balance"]["stale"] is False
         assert Decimal(by_id[primary_id]["balance"]["remaining"]) == Decimal("30000")
 
-        # Unlink clears team mapping cleanly
+        # Unlink clears team mapping cleanly and records POOL_LINK_DELETED audit events
         unlink = client.delete(
             f"/api/v1/account/vault/keys/{capped_id}/team", headers=admin_headers
         )
         assert unlink.status_code == 200, unlink.text
         assert unlink.json()["team_pool_id"] is None
         assert unlink.json()["team_pool_label"] is None
+
+        async with repository.session() as session:
+            audit_rows = (
+                (
+                    await session.execute(
+                        select(SystemAuditEventRow).where(
+                            SystemAuditEventRow.action == POOL_LINK_DELETED,
+                            SystemAuditEventRow.target_id.like(f"{team_id}:{capped_id}:%"),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert len(audit_rows) == 2
+
+
+@pytest.mark.asyncio
+async def test_team_validation_duplicates_sibling_fallback_rotation_and_project_masking(
+    hermetic_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    repository: SQLiteRepository,
+    auth_secret: str,
+) -> None:
+    import polyweb.routers.limits as limits_router
+
+    wire = _TeamScrapeCreatorsWire()
+    wire.invalid_key_secrets.add(_INVALID_SECRET)
+    install_http_stub(monkeypatch, wire)
+    app = create_app(None, repository=repository)
+
+    now = datetime(2026, 9, 6, 12, 0, tzinfo=UTC)
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(limits_router, "datetime", _Clock)
+
+    with TestClient(app) as client:
+        admin = await register_system_admin_login(client, repository, temp_email("sc-r1-admin"))
+        admin_headers = raw_auth_headers(admin["access_token"])
+
+        # Blank, control-character, and reserved-prefix team payloads return 422 (never 500)
+        for bad_payload in (
+            {"provider_type": "scrapecreators", "label": "   "},
+            {"provider_type": "scrapecreators", "label": "Valid Team", "pool_key": "   "},
+            {"provider_type": "scrapecreators", "label": "Team\nBad"},
+            {"provider_type": "scrapecreators", "label": "Valid Team", "pool_key": "sc\tbad"},
+            {"provider_type": "scrapecreators", "label": "Valid Team", "pool_key": "vault-key:x"},
+        ):
+            bad = client.post(
+                "/api/v1/account/vault/teams", headers=admin_headers, json=bad_payload
+            )
+            assert bad.status_code == 422, (bad_payload, bad.status_code, bad.text)
+
+        # Case-insensitive duplicate team labels return 409 Conflict
+        created = client.post(
+            "/api/v1/account/vault/teams",
+            headers=admin_headers,
+            json={"provider_type": "scrapecreators", "label": "Team Alpha"},
+        )
+        assert created.status_code == 201, created.text
+        team_id = created.json()["id"]
+
+        dup = client.post(
+            "/api/v1/account/vault/teams",
+            headers=admin_headers,
+            json={"provider_type": "scrapecreators", "label": "  team alpha  "},
+        )
+        assert dup.status_code == 409, dup.text
+
+        # Syncing a bad team key falls back to its healthy owned sibling on the same team
+        bad_id = _create_key(client, admin_headers, "SC Bad", _INVALID_SECRET)
+        healthy_id = _create_key(client, admin_headers, "SC Healthy", _PRIMARY_SECRET)
+        for kid in (bad_id, healthy_id):
+            link = client.put(
+                f"/api/v1/account/vault/keys/{kid}/team",
+                headers=admin_headers,
+                json={"team_pool_id": team_id},
+            )
+            assert link.status_code == 200, link.text
+
+        wire.team_credits = 18500
+        fallback_sync = client.post(
+            f"/api/v1/providers/scrapecreators/limits/keys/{bad_id}/sync",
+            headers=admin_headers,
+        )
+        assert fallback_sync.status_code == 200, fallback_sync.text
+        assert fallback_sync.json()["status"] == "synced"
+
+        usage = client.get("/api/v1/providers/scrapecreators/limits/keys", headers=admin_headers)
+        by_id = {row["key_id"]: row for row in usage.json()}
+        assert Decimal(by_id[bad_id]["balance"]["remaining"]) == Decimal("18500")
+        assert Decimal(by_id[healthy_id]["balance"]["remaining"]) == Decimal("18500")
+        assert by_id[bad_id]["balance"]["stale"] is False
+
+        # Rotating a key with prior 401 health clears auth_error back to active
+        await repository.record_health(
+            ProviderHealth(
+                provider="scrapecreators",
+                status=HealthStatus.UNAVAILABLE,
+                checked_at=datetime.now(UTC) - timedelta(seconds=5),
+                message="401 unauthorized: invalid api key",
+            ),
+            credential_id=UUID(bad_id),
+        )
+        before_rot = client.get(
+            "/api/v1/providers/scrapecreators/limits/keys", headers=admin_headers
+        )
+        by_id = {row["key_id"]: row for row in before_rot.json()}
+        assert by_id[bad_id]["key_status"] == "auth_error"
+
+        rot = client.post(
+            f"/api/v1/account/vault/keys/{bad_id}/rotate",
+            headers=admin_headers,
+            json={"expected_generation": 1, "secret": _ROTATED_SECRET},
+        )
+        assert rot.status_code == 200, rot.text
+        after_rot = client.get(
+            "/api/v1/providers/scrapecreators/limits/keys", headers=admin_headers
+        )
+        by_id = {row["key_id"]: row for row in after_rot.json()}
+        assert by_id[bad_id]["key_status"] == "active"
+
+        # Non-system project admin sees "Unavailable project" for projects they lose access to
+        proj_admin = await bare_login(client, repository, temp_email("sc-proj-admin"))
+        proj_admin_id = account_id_from_pair(proj_admin)
+        proj_admin_headers = raw_auth_headers(proj_admin["access_token"])
+        visible_proj = await seed_execution_project(
+            repository, user_id=proj_admin_id, slug="visible-sc", name="Visible SC"
+        )
+        hidden_proj = await seed_execution_project(
+            repository, user_id=proj_admin_id, slug="secret-sc", name="Secret SC"
+        )
+        owned_key = _create_key(client, proj_admin_headers, "PA Key", _PRIMARY_SECRET)
+        for proj, label in ((visible_proj, "Vis Pool"), (hidden_proj, "Hid Pool")):
+            resp = client.post(
+                f"/api/v1/account/vault/keys/{owned_key}/pools",
+                headers=proj_admin_headers,
+                json={
+                    "label": label,
+                    "project_id": str(proj.project_id),
+                    "rate": {"limit": 30, "window_seconds": 60},
+                    "operations": ["search", "fetch"],
+                },
+            )
+            assert resp.status_code == 201, resp.text
+
+        async with repository.session() as session:
+            await session.execute(
+                update(ProjectMembershipRow)
+                .where(
+                    ProjectMembershipRow.project_id == str(hidden_proj.project_id),
+                    ProjectMembershipRow.user_id == str(proj_admin_id),
+                )
+                .values(status="suspended")
+            )
+            await session.commit()
+
+        pa_usage = client.get(
+            "/api/v1/providers/scrapecreators/limits/keys", headers=proj_admin_headers
+        )
+        assert pa_usage.status_code == 200, pa_usage.text
+        assert "Secret SC" not in pa_usage.text
+        alloc_names = [a["project_name"] for a in pa_usage.json()[0]["allocations"]]
+        assert sorted(alloc_names) == ["Unavailable project", "Visible SC"]
 
 
 @pytest.mark.asyncio

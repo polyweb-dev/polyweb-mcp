@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -11,21 +12,40 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from polyweb.models.projects import (
+    DEFAULT_INSTALLATION_ACCOUNT_ID,
+    PermissionAction,
+    ScopeType,
+)
 from polyweb.models.provider_limits import (
     VaultKeyAllocation,
     VaultKeyStatus,
     VaultKeyUsage,
 )
+from polyweb.models.users import UserPrincipal
+from polyweb.persistence.audit import SystemAuditEventRow
 from polyweb.persistence.credentials import ProviderCredentialRow
 from polyweb.persistence.key_pools import KeyPoolRepository, StoredKeyPool
 from polyweb.persistence.projects import ProjectRow
 from polyweb.persistence.storage import ProviderHealthRow, QuotaSnapshotRow, SQLiteRepository
+from polyweb.persistence.timestamps import parse_timestamp
+from polyweb.services.authorization import ScopedAuthorizationService
+from polyweb.services.control_access import human_principal
 from polyweb.services.key_pools import pool_budget
 from polyweb.services.pool_budget import pool_budget_used_micros
 from polyweb.services.vault_team_lookup import explicit_team_for_credentials
 
 _MICRODOLLARS = Decimal(1_000_000)
 _AUTH_ERROR_TOKENS = ("401", "403", "unauthorized", "invalid api key", "forbidden")
+_ROTATION_ACTIONS = ("vault.key_rotated", "credential.rotated")
+_UNAVAILABLE_PROJECT_NAME = "Unavailable project"
+_SYSTEM_PROJECT_VIEWERS = frozenset(
+    {
+        PermissionAction.SYSTEM_CREDENTIALS_MANAGE,
+        PermissionAction.SYSTEM_POOLS_MANAGE,
+        PermissionAction.SYSTEM_ALLOCATIONS_MANAGE,
+    }
+)
 
 
 def _parse_metadata(raw: str | None) -> dict[str, Any]:
@@ -71,6 +91,8 @@ def resolve_vault_key_status(
     latest_key_quota: tuple[str | None, Mapping[str, Any]] | None,
     latest_health_status: str | None,
     latest_health_message: str | None,
+    latest_health_checked_at: datetime | None = None,
+    rotated_at: datetime | None = None,
 ) -> VaultKeyStatus:
     """Resolve one vault key's individual status independently of shared team balance."""
 
@@ -80,7 +102,14 @@ def resolve_vault_key_status(
         latest_key_quota[0], latest_key_quota[1], credential_generation=credential_generation
     ):
         return "key_limit_exceeded"
-    if latest_health_status == "unavailable" and latest_health_message:
+    health_predates_rotation = rotated_at is not None and (
+        latest_health_checked_at is None or latest_health_checked_at <= rotated_at
+    )
+    if (
+        not health_predates_rotation
+        and latest_health_status == "unavailable"
+        and latest_health_message
+    ):
         low = latest_health_message.lower()
         if any(token in low for token in _AUTH_ERROR_TOKENS):
             return "auth_error"
@@ -119,7 +148,7 @@ async def _latest_key_quotas(
 
 async def _latest_key_health(
     session: AsyncSession, key_ids: Sequence[UUID]
-) -> dict[UUID, tuple[str | None, str | None]]:
+) -> dict[UUID, tuple[str | None, str | None, datetime | None]]:
     if not key_ids:
         return {}
     rows = (
@@ -128,29 +157,104 @@ async def _latest_key_health(
                 ProviderHealthRow.credential_id,
                 ProviderHealthRow.status,
                 ProviderHealthRow.message,
+                ProviderHealthRow.checked_at,
             )
             .where(ProviderHealthRow.credential_id.in_([str(kid) for kid in key_ids]))
             .order_by(ProviderHealthRow.checked_at.desc(), ProviderHealthRow.id.desc())
         )
     ).all()
-    latest: dict[UUID, tuple[str | None, str | None]] = {}
-    for cred_id, status_str, message in rows:
+    latest: dict[UUID, tuple[str | None, str | None, datetime | None]] = {}
+    for cred_id, status_str, message, checked_at in rows:
         if cred_id is None:
             continue
         cid = UUID(str(cred_id))
         if cid not in latest:
-            latest[cid] = (status_str, message)
+            parsed = parse_timestamp(checked_at) if checked_at else None
+            latest[cid] = (status_str, message, parsed)
     return latest
 
 
-async def _key_allocations(
+async def _latest_key_rotations(
     session: AsyncSession, key_ids: Sequence[UUID]
+) -> dict[UUID, datetime]:
+    if not key_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(
+                SystemAuditEventRow.target_id,
+                SystemAuditEventRow.occurred_at,
+            )
+            .where(
+                SystemAuditEventRow.target_type == "credential",
+                SystemAuditEventRow.target_id.in_([str(kid) for kid in key_ids]),
+                SystemAuditEventRow.action.in_(_ROTATION_ACTIONS),
+            )
+            .order_by(SystemAuditEventRow.occurred_at.desc(), SystemAuditEventRow.id.desc())
+        )
+    ).all()
+    rotations: dict[UUID, datetime] = {}
+    for target_id, occurred_at in rows:
+        if target_id is None or not occurred_at:
+            continue
+        cid = UUID(str(target_id))
+        if cid not in rotations:
+            rotations[cid] = parse_timestamp(occurred_at)
+    return rotations
+
+
+async def _visible_project_names(
+    session: AsyncSession,
+    repository: SQLiteRepository,
+    project_ids: set[UUID],
+    *,
+    actor: UserPrincipal | None,
+) -> dict[str, str]:
+    if not project_ids:
+        return {}
+    allowed_ids = set(project_ids)
+    if actor is not None:
+        authz = ScopedAuthorizationService(repository, account_id=DEFAULT_INSTALLATION_ACCOUNT_ID)
+        principal = human_principal(actor)
+        system_perms = await authz.effective_permissions_in_session(
+            session,
+            principal,
+            scope_type=ScopeType.SYSTEM,
+            scope_id=DEFAULT_INSTALLATION_ACCOUNT_ID,
+        )
+        if not (system_perms & _SYSTEM_PROJECT_VIEWERS):
+            allowed_ids = set()
+            for pid in project_ids:
+                project_perms = await authz.effective_permissions_in_session(
+                    session, principal, scope_type=ScopeType.PROJECT, scope_id=pid
+                )
+                if PermissionAction.PROJECT_READ in project_perms:
+                    allowed_ids.add(pid)
+    names: dict[str, str] = {}
+    if allowed_ids:
+        rows = (
+            await session.execute(
+                select(ProjectRow.id, ProjectRow.name).where(
+                    ProjectRow.id.in_([str(pid) for pid in allowed_ids])
+                )
+            )
+        ).all()
+        names = {str(pid): str(name) for pid, name in rows}
+    return names
+
+
+async def _key_allocations(
+    session: AsyncSession,
+    repository: SQLiteRepository,
+    key_ids: Sequence[UUID],
+    *,
+    actor: UserPrincipal | None = None,
 ) -> dict[UUID, list[VaultKeyAllocation]]:
     if not key_ids:
         return {}
     pools_repo = KeyPoolRepository(session)
     by_key: dict[UUID, list[StoredKeyPool]] = {}
-    project_ids: set[str] = set()
+    project_ids: set[UUID] = set()
     for kid in key_ids:
         assigned = [
             pool for pool in await pools_repo.list_for_key(kid) if pool.project_id is not None
@@ -158,15 +262,9 @@ async def _key_allocations(
         by_key[kid] = assigned
         for pool in assigned:
             assert pool.project_id is not None
-            project_ids.add(str(pool.project_id))
-    project_names: dict[str, str] = {}
-    if project_ids:
-        rows = (
-            await session.execute(
-                select(ProjectRow.id, ProjectRow.name).where(ProjectRow.id.in_(project_ids))
-            )
-        ).all()
-        project_names = {str(pid): str(name) for pid, name in rows}
+            project_ids.add(pool.project_id)
+    project_names = await _visible_project_names(session, repository, project_ids, actor=actor)
+    fallback_name = _UNAVAILABLE_PROJECT_NAME if actor is not None else None
 
     allocations: dict[UUID, list[VaultKeyAllocation]] = {}
     for kid, assigned in by_key.items():
@@ -180,10 +278,13 @@ async def _key_allocations(
             remaining_usd = (
                 max(Decimal("0"), limit_usd - used_usd) if limit_usd is not None else None
             )
+            project_name = project_names.get(
+                str(pool.project_id), fallback_name or str(pool.project_id)
+            )
             entries.append(
                 VaultKeyAllocation(
                     project_id=pool.project_id,
-                    project_name=project_names.get(str(pool.project_id), str(pool.project_id)),
+                    project_name=project_name,
                     pool_label=pool.label,
                     budget_limit_usd=limit_usd,
                     budget_used_usd=used_usd,
@@ -199,7 +300,11 @@ async def _key_allocations(
 
 
 async def enrich_vault_key_usage(
-    repository: SQLiteRepository, provider_id: str, keys: list[VaultKeyUsage]
+    repository: SQLiteRepository,
+    provider_id: str,
+    keys: list[VaultKeyUsage],
+    *,
+    actor: UserPrincipal | None = None,
 ) -> list[VaultKeyUsage]:
     """Attach explicit team mapping, per-key status, and project allocations to key usage."""
 
@@ -220,19 +325,24 @@ async def enrich_vault_key_usage(
         teams = await explicit_team_for_credentials(session, key_ids)
         quotas = await _latest_key_quotas(session, provider_id, key_ids)
         health = await _latest_key_health(session, key_ids)
-        allocations = await _key_allocations(session, key_ids)
+        rotations = await _latest_key_rotations(session, key_ids)
+        allocations = await _key_allocations(session, repository, key_ids, actor=actor)
 
     enriched: list[VaultKeyUsage] = []
     for key in keys:
         status_str, gen = cred_info.get(key.key_id, ("active", 1))
         team = teams.get(key.key_id)
-        health_status, health_message = health.get(key.key_id, (None, None))
+        health_status, health_message, health_checked_at = health.get(
+            key.key_id, (None, None, None)
+        )
         key_status = resolve_vault_key_status(
             credential_status=status_str,
             credential_generation=gen,
             latest_key_quota=quotas.get(key.key_id),
             latest_health_status=health_status,
             latest_health_message=health_message,
+            latest_health_checked_at=health_checked_at,
+            rotated_at=rotations.get(key.key_id),
         )
         enriched.append(
             key.model_copy(

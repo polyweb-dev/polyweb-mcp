@@ -108,8 +108,8 @@ function keyManualAction(providerId: string, key: KeyBalance | null, onSelect: (
 function keyLabel(providerId: string, key: KeyBalance | null, status: ReactNode, keyless: boolean): ReactNode {
   if (key === null) return status ?? <span className="text-[var(--muted)]">{keyless ? "No key needed" : "No keys"}</span>
   const badge = keyStatusBadge(providerId, key)
-  return <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 xl:flex-nowrap xl:gap-2 xl:whitespace-nowrap">
-    <span className="min-w-0 max-xl:break-words">{key.label}</span>
+  return <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 xl:gap-x-2">
+    <span className="min-w-0 break-words">{key.label}</span>
     {badge !== null && <Tag tone={badge.tone}>{badge.label}</Tag>}
     {key.authMode === "oauth" && key.oauthConnected === false && <OAuthStatusTag status="disconnected" />}
   </span>
@@ -153,7 +153,7 @@ function rowActionsCell(input: {
       <div className={actionsContainerClass(input.refresh !== null, input.keyManual !== null)}>
         {input.refresh !== null ? (
           <>
-            <span className={`inline-block w-16 shrink-0 truncate text-right text-[12px] text-[var(--muted)] max-xl:col-start-1 max-xl:col-span-2 max-xl:row-start-2 max-xl:w-auto max-xl:max-w-24 max-xl:justify-self-end max-xl:text-[10.5px] max-xl:leading-tight${rowStatus === null ? " max-xl:hidden" : ""}`}>
+            <span className={`inline-block min-w-16 shrink-0 whitespace-nowrap text-right text-[12px] text-[var(--muted)] max-xl:col-start-1 max-xl:col-span-2 max-xl:row-start-2 max-xl:min-w-0 max-xl:justify-self-end max-xl:text-[10.5px] max-xl:leading-tight${rowStatus === null ? " max-xl:hidden" : ""}`}>
               {rowStatus}
             </span>
             {input.refresh}
@@ -281,7 +281,7 @@ function keyTableRows(input: TableRowsInput): ReactNode {
     return (
       <tr key={key?.keyId ?? "empty"} data-provider={input.providerId} data-key-continuation={index > 0 ? "true" : undefined}>
         {index === 0 && <td rowSpan={rows.length} data-label="Provider" className="fs-cell-strong whitespace-nowrap align-middle md:w-px">{input.identity}</td>}
-        <td data-label="Key" className="align-middle xl:whitespace-nowrap">{keyLabel(input.providerId, key, input.keyStatus, input.keyless)}</td>
+        <td data-label="Key" className="align-middle">{keyLabel(input.providerId, key, input.keyStatus, input.keyless)}</td>
         {balanceSpan > 0 && <td rowSpan={balanceSpan} data-label="Balance" className="align-middle">{input.balanceFor(key, index === lead)}</td>}
         {limitCells(input, key, limitSpans(rows, index, firstKeyed))}
         {rowActionsCell({

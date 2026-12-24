@@ -36,7 +36,7 @@ const scKey: VaultKey = {
 beforeEach(() => {
   vi.resetAllMocks()
   api.listVaultTeams.mockResolvedValue([
-    { id: "team-a", provider_type: "scrapecreators", pool_key: "sc-team-alpha", label: "Team Alpha", status: "active" },
+    { id: "team-a", provider_type: "scrapecreators", pool_key: "sc-team-alpha", label: "Team Alpha", credential_ids: [] },
   ])
 })
 
@@ -48,7 +48,7 @@ describe("TeamMappingDialog", () => {
       provider_type: "scrapecreators",
       pool_key: "sc-team-beta",
       label: "Team Beta",
-      status: "active",
+      credential_ids: [],
     })
     api.linkVaultKeyTeam.mockResolvedValue({ ...scKey, team_pool_id: "team-b", team_pool_label: "Team Beta" })
 

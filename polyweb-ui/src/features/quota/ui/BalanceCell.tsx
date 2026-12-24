@@ -78,7 +78,11 @@ export function BalanceCell({
   return (
     <span className="inline-flex flex-col leading-tight max-md:items-end" {...(title === "" ? {} : { title })}>
       {cellHead(figure, status, out, stale)}
-      {text !== "" && <span className="whitespace-nowrap text-[11px] leading-4 text-[var(--muted)]">{text}</span>}
+      {text !== "" && (
+        <span className={`${teamLabel === null ? "whitespace-nowrap " : ""}text-[11px] leading-4 text-[var(--muted)]`}>
+          {text}
+        </span>
+      )}
     </span>
   )
 }

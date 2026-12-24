@@ -1,4 +1,3 @@
-import { useEffect } from "react"
 import type { SettingsField, SettingsValue } from "@/domains/settings"
 import { Section } from "@/shared/ui/Section"
 import { controlValue } from "../model/settingsDraft"
@@ -102,12 +101,6 @@ export function ProjectScrapeCreatorsSection({
     paidError: paidTranscriptValidationError(byId, controller.draft),
     paidNote: paidTranscriptPrereqNote(byId, controller.draft),
   }
-  const { setValidity } = controller
-
-  useEffect(() => {
-    setValidity(`${SC_PAID_TRANSCRIPT_ID}:cross`, meta.paidError === null)
-    return () => setValidity(`${SC_PAID_TRANSCRIPT_ID}:cross`, true)
-  }, [meta.paidError, setValidity])
 
   if (costRows.length === 0 && cacheRows.length === 0) return null
 
