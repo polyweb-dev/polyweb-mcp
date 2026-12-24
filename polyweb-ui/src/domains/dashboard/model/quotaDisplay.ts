@@ -7,6 +7,8 @@ import type { ProviderConfig } from "@/domains/providers/model/types";import typ
  * Native values remain strings so decimal formatting from the vendor is not
  * rewritten (or accidentally rendered in exponential notation).
  */
+export type QuotaBalanceState = "available" | "exhausted" | "unknown"
+
 export interface QuotaDisplayInput {
   remaining: string | null
   remainingPercent?: string | null
@@ -19,6 +21,7 @@ export interface QuotaDisplayInput {
   keyless?: boolean
   window?: string | null
   isOAuthPaired?: boolean
+  stale?: boolean
 }
 
 export interface QuotaDisplay {
@@ -31,11 +34,15 @@ export interface QuotaDisplay {
   resetLabel: string | null
   detail: string | null
   hasFiniteLimit: boolean
+  state: QuotaBalanceState
+  stale: boolean
 }
 
 /** Remaining-only balances read as account balances, never as budgets. */
 function isBalancePeriod(input: QuotaDisplayInput): boolean {
-  if (input.providerId === "you" || input.providerId === "youcom") return true
+  if (input.providerId === "you" || input.providerId === "youcom" || input.providerId === "scrapecreators") {
+    return true
+  }
   return (
     input.providerId === "parallel" &&
     (input.confidence === "authoritative" || Boolean(input.isOAuthPaired)) &&
@@ -64,22 +71,42 @@ function periodLabel(input: QuotaDisplayInput): string {
 /** A remaining balance with no percentage reads as available funds. */
 function isBalanceHeadline(input: QuotaDisplayInput, remaining: number | null): boolean {
   if (remaining === null) return false
+  if (input.providerId === "scrapecreators") return remaining > 0
   if (input.providerId === "you" || input.providerId === "youcom") return true
   return input.providerId === "parallel" && input.confidence === "authoritative"
 }
 
+function balanceState(remaining: number | null): QuotaBalanceState {
+  if (remaining === null) return "unknown"
+  return remaining <= 0 ? "exhausted" : "available"
+}
+
+function scrapecreatorsHeadline(remaining: number | null): string {
+  if (remaining === null) return "Balance not synced"
+  return remaining <= 0 ? "Credits exhausted" : "Balance available"
+}
+
+const BUDGET_UNCONFIGURED_PROVIDERS = new Set(["exa", "parallel", "serper", "tinyfish"])
+
+function fallbackProviderHeadline(input: QuotaDisplayInput): string {
+  const id = input.providerId ?? ""
+  if (id === "parallel" && input.isOAuthPaired) return "Balance pending"
+  if (BUDGET_UNCONFIGURED_PROVIDERS.has(id)) return "Budget not configured"
+  if (id === "brave") return "Limit unavailable"
+  if (id === "keenable") return input.keyless ? "Hourly quota pending" : "Quota pending"
+  return "Quota unavailable"
+}
+
 function quotaHeadline(input: QuotaDisplayInput, percent: number | null, remaining: number | null): string {
   if (percent !== null) return `${percent}% remaining`
+  if (input.providerId === "scrapecreators") return scrapecreatorsHeadline(remaining)
   if (isBalanceHeadline(input, remaining)) return "Balance available"
-  if (input.providerId === "parallel" && input.isOAuthPaired) return "Balance pending"
-  if (["exa", "parallel", "serper", "tinyfish"].includes(input.providerId ?? "")) return "Budget not configured"
-  if (input.providerId === "brave") return "Limit unavailable"
-  if (input.providerId === "keenable") return input.keyless ? "Hourly quota pending" : "Quota pending"
-  return "Quota unavailable"
+  return fallbackProviderHeadline(input)
 }
 
 /** Provider wording for a native counter that has neither remaining nor limit. */
 function unknownNativeValue(input: QuotaDisplayInput): string | null {
+  if (input.providerId === "scrapecreators") return "Sync to read prepaid credits"
   if (input.providerId === "parallel" && input.isOAuthPaired) return "OAuth connected"
   if (input.providerId === "exa" || input.providerId === "parallel") return "USD spend tracked separately"
   if (input.providerId === "serper") return "Prepaid credits tracked locally"
@@ -114,16 +141,25 @@ function remainingPercent(input: QuotaDisplayInput, remaining: number | null, li
   return Math.round(Math.min(100, Math.max(0, raw)) * 10) / 10
 }
 
-function quotaDetail(input: QuotaDisplayInput, nativeLabel: string): string | null {
+function scrapecreatorsDetail(nativeLabel: string, remaining: number | null, stale: boolean): string | null {
+  const staleNote = stale ? " Last reading is stale." : ""
+  if (remaining === null) return stale ? "Last reading is stale." : null
+  if (remaining <= 0) return `Prepaid credit balance is exhausted. Top up and refresh to resume.${staleNote}`
+  return `Prepaid non-expiring ${nativeLabel} balance.${staleNote}`
+}
+
+function quotaDetail(input: QuotaDisplayInput, nativeLabel: string, remaining: number | null): string | null {
   if (input.keyless) {
     return input.window
       ? `Keyless ${input.window} request headroom (locally observed); shared rate limits still apply.`
       : "Keyless shared pool (locally observed); rate-limited and not a monthly allowance."
   }
-  if (input.limit !== null && input.remaining !== null) return null
-  return input.remaining === null
-    ? null
-    : `No hard limit reported; showing remaining ${nativeLabel} balance.`
+  const stale = input.stale === true
+  if (input.providerId === "scrapecreators") return scrapecreatorsDetail(nativeLabel, remaining, stale)
+  const staleOnly = stale ? "Last reading is stale." : null
+  if (input.limit !== null && input.remaining !== null) return staleOnly
+  if (input.remaining === null) return staleOnly
+  return `No hard limit reported; showing remaining ${nativeLabel} balance.${stale ? " Last reading is stale." : ""}`
 }
 
 /**
@@ -149,7 +185,7 @@ export function quotaDisplay(input: QuotaDisplayInput): QuotaDisplay {
   const shownLabel = nativeLabel(input)
   const nativeQuotaValue = nativeValue(input, shownLabel)
   const confidenceLabel = input.confidence ?? "not reported"
-  const detail = quotaDetail(input, shownLabel)
+  const detail = quotaDetail(input, shownLabel, remainingNumber)
 
   return {
     remainingPercent: percent,
@@ -161,6 +197,8 @@ export function quotaDisplay(input: QuotaDisplayInput): QuotaDisplay {
     resetLabel: resetLabel(input.resetAt),
     detail,
     hasFiniteLimit,
+    state: balanceState(remainingNumber),
+    stale: input.stale === true,
   }
 }
 

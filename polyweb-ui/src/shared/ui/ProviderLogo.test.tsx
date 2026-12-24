@@ -48,6 +48,14 @@ describe("ProviderLogo", () => {
     expect(fallback.textContent).toBe("C")
   })
 
+  it("renders a clean text fallback for scrapecreators without a broken image", () => {
+    render(<ProviderLogo providerId="scrapecreators" name="ScrapeCreators" />)
+    const fallback = screen.getByTestId("provider-logo-fallback")
+    expect(fallback).toBeInTheDocument()
+    expect(fallback.textContent).toBe("S")
+    expect(screen.queryByRole("img")).toBeNull()
+  })
+
   it("returns null when no providerId or name is provided", () => {
     const { container } = render(<ProviderLogo />)
     expect(container.firstChild).toBeNull()

@@ -46,6 +46,7 @@ from polyweb.routers.auth import current_principal, require_admin, require_contr
 from polyweb.routers.control_errors import control_repository
 from polyweb.services.execution import ExecutionService
 from polyweb.services.limits_sync import LimitSyncService, add_vault_key_auth_status
+from polyweb.services.limits_vault_usage import enrich_vault_key_usage
 from polyweb.services.provider_limits import ProviderLimitsService
 
 #: Role gates follow the control-plane matrix: Admin guards every mutation and
@@ -165,7 +166,9 @@ def _register_vault_key_usage_routes(app: FastAPI) -> None:
         _require_provider(provider_id)
         await _require_vault_access(request, actor)
         keys = await _execution(request).vault_key_usage(provider_id, actor.id)
-        return await add_vault_key_auth_status(control_repository(request), keys)
+        repo = control_repository(request)
+        with_auth = await add_vault_key_auth_status(repo, keys)
+        return await enrich_vault_key_usage(repo, provider_id, with_auth)
 
     @app.post(
         "/api/v1/providers/{provider_id}/limits/keys/{key_id}/sync", response_model=SyncResult

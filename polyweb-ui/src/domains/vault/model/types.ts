@@ -26,6 +26,16 @@ export interface VaultKey {
   overcommit: boolean
   contention_mode: "equal" | "ratio"
   pool_count: number
+  team_pool_id?: string | null
+  team_pool_label?: string | null
+}
+
+export interface VaultTeam {
+  id: string
+  provider_type: string
+  pool_key: string
+  label: string
+  credential_ids: string[]
 }
 
 export interface KeyPoolInput {

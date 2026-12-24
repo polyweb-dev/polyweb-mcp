@@ -45,6 +45,8 @@ describe("balanceFigure", () => {
     // A keyed row of a free provider that takes a manual balance invites Set balance.
     expect(emptyBalanceText("keenable", key("api_key"), false, true)).toBe("Not set")
     expect(emptyBalanceText("brave", null, false, true)).toBe("Free tier")
+    expect(emptyBalanceText("scrapecreators", key("api_key"), false, false)).toBe("Not synced")
+    expect(emptyBalanceText("scrapecreators", null, false, false)).toBe("Not synced")
   })
 
   it("states a key balance source in the card subtitle's words", () => {

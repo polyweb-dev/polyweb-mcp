@@ -122,6 +122,7 @@ from polyweb.routers.storage import register_storage_routes
 from polyweb.routers.system_updates import register_system_update_routes
 from polyweb.routers.vault_keys import router as vault_keys_router
 from polyweb.routers.vault_pools import router as vault_pools_router
+from polyweb.routers.vault_teams import router as vault_teams_router
 from polyweb.services import result_replay as _rr
 from polyweb.services.api_keys import DEFAULT_USE_RECORDER, ApiKeyVerifier
 from polyweb.services.authorization import human_principal
@@ -385,6 +386,7 @@ def create_app(
     register_project_credential_read_routes(app)
     app.include_router(vault_keys_router)
     app.include_router(vault_pools_router)
+    app.include_router(vault_teams_router)
     app.include_router(project_pools_router)
     register_binding_routes(app)
     register_control_routes(app)

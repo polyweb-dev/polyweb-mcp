@@ -72,6 +72,31 @@ export const FIELD_SPECS: Readonly<Record<string, FieldSpec>> = {
   "execution.cache_rerank_threshold": { label: "Reranker threshold", description: "Minimum reranker equivalence score required for a gray-zone hit", control: decimal(0.5, 0.99) },
   "execution.cache_ttl_dynamic_seconds": { label: "Dynamic query lifetime (seconds)", description: "Upper cap for fast-changing queries such as news or pricing", control: int(0, 86400) },
   "execution.cache_ttl_evergreen_seconds": { label: "Evergreen query lifetime (seconds)", description: "Lifetime for stable reference queries such as docs or RFCs", control: int(0, 2592000) },
+  "execution.scrapecreators_max_credits_per_call": {
+    label: "Max credits per call",
+    description: "Maximum ScrapeCreators credits a single call may reserve (1–100; never unbounded)",
+    control: int(1, 100),
+  },
+  "execution.scrapecreators_multi_credit_enabled": {
+    label: "Multi-credit operations",
+    description: "Allow ScrapeCreators routes and options costing more than 1 credit (requires max credits ≥ 2)",
+    control: { kind: "boolean" },
+  },
+  "execution.scrapecreators_paid_transcript_enabled": {
+    label: "Paid AI transcription",
+    description: "Allow paid AI ScrapeCreators transcription routes (requires multi-credit enabled and max credits ≥ 10)",
+    control: { kind: "boolean" },
+  },
+  "execution.scrapecreators_upstream_cache_enabled": {
+    label: "ScrapeCreators upstream cache reads",
+    description: "Opt in to ScrapeCreators upstream cache_max_age freshness buckets on supported Fetch routes",
+    control: { kind: "boolean" },
+  },
+  "execution.scrapecreators_fetch_cache_ttl_seconds": {
+    label: "ScrapeCreators fetch cache lifetime (seconds)",
+    description: "Extended Fetch cache TTL ceiling (0–30 days) for ScrapeCreators routes only",
+    control: int(0, 2592000),
+  },
   "trace.detail": { label: "Payload detail", control: { kind: "enum", options: DETAIL_OPTIONS } },
   "trace.retention_days": { label: "Retention", control: int(1, 365) },
 }

@@ -1,7 +1,7 @@
 import type { ProviderAuthLimits } from "@/domains/dashboard"
 import { formatCostTotal } from "@/domains/providers"
 import { nativeFigure } from "./balanceFigure"
-import type { KeyBalance } from "./keyBalances"
+import type { KeyAllocation, KeyBalance } from "./keyBalances"
 import { isPositiveDecimal } from "./manualQuotaMath"
 import type { ProviderCardView } from "./providerCardView"
 
@@ -38,13 +38,34 @@ export function grantCaps(auth: ProviderAuthLimits): string[] {
     .map(([label, granted]) => `${label} grant ${formatCostTotal(granted)}/${grants.period}`)
 }
 
+function formatAllocation(allocation: KeyAllocation): string {
+  if (allocation.budgetLimitUsd !== null && allocation.budgetRemainingUsd !== null) {
+    const period = allocation.budgetPeriod ? `/${allocation.budgetPeriod}` : ""
+    return `${allocation.projectName}: ${formatCostTotal(allocation.budgetRemainingUsd)} of ${formatCostTotal(allocation.budgetLimitUsd)}${period} left`
+  }
+  if (allocation.rateLimit !== null) {
+    const unit = allocation.rateWindowSeconds === 1 ? "/s" : allocation.rateWindowSeconds === 3600 ? "/hr" : "/min"
+    return `${allocation.projectName}: ${allocation.rateLimit} req${unit}`
+  }
+  return allocation.projectName
+}
+
+/** Project allocation and remaining local budget lines for one key. */
+export function keyAllocationLines(key: KeyBalance | null): string[] {
+  const allocations = key?.allocations ?? []
+  return allocations.map(formatAllocation)
+}
+
 /**
- * The credit, dollar and grant caps of one Key balances row, never a rate
- * ceiling. A keyless rail has no credit allowance, so it states none. The
- * grants are the only operator cap: a remaining grant is not a second limit.
+ * The credit, dollar, grant, and project allocation caps of one Key balances
+ * row, never a rate ceiling. A keyless rail has no credit allowance, so it
+ * states none. The grants are the only operator cap: a remaining grant is not
+ * a second limit.
  */
 export function creditLimitLines(view: ProviderCardView, auth: ProviderAuthLimits, key: KeyBalance | null): string[] {
   if (auth.auth_mode === "keyless" || key?.authMode === "keyless") return []
   const allowance = allowanceCap(view, auth, key)
-  return allowance === null ? grantCaps(auth) : [allowance, ...grantCaps(auth)]
+  const grants = grantCaps(auth)
+  const allocations = keyAllocationLines(key)
+  return allowance === null ? [...grants, ...allocations] : [allowance, ...grants, ...allocations]
 }

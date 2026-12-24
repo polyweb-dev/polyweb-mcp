@@ -136,6 +136,26 @@ class VaultProject(VaultModel):
 class VaultKeyDetails(VaultKeyRead):
     rotated_at: str | None = None
     health: str | None = None
+    team_pool_id: UUID | None = None
+    team_pool_label: str | None = None
+
+
+class VaultTeamCreate(VaultModel):
+    provider_type: Literal["scrapecreators"] = "scrapecreators"
+    label: str = Field(min_length=1, max_length=100)
+    pool_key: str | None = Field(default=None, min_length=1, max_length=160)
+
+
+class VaultTeamLink(VaultModel):
+    team_pool_id: UUID
+
+
+class VaultTeamRead(VaultModel):
+    id: UUID
+    provider_type: str
+    pool_key: str
+    label: str
+    credential_ids: list[UUID] = Field(default_factory=list)
 
 
 class DeletedVaultPool(VaultModel):

@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { Link2, Pencil, Share2, RefreshCw, Trash2, Unlink } from "lucide-react"
+import { Link2, Pencil, Share2, RefreshCw, Trash2, Unlink, Users } from "lucide-react"
 import { providerTypeName } from "@/domains/providers"
 import type { KeyPool, VaultProject } from "@/domains/vault"
 import { keyServesCalls } from "@/domains/vault"
@@ -18,13 +18,16 @@ function balanceActions(row: VaultRow, onKey: (action: KeyAction, item: VaultRow
   return [{ key: "balance", label: "Connect balance", icon: Link2, onSelect: () => onKey(balance ? "connect" : "balance", balance ?? row) }]
 }
 
-function keyActions(row: VaultRow, onKey: (action: KeyAction, item: VaultRow) => void) {
+function keyActions(row: VaultRow, onKey: (action: KeyAction, item: VaultRow) => void, canManageTeams: boolean) {
   const item = row.key
   const connected = row.oauth === "connected"
   return [
     // A balance-only OAuth key never serves calls, so it cannot back a project.
     ...(keyServesCalls(item) ? [{ key: "create", label: "Share with a project", icon: Share2, onSelect: () => onKey("create", row) }] : []),
     ...(item.auth_mode === "oauth" || item.auth_mode === "keyless" ? [] : [{ key: "rotate", label: "Rotate key", icon: RefreshCw, onSelect: () => onKey("rotate", row) }]),
+    ...(canManageTeams && item.provider_type === "scrapecreators"
+      ? [{ key: "team", label: "Team mapping", icon: Users, onSelect: () => onKey("team", row) }]
+      : []),
     { key: "settings", label: "Edit key", icon: Pencil, onSelect: () => onKey("settings", row) },
     ...balanceActions(row, onKey),
     ...(item.auth_mode === "oauth" ? [{ key: "oauth", label: connected ? "Disconnect" : "Connect", icon: connected ? Unlink : Link2, onSelect: () => onKey(connected ? "disconnect" : "connect", row) }] : []),
@@ -37,9 +40,10 @@ function keyActions(row: VaultRow, onKey: (action: KeyAction, item: VaultRow) =>
  * projects it serves; expanding a key shows one row per project with its own
  * limits (the pool behind that link).
  */
-export function KeysTable({ rows, projects, onKey, onPool }: {
+export function KeysTable({ rows, projects, canManageTeams = false, onKey, onPool }: {
   rows: VaultRow[]
   projects: VaultProject[]
+  canManageTeams?: boolean
   onKey: (action: KeyAction, item: VaultRow) => void
   onPool: (action: PoolAction, item: VaultRow, pool: KeyPool) => void
 }) {
@@ -50,7 +54,7 @@ export function KeysTable({ rows, projects, onKey, onPool }: {
     <thead><tr><th>Provider</th><th>Key</th><th aria-label="Used by">Used by<HelpTip term="Used by">The projects that can call this provider with this key</HelpTip></th><th aria-label="Rate limit">Rate limit<HelpTip term="a rate limit">The most calls this key may make in a time window, shared by every project that uses it</HelpTip></th><th><span className="sr-only">Actions</span></th></tr></thead>
     <tbody>{sorted.map((row) => {
       const open = expanded.includes(row.key.id)
-      return <KeyRows key={row.key.id} row={row} open={open} projects={projects} actions={keyActions(row, onKey)}
+      return <KeyRows key={row.key.id} row={row} open={open} projects={projects} actions={keyActions(row, onKey, canManageTeams)}
         onToggle={() => setExpanded(open ? expanded.filter((id) => id !== row.key.id) : [...expanded, row.key.id])}
         onPool={(action, pool) => onPool(action, row, pool)} />
     })}</tbody>
