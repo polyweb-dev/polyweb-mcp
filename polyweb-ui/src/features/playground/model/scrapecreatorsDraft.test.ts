@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest"
 import type { ProjectSettings } from "@/domains/settings"
 import { FETCH_PLATFORMS, SEARCH_PLATFORMS } from "./scrapecreatorsCatalog"
 import {
+  alignDraftMode,
   buildScrapeCreatorsProviderOptions,
   computeScrapeCreatorsCost,
   createScrapeCreatorsDraft,
+  createScrapeCreatorsDraftActions,
   policyFromProjectSettings,
   setDraftCacheMaxAge,
   setDraftCursor,
@@ -158,5 +160,33 @@ describe("scrapecreatorsDraft", () => {
     google = setDraftCursor(google, "next-token")
     expect(google.cursor).toBe("next-token")
     expect(google.page).toBe("")
+
+    // Bound actions align mode and apply all transient draft setters cleanly.
+    let current = createScrapeCreatorsDraft("search")
+    const actions = createScrapeCreatorsDraftActions(
+      (fn) => { current = fn(current) },
+      "fetch",
+      "https://www.instagram.com/p/demo/",
+    )
+    expect(alignDraftMode(current, "fetch", "https://www.instagram.com/p/demo/").mode).toBe("fetch")
+    actions.setScPlatform("instagram")
+    actions.setScResource("post")
+    actions.setScFilter("download_media", true)
+    actions.setScCacheMaxAge("7d")
+    actions.setScCursor("cur-a")
+    actions.setScPage("2")
+    actions.setScRoutingMode("prefer")
+    actions.setScAllowFallback(true)
+    actions.setScPaidOptInConfirmed(true)
+    expect(current).toMatchObject({
+      mode: "fetch",
+      platform: "instagram",
+      resource: "post",
+      cacheMaxAge: "7d",
+      page: "2",
+      routingMode: "prefer",
+      allowFallback: true,
+      paidOptInConfirmed: true,
+    })
   })
 })

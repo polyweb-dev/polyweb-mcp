@@ -55,45 +55,75 @@ function renderCreditsCell(row: UsageRollupRow) {
   return <td className={NUM}>{dash(formatMetric(row.credits, "credits"), row.credits === 0 && !hasZero)}</td>
 }
 
+function rowShowsCredits(row: UsageRollupRow): boolean {
+  return (
+    row.credits > 0 ||
+    Boolean(row.creditsRecorded) ||
+    (row.zeroCreditCalls ?? 0) > 0 ||
+    (row.unknownCreditCalls ?? 0) > 0
+  )
+}
+
+interface RollupTableFlags {
+  withCache: boolean
+  withCredits: boolean
+  withRetries: boolean
+}
+
+function buildRollupColumns(heading: string, flags: RollupTableFlags): UsageColumn[] {
+  const cols: UsageColumn[] = [{ label: heading }, { label: "Share" }, { label: "Calls", numeric: true }]
+  if (flags.withCache) cols.push({ label: "Cache hits", numeric: true })
+  cols.push({ label: "Cost", numeric: true })
+  if (flags.withCache) {
+    cols.push({ label: "Avoided", numeric: true, hint: "Spend the cache avoided, estimated from catalog prices" })
+  }
+  if (flags.withCredits) cols.push({ label: "Provider credits", numeric: true })
+  if (flags.withRetries) cols.push({ label: "Retries", numeric: true })
+  return cols
+}
+
+function renderCacheHitsCell(cache: { hits: number; misses: number }) {
+  const lookups = cache.hits + cache.misses
+  return (
+    <td className={NUM}>
+      {cache.hits.toLocaleString("en-US")}
+      {lookups > 0 && <span className="ml-1.5 text-[12px] text-[var(--muted)]">{formatPercent(cache.hits / lookups, 0)}</span>}
+    </td>
+  )
+}
+
+function renderRollupRow(row: UsageRollupRow, metric: UsageMetric, total: number, flags: RollupTableFlags) {
+  const cache = row.cache ?? NO_CACHE
+  const retries = row.retryCount ?? 0
+  return (
+    <tr key={row.key}>
+      <td className="whitespace-nowrap font-medium text-[var(--text-strong)]">{row.label}</td>
+      {renderShareCell(shareOf(metricValue(row, metric), total), USAGE_METRIC_TONES[metric])}
+      <td className={NUM}>{row.calls.toLocaleString("en-US")}</td>
+      {flags.withCache && renderCacheHitsCell(cache)}
+      {renderCostCell(row)}
+      {flags.withCache && (
+        <td className={`${NUM} text-[var(--accent-seafoam)]`}>
+          {dash(formatCacheSavingsUsd(cache.savedUsd), cache.savedUsd === 0)}
+        </td>
+      )}
+      {flags.withCredits && renderCreditsCell(row)}
+      {flags.withRetries && <td className={NUM}>{dash(retries.toLocaleString("en-US"), retries === 0)}</td>}
+    </tr>
+  )
+}
+
 /** Operation or day rollups with an inline share bar of the active metric; per-day rows add cache columns. */
 export function UsageRollupTable({ heading, rows, metric }: { heading: string; rows: readonly UsageRollupRow[]; metric: UsageMetric }) {
-  const withCache = rows.some((row) => row.cache !== undefined)
-  const withCredits = rows.some(
-    (row) => row.credits > 0 || row.creditsRecorded || (row.zeroCreditCalls ?? 0) > 0 || (row.unknownCreditCalls ?? 0) > 0,
-  )
-  const withRetries = rows.some((row) => (row.retryCount ?? 0) > 0)
+  const flags: RollupTableFlags = {
+    withCache: rows.some((row) => row.cache !== undefined),
+    withCredits: rows.some(rowShowsCredits),
+    withRetries: rows.some((row) => (row.retryCount ?? 0) > 0),
+  }
   const total = rows.reduce((sum, row) => sum + metricValue(row, metric), 0)
-  const columns: UsageColumn[] = [
-    { label: heading }, { label: "Share" }, { label: "Calls", numeric: true },
-    ...(withCache ? [{ label: "Cache hits", numeric: true }] : []),
-    { label: "Cost", numeric: true },
-    ...(withCache ? [{ label: "Avoided", numeric: true, hint: "Spend the cache avoided, estimated from catalog prices" }] : []),
-    ...(withCredits ? [{ label: "Provider credits", numeric: true }] : []),
-    ...(withRetries ? [{ label: "Retries", numeric: true }] : []),
-  ]
   return renderUsageTable({
     label: "Usage breakdown",
-    columns,
-    rows: rows.map((row) => {
-      const cache = row.cache ?? NO_CACHE
-      const lookups = cache.hits + cache.misses
-      return (
-        <tr key={row.key}>
-          <td className="whitespace-nowrap font-medium text-[var(--text-strong)]">{row.label}</td>
-          {renderShareCell(shareOf(metricValue(row, metric), total), USAGE_METRIC_TONES[metric])}
-          <td className={NUM}>{row.calls.toLocaleString("en-US")}</td>
-          {withCache && (
-            <td className={NUM}>
-              {cache.hits.toLocaleString("en-US")}
-              {lookups > 0 && <span className="ml-1.5 text-[12px] text-[var(--muted)]">{formatPercent(cache.hits / lookups, 0)}</span>}
-            </td>
-          )}
-          {renderCostCell(row)}
-          {withCache && <td className={`${NUM} text-[var(--accent-seafoam)]`}>{dash(formatCacheSavingsUsd(cache.savedUsd), cache.savedUsd === 0)}</td>}
-          {withCredits && renderCreditsCell(row)}
-          {withRetries && <td className={NUM}>{dash((row.retryCount ?? 0).toLocaleString("en-US"), (row.retryCount ?? 0) === 0)}</td>}
-        </tr>
-      )
-    }),
+    columns: buildRollupColumns(heading, flags),
+    rows: rows.map((row) => renderRollupRow(row, metric, total, flags)),
   })
 }

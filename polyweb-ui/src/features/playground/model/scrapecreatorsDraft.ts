@@ -218,6 +218,48 @@ export function setDraftCacheMaxAge(draft: ScrapeCreatorsDraft, raw: string): Sc
   return { ...draft, cacheMaxAge: valid ? (raw as ScrapeCreatorsCacheMaxAge) : "" }
 }
 
+/** Keep a draft synchronized with the active Playground mode. */
+export function alignDraftMode(
+  draft: ScrapeCreatorsDraft,
+  mode: ScrapeCreatorsMode,
+  fetchUrl: string,
+): ScrapeCreatorsDraft {
+  return draft.mode === mode ? draft : setDraftOperation(draft, mode, fetchUrl)
+}
+
+export interface ScrapeCreatorsDraftActions {
+  setScPlatform: (platform: string) => void
+  setScResource: (resource: string) => void
+  setScFilter: (key: string, value: ScrapeCreatorsFilterValue | null) => void
+  setScCursor: (cursor: string) => void
+  setScPage: (page: string) => void
+  setScCacheMaxAge: (value: string) => void
+  setScRoutingMode: (routingMode: "require" | "prefer") => void
+  setScAllowFallback: (allowFallback: boolean) => void
+  setScPaidOptInConfirmed: (paidOptInConfirmed: boolean) => void
+}
+
+/** Build controller setters bound to one React state updater and active mode. */
+export function createScrapeCreatorsDraftActions(
+  update: (fn: (prev: ScrapeCreatorsDraft) => ScrapeCreatorsDraft) => void,
+  mode: ScrapeCreatorsMode,
+  fetchUrl: string,
+): ScrapeCreatorsDraftActions {
+  const aligned = (fn: (draft: ScrapeCreatorsDraft) => ScrapeCreatorsDraft) =>
+    update((prev) => fn(alignDraftMode(prev, mode, fetchUrl)))
+  return {
+    setScPlatform: (platform) => aligned((draft) => setDraftPlatform(draft, platform)),
+    setScResource: (resource) => aligned((draft) => setDraftResource(draft, resource)),
+    setScFilter: (key, value) => aligned((draft) => setDraftFilter(draft, key, value)),
+    setScCursor: (cursor) => update((prev) => setDraftCursor(prev, cursor)),
+    setScPage: (page) => update((prev) => setDraftPage(prev, page)),
+    setScCacheMaxAge: (value) => update((prev) => setDraftCacheMaxAge(prev, value)),
+    setScRoutingMode: (routingMode) => update((prev) => ({ ...prev, routingMode })),
+    setScAllowFallback: (allowFallback) => update((prev) => ({ ...prev, allowFallback })),
+    setScPaidOptInConfirmed: (paidOptInConfirmed) => update((prev) => ({ ...prev, paidOptInConfirmed })),
+  }
+}
+
 function routeIsPaidTranscript(
   route: ScrapeCreatorsRouteSpec,
   filters: Record<string, ScrapeCreatorsFilterValue>,

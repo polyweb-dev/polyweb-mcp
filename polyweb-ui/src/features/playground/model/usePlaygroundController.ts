@@ -33,16 +33,12 @@ import { useResultPreview } from "./useResultPreview"
 import { createExecuteHandler } from "./playgroundExecuteAction"
 import { createFetchResultHandler } from "./playgroundFetchAction"
 import {
+  alignDraftMode,
   computeScrapeCreatorsCost,
   createScrapeCreatorsDraft,
+  createScrapeCreatorsDraftActions,
   DEFAULT_SCRAPECREATORS_POLICY,
-  setDraftCacheMaxAge,
-  setDraftCursor,
-  setDraftFilter,
   setDraftOperation,
-  setDraftPage,
-  setDraftPlatform,
-  setDraftResource,
   syncDraftWithFetchUrl,
   type ScrapeCreatorsCostSummary,
   type ScrapeCreatorsDraft,
@@ -175,31 +171,12 @@ function useScrapeCreatorsDraftState(
   const [rawDraft, setRawDraft] = useState<ScrapeCreatorsDraft>(() =>
     createScrapeCreatorsDraft(mode, fetchUrl),
   )
-  // Keep draft mode synchronized cleanly if permission fallback changed mode.
-  const scDraft = rawDraft.mode === mode ? rawDraft : setDraftOperation(rawDraft, mode, fetchUrl)
+  const scDraft = alignDraftMode(rawDraft, mode, fetchUrl)
   const scCost = useMemo(() => computeScrapeCreatorsCost(scDraft, policy), [scDraft, policy])
   const scSubmitBlocked =
     selectedProviderId === "scrapecreators" && scCost.requiresPaidOptIn && !scDraft.paidOptInConfirmed
-
-  return {
-    scDraft,
-    scCost,
-    scSubmitBlocked,
-    setRawDraft,
-    setScPlatform: (platform: string) => setRawDraft((prev) => setDraftPlatform(prev.mode === mode ? prev : setDraftOperation(prev, mode, fetchUrl), platform)),
-    setScResource: (resource: string) => setRawDraft((prev) => setDraftResource(prev.mode === mode ? prev : setDraftOperation(prev, mode, fetchUrl), resource)),
-    setScFilter: (key: string, value: ScrapeCreatorsFilterValue | null) =>
-      setRawDraft((prev) => setDraftFilter(prev.mode === mode ? prev : setDraftOperation(prev, mode, fetchUrl), key, value)),
-    setScCursor: (cursor: string) => setRawDraft((prev) => setDraftCursor(prev, cursor)),
-    setScPage: (page: string) => setRawDraft((prev) => setDraftPage(prev, page)),
-    setScCacheMaxAge: (value: string) => setRawDraft((prev) => setDraftCacheMaxAge(prev, value)),
-    setScRoutingMode: (routingMode: "require" | "prefer") =>
-      setRawDraft((prev) => ({ ...prev, routingMode })),
-    setScAllowFallback: (allowFallback: boolean) =>
-      setRawDraft((prev) => ({ ...prev, allowFallback })),
-    setScPaidOptInConfirmed: (paidOptInConfirmed: boolean) =>
-      setRawDraft((prev) => ({ ...prev, paidOptInConfirmed })),
-  }
+  const actions = createScrapeCreatorsDraftActions(setRawDraft, mode, fetchUrl)
+  return { scDraft, scCost, scSubmitBlocked, setRawDraft, ...actions }
 }
 
 function shouldResetProviderForMode(
