@@ -5,6 +5,7 @@ import { Button } from "@/shared/ui/button"
 import { NumericField } from "@/shared/ui/NumericField"
 import type { PlaygroundController } from "../model/usePlaygroundController"
 import { CacheModeControl } from "./CacheModeControl"
+import { ScrapeCreatorsControls } from "./ScrapeCreatorsControls"
 
 const quickQueries = [
   "python async search aggregator",
@@ -98,6 +99,7 @@ export function SearchOptions({ controller }: { controller: PlaygroundController
         </div>
         <CacheModeControl value={controller.cacheMode} onChange={controller.setCacheMode} />
       </div>
+      <ScrapeCreatorsControls controller={controller} />
     </>
   )
 }

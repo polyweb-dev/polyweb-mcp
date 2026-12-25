@@ -1,5 +1,6 @@
 """Provider-neutral request, response, usage, and error models."""
 
+from collections.abc import Mapping
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -17,10 +18,18 @@ from pydantic import (
     model_validator,
 )
 
-from polyweb.models.cache import CacheMode, ItemCacheInfo, ResponseCacheInfo
+from polyweb.models.cache import (
+    CacheMode,
+    ItemCacheInfo,
+    ResponseCacheInfo,
+    UpstreamCacheObservation,
+)
 from polyweb.models.provider_access import ALL_BITS
 from polyweb.models.provider_names import ProviderName
 from polyweb.models.provider_options import FetchProviderOptions, SearchProviderOptions
+from polyweb.models.scrapecreators.options import resolve_fetch_route, resolve_search_route
+from polyweb.models.scrapecreators.resolver import resolve_search_request_filters
+from polyweb.models.scrapecreators.url_matchers import validate_raw_fetch_url
 
 
 def parse_decimal(value: object, *, allow_negative: bool = False) -> Decimal:
@@ -113,6 +122,28 @@ class SearchRequest(ContractModel):
             "Most characters of text kept across all results; the server ceiling still applies."
         ),
     )
+
+    @model_validator(mode="after")
+    def _validate_scrapecreators_search_filters(self) -> Self:
+        if self.provider_options is None or self.provider_options.scrapecreators is None:
+            return self
+        if self.mode is not None:
+            raise ValueError("ScrapeCreators Search does not support mode")
+        if self.extra_bundles > 0:
+            raise ValueError("ScrapeCreators Search does not support extra_bundles")
+        if self.domains:
+            raise ValueError("ScrapeCreators Search does not support domains filtering")
+        sc_opts = self.provider_options.scrapecreators
+        descriptor = resolve_search_route(sc_opts)
+        if descriptor.query_wire_param == "hashtag" and not self.query.lstrip("#").strip():
+            raise ValueError("hashtag query must not be blank")
+        resolve_search_request_filters(
+            descriptor,
+            sc_opts._option_values(),
+            country_code=self.country_code,
+            language=self.language,
+        )
+        return self
 
     @model_serializer(mode="wrap")
     def _serialize_unset_caps(self, handler: Any) -> Any:
@@ -209,6 +240,22 @@ class FetchRequest(ContractModel):
     provider_options: FetchProviderOptions | None = Field(default=None, alias="providerOptions")
     cache_mode: CacheMode = CacheMode.AUTO
 
+    @model_validator(mode="before")
+    @classmethod
+    def _validate_raw_scrapecreators_url(cls, value: Any) -> Any:
+        if not isinstance(value, Mapping):
+            return value
+        opts = value.get("providerOptions")
+        if opts is None:
+            opts = value.get("provider_options")
+        has_sc = (isinstance(opts, Mapping) and opts.get("scrapecreators") is not None) or (
+            isinstance(opts, FetchProviderOptions) and opts.scrapecreators is not None
+        )
+        raw_url = value.get("url")
+        if has_sc and isinstance(raw_url, str):
+            validate_raw_fetch_url(raw_url)
+        return value
+
     @model_validator(mode="after")
     def validate_supported_providers(self) -> Self:
         unsupported = list(
@@ -221,6 +268,18 @@ class FetchRequest(ContractModel):
         if unsupported:
             joined = ", ".join(unsupported)
             raise ValueError(f"provider {joined!r} does not support 'fetch'")
+        if self.provider_options is not None and self.provider_options.scrapecreators is not None:
+            if self.zero_data_retention:
+                raise ValueError("ScrapeCreators does not support zero_data_retention")
+            if self.url_count > 1:
+                raise ValueError("ScrapeCreators Fetch supports only a single URL per request")
+            if self.pdf_pages > 0:
+                raise ValueError("ScrapeCreators Fetch does not support pdf_pages")
+            if self.json_extract:
+                raise ValueError("ScrapeCreators Fetch does not support json_extract")
+            if self.enhanced:
+                raise ValueError("ScrapeCreators Fetch does not support enhanced extraction")
+            resolve_fetch_route(str(self.url), self.provider_options.scrapecreators)
         return self
 
 
@@ -238,6 +297,7 @@ class FetchResponse(ContractModel):
     document: FetchedDocument
     usage: "UsageEvent | None" = None
     usage_gap: dict[str, Any] | None = Field(default=None, exclude=True)
+    upstream_cache: UpstreamCacheObservation | None = Field(default=None, exclude=True)
     waterfall: list[ProviderTraceItem] = Field(default_factory=list)
     provider_metadata: dict[str, Any] | None = None
     cache: ResponseCacheInfo | None = None

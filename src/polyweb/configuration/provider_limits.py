@@ -1,11 +1,11 @@
 """Documented provider limit catalog and approved CRD reference.
 
-The catalog holds one record per provider, operation, and auth mode. Eighteen
-keyed records cover the nine providers for search and fetch. Ten documented
+The catalog holds one record per provider, operation, and auth mode. Twenty
+keyed records cover the ten providers for search and fetch. Ten documented
 keyless operation records cover Keenable, Firecrawl, Tavily, Parallel, and
-You.com (search and fetch each). The catalog therefore holds 28 records:
-unsupported combinations have no record at all, and Tinyfish, Brave, Exa, and
-Serper keyless combinations are hidden.
+You.com (search and fetch each). The catalog therefore holds 30 records:
+unsupported combinations have no record at all, and Tinyfish, Brave, Exa,
+Serper, and ScrapeCreators keyless combinations are hidden.
 
 The catalog also declares each provider's documented free and paid subpools.
 Those declarations are entitlement and reset documentation, not vendor
@@ -46,9 +46,13 @@ __all__ = [
     "CRD_USD_REFERENCE",
     "PROVIDER_AUTH_KEYLESS",
     "PROVIDER_IDS",
+    "SCRAPECREATORS_BUSINESS_USD_PER_CREDIT",
+    "SCRAPECREATORS_FREELANCE_USD_PER_CREDIT",
+    "ScrapeCreatorsPricingPlan",
     "documented_keyless_operations",
     "provider_limit_defaults",
     "provider_tier_defaults",
+    "scrapecreators_price_profile",
 ]
 
 PROVIDER_IDS: Final[tuple[str, ...]] = (
@@ -57,6 +61,7 @@ PROVIDER_IDS: Final[tuple[str, ...]] = (
     "firecrawl",
     "keenable",
     "parallel",
+    "scrapecreators",
     "serper",
     "tavily",
     "tinyfish",
@@ -66,7 +71,7 @@ PROVIDER_IDS: Final[tuple[str, ...]] = (
 # Keyless rails with no adapter transport in this phase.
 PROVIDER_AUTH_KEYLESS: Final[tuple[str, ...]] = ("firecrawl", "keenable", "parallel", "you")
 
-CATALOG_RECORD_COUNT: Final[int] = 28
+CATALOG_RECORD_COUNT: Final[int] = 30
 
 # Tavily search and extract draw on one documented default bucket. The search
 # bucket ID stays the ID stored attempts already use, so prior minute counts
@@ -90,9 +95,65 @@ BRAVE_USD_PER_REQUEST: Final[Decimal] = Decimal("0.005")
 EXA_USD_PER_SEARCH: Final[Decimal] = Decimal("0.007")
 EXA_USD_PER_PAGE: Final[Decimal] = Decimal("0.001")
 PARALLEL_USD_PER_TURBO: Final[Decimal] = Decimal("0.001")
+SCRAPECREATORS_FREELANCE_USD_PER_CREDIT: Final[Decimal] = Decimal("0.00188")
+SCRAPECREATORS_BUSINESS_USD_PER_CREDIT: Final[Decimal] = Decimal("0.000994")
 SERPER_STARTER_USD_PER_CREDIT: Final[Decimal] = Decimal("0.001")
 YOUCOM_USD_PER_SEARCH: Final[Decimal] = Decimal("0.005")
 YOUCOM_USD_PER_PAGE: Final[Decimal] = Decimal("0.001")
+
+ScrapeCreatorsPricingPlan = Literal["freelance", "business", "enterprise"]
+
+
+def scrapecreators_price_profile(
+    plan: ScrapeCreatorsPricingPlan = "freelance",
+    *,
+    enterprise_usd_per_credit: Decimal | str | int | None = None,
+) -> CRDPriceProfile:
+    """Return the exact Decimal USD-estimate profile for a ScrapeCreators credit pack.
+
+    Default Freelance ($47 / 25k) estimates ``$0.00188`` per credit; Business
+    ($497 / 500k) estimates ``$0.000994`` per credit. Enterprise requires an
+    explicit positive exact Decimal rate; omitting it leaves the USD conversion
+    unknown (``None``) rather than assuming a pack rate or zero, while native
+    credits remain authoritative.
+    """
+
+    if plan != "enterprise":
+        if enterprise_usd_per_credit is not None:
+            raise ValueError("enterprise_usd_per_credit is only valid for the enterprise plan")
+        if plan == "freelance":
+            return _profile(
+                str(SCRAPECREATORS_FREELANCE_USD_PER_CREDIT),
+                source="freelance_reference",
+                estimated=True,
+            )
+        if plan == "business":
+            return _profile(
+                str(SCRAPECREATORS_BUSINESS_USD_PER_CREDIT),
+                source="business_reference",
+                estimated=True,
+            )
+        raise ValueError(f"unsupported ScrapeCreators pricing plan: {plan!r}")
+    if enterprise_usd_per_credit is None:
+        return _profile(None, source="enterprise_unpriced", estimated=True)
+    if isinstance(enterprise_usd_per_credit, (bool, float)):
+        raise ValueError("enterprise_usd_per_credit must be an exact Decimal, int, or string")
+    try:
+        parsed = (
+            enterprise_usd_per_credit
+            if isinstance(enterprise_usd_per_credit, Decimal)
+            else Decimal(str(enterprise_usd_per_credit))
+        )
+    except (ArithmeticError, ValueError) as exc:
+        raise ValueError("enterprise_usd_per_credit must be a valid Decimal") from exc
+    if not parsed.is_finite() or parsed <= 0:
+        raise ValueError("enterprise_usd_per_credit must be finite and positive")
+    return CRDPriceProfile(
+        reference_usd_per_crd=CRD_USD_REFERENCE,
+        native_usd_per_unit=parsed,
+        source="enterprise_explicit",
+        estimated=True,
+    )
 
 
 def _request_window(
@@ -987,13 +1048,64 @@ def _serper_records() -> list[ProviderLimitRecord]:
     ]
 
 
+def _scrapecreators_records() -> list[ProviderLimitRecord]:
+    """Build the documented ScrapeCreators keyed records.
+
+    Keyed Search and Fetch share one prepaid non-expiring native credit pool
+    (``scrapecreators:keyed:credit``) with no recurring free allowance and no
+    assumed starting balance. Standard verified routes reserve 1 credit, while
+    route-specific multipliers are derived from the same pure dispatch rules
+    the adapter executes. USD estimates default to Freelance ``$0.00188`` per
+    credit (Business ``$0.000994``, or explicit Enterprise pricing); native
+    credits remain authoritative.
+    """
+
+    profile = scrapecreators_price_profile("freelance")
+    budget = _budget(
+        BudgetModel.CREDITS,
+        free_allowance=None,
+        allowance_unit="credits",
+        allowance_period=None,
+        cost_per_1k="1.88",
+        native_cost="1",
+        usd_per_call=str(SCRAPECREATORS_FREELANCE_USD_PER_CREDIT),
+        on_exhausted=ExhaustAction.HTTP_402,
+        usage_api="https://api.scrapecreators.com/v1/account/credit-balance",
+    )
+    return [
+        _record(
+            "scrapecreators",
+            LimitOperation.SEARCH,
+            AuthMode.KEYED,
+            rate=_unpublished_rate(),
+            budget=budget,
+            pool_unit=UnitKind.CREDIT,
+            profile=profile,
+            plan_name="Prepaid credits",
+            usage_url="https://app.scrapecreators.com/",
+        ),
+        _record(
+            "scrapecreators",
+            LimitOperation.FETCH,
+            AuthMode.KEYED,
+            rate=_unpublished_rate(),
+            budget=budget,
+            pool_unit=UnitKind.CREDIT,
+            profile=profile,
+            plan_name="Prepaid credits",
+            usage_url="https://app.scrapecreators.com/",
+        ),
+    ]
+
+
 def provider_limit_defaults() -> tuple[ProviderLimitRecord, ...]:
     """Return the documented catalog in stable catalog order.
 
     Slice C1 holds the two keyed Brave records, slice P1 holds the four keyed
     and keyless Parallel records, and slice C6 adds the four keyed and keyless
     Tavily records. The other provider builders arrive with their own slices,
-    including the two keyed You.com records.
+    including the two keyed You.com records and the two keyed ScrapeCreators
+    prepaid credit records.
     """
 
     records: list[ProviderLimitRecord] = []
@@ -1007,6 +1119,7 @@ def provider_limit_defaults() -> tuple[ProviderLimitRecord, ...]:
         _exa_records,
         _you_records,
         _serper_records,
+        _scrapecreators_records,
     ):
         records.extend(builder())
     return tuple(records)
@@ -1295,6 +1408,20 @@ def provider_tier_defaults() -> dict[str, list[TierBalance]]:
                 funding_mode=FundingMode.PREPAID,
                 confidence=Confidence.UNKNOWN,
                 label="Purchased prepaid credit packs (Starter $0.001/credit)",
+            ),
+        ],
+        "scrapecreators:keyed": [
+            _tier(
+                "scrapecreators:keyed:credit",
+                "paid",
+                credit,
+                allowance=None,
+                remaining=None,
+                reset_rule=ResetRule.NEVER,
+                funding_mode=FundingMode.PREPAID,
+                source="documented_plan",
+                confidence=Confidence.UNKNOWN,
+                label="Prepaid credits (never expire; shared across Search and Fetch)",
             ),
         ],
     }

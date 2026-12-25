@@ -64,7 +64,7 @@ When a provider rejects a request with HTTP `402` for spent funds, Polyweb marks
 
 After you add credits with the vendor, open **Settings → Administration → Quotas → Key balances** and use one of two paths:
 
-- **Automatic or manual vendor refresh**: for providers with a balance API (Tavily, Firecrawl, Parallel with connected OAuth, You.com), select **Refresh** on the key row or wait for the next automatic sync. Polyweb clears the block once the vendor reports positive funds.
+- **Automatic or manual vendor refresh**: for providers with a balance API (Tavily, Firecrawl, Parallel with connected OAuth, You.com, ScrapeCreators via `GET /v1/account/credit-balance`), select **Refresh** on the key row or wait for the next automatic sync. Polyweb clears the block once the vendor reports positive funds. For ScrapeCreators, per-key `402` (`api_key_credit_limit_exceeded`) isolates only that key without zeroing a shared team pool, while team-wide `402` (`insufficient_credits`) blocks the team until topped up and refreshed.
 - **Per-key Set balance**: use this path for providers without a balance API (Brave Search, Exa, Serper, Keenable keyed), or to unblock any `402`-blocked paid key immediately. Select **Set balance** on that key row, enter the new allowance and remaining balance, and select **Save balance**.
 
 See [System administration](/dashboard/system-admin/) for field details and screenshots.

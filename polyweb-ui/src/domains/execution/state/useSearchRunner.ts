@@ -24,25 +24,33 @@ interface SearchRunnerDeps {
   catalogNameOf: (id: string) => string | undefined;
 }
 
+function resolveSearchMode(request: SearchRequest, isFanout: boolean, providerIds: readonly string[]) {
+  if (request.routingMode !== undefined) return request.routingMode
+  if (isFanout) return "fanout"
+  return providerIds.length > 0 ? "require" : "auto"
+}
+
 /** Wire body of one project search: the server routes across the project bindings. */
 export function searchBody(projectId: string, request: SearchRequest): BackendSearchRequest {
   const providerIds = request.providerIds ?? [];
   const isFanout = Boolean(request.fanout);
-  return {
+  const body: BackendSearchRequest = {
     project_id: projectId,
     query: request.query.trim(),
     limit: clampLimit(request.maxResults),
-    language: null,
-    country_code: null,
+    language: request.language ?? null,
+    country_code: request.countryCode ?? null,
     domains: [],
     routing: {
-      mode: isFanout ? "fanout" : providerIds.length > 0 ? "require" : "auto",
+      mode: resolveSearchMode(request, isFanout, providerIds),
       providers: providerIds.map(toBackendId),
-      allow_fallback: true,
+      allow_fallback: request.allowFallback ?? true,
     },
-    ...(isFanout ? { fanout: true } : {}),
-    ...(request.cacheMode !== undefined ? { cache_mode: request.cacheMode } : {}),
   };
+  if (request.providerOptions !== undefined) body.providerOptions = request.providerOptions;
+  if (isFanout) body.fanout = true;
+  if (request.cacheMode !== undefined) body.cache_mode = request.cacheMode;
+  return body;
 }
 
 /**

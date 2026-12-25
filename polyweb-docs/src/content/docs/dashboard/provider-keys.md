@@ -27,6 +27,8 @@ Add, edit, rotate, and share forms open as a **side panel** beside the key list 
 
 Parallel search and fetch calls always use an API key. When adding a Parallel key, an optional **Connect balance** checkbox (checked by default) pairs a balance-only OAuth connection (`balance:read`) in the same flow so Polyweb can refresh live credits. The API key and its balance connection appear together as **one single row** with a balance status tag, and you can connect or disconnect balance later from the row menu.
 
+For **ScrapeCreators**, shared configurations (two or more keys in one project or one key across two or more projects) require linking keys to an explicit account-scoped team pool (**Teams** / `/api/v1/account/vault/teams`) covering both search and fetch so shared team credits and per-key `402` caps are tracked accurately. See the [ScrapeCreators guide](/providers/scrapecreators/#explicit-team-pool-mapping).
+
 Use the header **More actions** menu for bulk workflows: **Free providers for a project** (connect keyless providers in one step) and **Share keys with a project** (create pools for multiple keys at once).
 
 Under **Advanced** you can record what the provider allows for this key:

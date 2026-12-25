@@ -22,10 +22,15 @@ from uuid import UUID
 import httpx
 from pydantic import SecretStr, ValidationError
 
-from polyweb.infrastructure.observability import _ALLOWLISTED_ERROR_CATEGORIES, error_reason_of
+from polyweb.infrastructure.observability import (
+    _ALLOWLISTED_ERROR_CATEGORIES,
+    error_reason_of,
+    suppress_payload_capture,
+)
 from polyweb.infrastructure.observability_asgi import (
     FORWARD_SIGNATURE_HEADER,
     FORWARD_TIMESTAMP_HEADER,
+    METADATA_ONLY_HEADER,
     PARENT_SPAN_HEADER,
     REQUEST_ID_HEADER,
     TRACE_HEADER,
@@ -87,6 +92,7 @@ class ExecutionForwardError(RuntimeError):
         billed: Any = _BILL_UNSET,
         request_id: str | None = None,
         budget: dict[str, str] | None = None,
+        metadata_only: bool = False,
     ) -> None:
         super().__init__(message)
         self.category = category
@@ -100,6 +106,7 @@ class ExecutionForwardError(RuntimeError):
         self.retryable, self.request_id, self.budget = retryable, request_id, budget
         self.has_wire_billed = billed is not _BILL_UNSET
         self.billed: bool | None = billed if isinstance(billed, bool) else None
+        self.metadata_only = metadata_only
 
 
 class ExecutionForwarder:
@@ -233,6 +240,8 @@ class ExecutionForwarder:
             raise ExecutionForwardError(
                 "execution is temporarily unavailable", category="authority_unavailable"
             ) from error
+        if response.headers.get(METADATA_ONLY_HEADER) == "1":
+            suppress_payload_capture()
         self._raise_wire_refusal(response)
         body = response.json()
         if not isinstance(body, dict):
@@ -293,10 +302,7 @@ class ExecutionForwarder:
         """Raise the safe category for one non-success wire status."""
 
         if response.status_code in (401, 403):
-            u = response.status_code == 401
-            msg = "not authenticated" if u else "execution is not permitted"
-            cat = "authentication_required" if u else "not_permitted"
-            raise ExecutionForwardError(msg, category=cat, request_id=_wm(response)["request_id"])
+            _raise_auth_refusal(response)
         if response.status_code == 402:
             _raise_spend(response)
         if response.status_code == 429:
@@ -416,7 +422,28 @@ def _wm(r: httpx.Response, d: str | None = None, b: dict[str, Any] | None = None
         m["billed"] = bd["billed"]
     elif r.status_code >= 500:
         m["billed"] = None
+    if r.headers.get(METADATA_ONLY_HEADER) == "1":
+        m["metadata_only"] = True
     return m
+
+
+def _raise_auth_refusal(response: httpx.Response) -> None:
+    """Raise safe 401/403 wire categories, preserving provider policy refusals."""
+
+    if response.status_code == 401:
+        raise ExecutionForwardError(
+            "not authenticated",
+            category="authentication_required",
+            request_id=_wm(response)["request_id"],
+        )
+    m = _wm(response, "not_permitted")
+    if m["provider"] is not None:
+        err = ExecutionForwardError("", category="not_permitted", **m)
+        msg = error_reason_of(err, provider=m["provider"]) or "execution is not permitted"
+        raise ExecutionForwardError(msg, category="not_permitted", **m)
+    raise ExecutionForwardError(
+        "execution is not permitted", category="not_permitted", request_id=m["request_id"]
+    )
 
 
 def _raise_spend(r: httpx.Response, b: dict[str, Any] | None = None) -> None:

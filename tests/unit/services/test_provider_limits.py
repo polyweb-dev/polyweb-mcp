@@ -642,3 +642,25 @@ async def test_funds_detail_pool_bound_and_missing_operation_grant() -> None:
             "remaining_usd": "0",
             "reset_at": "2026-05-01T00:00:00+00:00",
         }
+
+
+def test_gap_native_handles_usd_credit_and_invalid_payloads() -> None:
+    from polyweb.models.contracts import SearchResponse
+    from polyweb.services.provider_limits import _gap_native
+
+    def _resp(gap: Any) -> SearchResponse:
+        return SearchResponse(query="q", provider="scrapecreators", results=[], usage_gap=gap)
+
+    assert _gap_native(_resp({"units": Decimal("15"), "currency": "CREDIT"}), UnitKind.CREDIT) == (
+        Decimal("15")
+    )
+    assert _gap_native(_resp({"units": "0.005"}), UnitKind.USD) == Decimal("0.005")
+    assert _gap_native(_resp({"units": "0.005", "currency": "usd"}), UnitKind.USD) == Decimal(
+        "0.005"
+    )
+    assert _gap_native(_resp({"units": "15"}), UnitKind.CREDIT) is None
+    assert _gap_native(_resp({"units": "15", "currency": "USD"}), UnitKind.CREDIT) is None
+    assert _gap_native(_resp({"units": "15", "currency": "CREDIT"}), UnitKind.USD) is None
+    for bad in (None, True, -1, "NaN", "not-a-number"):
+        assert _gap_native(_resp({"units": bad, "currency": "CREDIT"}), UnitKind.CREDIT) is None
+    assert _gap_native(_resp(None), UnitKind.CREDIT) is None

@@ -25,7 +25,7 @@ Switch **Breakdown** between **Provider**, **Operation**, and **Day** (or **Hour
 | **Calls** | How many live upstream calls ran. |
 | **Cost** | Charges in US dollars: what the provider reported, or an estimate from the catalog price marked **~** (screen readers announce "Estimated"). Shows **Free** for keyless and free calls, including calls the provider reports as covered by its free allowance, and a dash when no price is known. Totals include known costs only. |
 | **Billed requests** | Calls counted against a provider's request allowance. Shown only when a provider reports them. |
-| **Provider credits** | Credits the provider deducted, in its own unit. Shown only when a provider reports them. |
+| **Provider credits** | Credits the provider deducted, in its own unit. Shown only when a provider reports them (separating confirmed `0`-credit calls from `Unknown`/pending metering holds and avoiding duplicate attribution across same-provider retries). |
 | **Other units** | Units recorded before unit types were tracked. |
 | **Cache hits**, **Avoided** | Shown in the **Day** / **Hour** view when cache metrics are available for the selected view. |
 

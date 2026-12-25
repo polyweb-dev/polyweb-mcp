@@ -249,8 +249,9 @@ async def test_get_providers_enumerates_canonical_status_contract(
         "keenable",
         "tinyfish",
         "serper",
+        "scrapecreators",
     }
-    assert len(body) == 9
+    assert len(body) == 10
     for item in body:
         assert set(item) == {
             "provider_id",
@@ -273,11 +274,12 @@ async def test_get_providers_enumerates_canonical_status_contract(
         assert isinstance(item["support_mask"], int)
         assert 0 <= item["enable_mask"] <= 7
         assert 0 <= item["support_mask"] <= 7
-        assert item["enable_mask"] == 7
+        expected_enable = 6 if item["provider_id"] == "scrapecreators" else 7
+        assert item["enable_mask"] == expected_enable
         expected_support = 3 if item["provider_id"] == "brave" else 7
         assert item["support_mask"] == expected_support
         assert item["enabled"] is bool(item["enable_mask"] & item["support_mask"] & 1)
-        assert item["enabled"] is True
+        assert item["enabled"] is (item["provider_id"] != "scrapecreators")
         assert "priority" not in item
         assert isinstance(item["call_cost_usd"], dict)
         keyless_prices = item["keyless_call_cost_usd"]
@@ -2199,6 +2201,7 @@ async def test_tavily_env_patch_list_get_readback_dev_prod(
             "keenable",
             "tinyfish",
             "serper",
+            "scrapecreators",
             "parallel",
             "you",
             "firecrawl",
@@ -2451,6 +2454,7 @@ async def test_tavily_env_switch_keeps_shared_bucket_with_zero_vendor_calls(
             "keenable",
             "tinyfish",
             "serper",
+            "scrapecreators",
             "parallel",
             "you",
             "firecrawl",

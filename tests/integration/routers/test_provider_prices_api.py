@@ -54,7 +54,7 @@ async def test_price_reads_allow_non_system_vault_admin_and_project_reader(
             response = client.get("/api/v1/provider-prices", headers=headers)
             assert response.status_code == 200, response.text
             prices = {row["provider_id"]: row for row in response.json()}
-            assert len(prices) == 9
+            assert len(prices) == 10
             for row in prices.values():
                 assert set(row) == {
                     "provider_id",

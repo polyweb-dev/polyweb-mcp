@@ -500,6 +500,50 @@ _HEAD_COLUMNS: dict[str, frozenset[str]] = {
             "resolved_at",
         }
     ),
+    "dispatch_settlements": frozenset(
+        {
+            "attempt_id",
+            "provider",
+            "operation",
+            "auth_mode",
+            "route_id",
+            "project_id",
+            "credential_id",
+            "binding_id",
+            "upstream_pool_id",
+            "native_pool_id",
+            "grant_window_start",
+            "key_pool_id",
+            "budget_window_start",
+            "reserved_native_text",
+            "reserved_crd_text",
+            "reserved_micros",
+            "sync_generation",
+            "state",
+            "actual_native_text",
+            "actual_crd_text",
+            "actual_micros",
+            "evidence_source",
+            "reason",
+            "overcharge_detected",
+            "created_at",
+            "updated_at",
+            "settled_at",
+        }
+    ),
+    "provider_route_suspensions": frozenset(
+        {
+            "provider",
+            "route_id",
+            "reason",
+            "attempt_id",
+            "reserved_native_text",
+            "actual_native_text",
+            "suspended_at",
+            "cleared_at",
+            "cleared_by",
+        }
+    ),
 }
 _HEAD_TABLES = frozenset(_HEAD_COLUMNS)
 _HEAD_INDEXES = frozenset(
@@ -562,6 +606,10 @@ _HEAD_INDEXES = frozenset(
         "execution_dispatches_pool_state",
         "execution_dispatches_project_dispatched",
         "execution_dispatches_authority_state",
+        "dispatch_settlements_provider_state",
+        "dispatch_settlements_pool_state",
+        "dispatch_settlements_project_created",
+        "provider_route_suspensions_active",
     }
 )
 
@@ -680,6 +728,15 @@ _HEAD_FOREIGN_KEYS: dict[str, frozenset[tuple[str, str]]] = {
             ("credential_id", "provider_credentials"),
             ("binding_id", "project_provider_bindings"),
             ("authority_key", "execution_authority_leases"),
+        }
+    ),
+    "dispatch_settlements": frozenset(
+        {
+            ("project_id", "projects"),
+            ("credential_id", "provider_credentials"),
+            ("binding_id", "project_provider_bindings"),
+            ("upstream_pool_id", "upstream_quota_pools"),
+            ("key_pool_id", "key_pools"),
         }
     ),
 }

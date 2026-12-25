@@ -49,22 +49,26 @@ from polyweb.infrastructure.observability import (
     NO_OP_OBSERVABILITY,
     ObservabilityRuntime,
     SpanKindName,
+    _payload_capture_allowed,
     bind_execution_attribution,
     bind_trace_capture,
     build_observability,
+    suppress_payload_capture,
     use_observability,
 )
 from polyweb.infrastructure.observability_asgi import flush_traces
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.runtime_gc import freeze_startup_gc
 from polyweb.infrastructure.schema_compact import compact_json_schema
-from polyweb.infrastructure.secrets import AsyncSecretStore
+from polyweb.infrastructure.secrets import AsyncSecretStore, ProviderName
 from polyweb.infrastructure.trace_payloads import (
     _annotate_cache_miss_root,
     _annotate_root,
     _annotate_root_error,
     _request_attributes,
-    _request_is_zdr,
+    _request_could_route_to_scrapecreators,
+    _request_disables_content_capture,
+    _request_targets_scrapecreators,
 )
 from polyweb.mcp import tool_errors as te
 from polyweb.mcp.auth import (
@@ -83,6 +87,7 @@ from polyweb.models.contracts import (
     FetchResponse,
     SearchRequest,
     SearchResponse,
+    UsageOperation,
 )
 from polyweb.models.observability import (
     TRACE_SCHEMA_VERSION,
@@ -124,9 +129,12 @@ from polyweb.services.monitoring import clear_quota_poll_cache, resolve_database
 from polyweb.services.provider_limits import ProviderLimitsService
 from polyweb.services.provider_runtime import (
     clear_config_cache,
+    effective_provider_config,
     initialize_provider_configs,
+    suppress_capture_if_scrapecreators_eligible,
 )
 from polyweb.services.rate_attempt_purge import RateAttemptPurgeService
+from polyweb.services.scrapecreators_routing import scrapecreators_mcp_timeout_seconds
 from polyweb.services.search_size_caps import cap_search_response
 from polyweb.services.users import AuthService
 
@@ -180,7 +188,23 @@ async def _start_limits_generation(state: _ServerState, routes: Sequence[Provide
     limits = ProviderLimitsService(repository.limits)
     await limits.initialize()
     stop = asyncio.Event()
-    sync = LimitSyncService(repository.limits, limits, lambda: state["routes"] or [])
+
+    @asynccontextmanager
+    async def _noop_slot() -> AsyncGenerator[None, None]:
+        yield
+
+    def _acquire_sync_slot(provider: str) -> Any:
+        execution = state["execution"]
+        if execution is None:
+            return _noop_slot()
+        return execution.provider_concurrency_slot(provider)
+
+    sync = LimitSyncService(
+        repository.limits,
+        limits,
+        lambda: state["routes"] or [],
+        acquire_slot=_acquire_sync_slot,
+    )
     purger = RateAttemptPurgeService(repository.limits)
     state["limits"] = limits
     state["limits_sync"] = sync
@@ -307,6 +331,7 @@ async def _tool_root(
     attribution: ExecutionAttribution,
     trace_policy: ProjectTracePolicy,
     request: SearchRequest | FetchRequest | None = None,
+    repository: SQLiteRepository | None = None,
 ) -> AsyncGenerator[None, None]:
     """Open one SERVER root around a tool body.
 
@@ -321,13 +346,17 @@ async def _tool_root(
 
     with use_observability(observability):
         bind_execution_attribution(attribution)
-        zdr = request is not None and _request_is_zdr(request)
-        bind_trace_capture(_ZDR if zdr else trace_policy)
+        no_capture = request is not None and _request_disables_content_capture(request)
+        bind_trace_capture(_ZDR if no_capture else trace_policy)
         try:
             with observability.span(name, kind=SpanKindName.SERVER, attributes=attributes):
                 try:
                     yield
                 except BaseException as error:
+                    if getattr(error, "metadata_only", False):
+                        suppress_payload_capture()
+                    if request is not None:
+                        await suppress_capture_if_scrapecreators_eligible(repository, request)
                     _annotate_tool_error(observability, request, error)
                     raise
         finally:
@@ -395,6 +424,15 @@ async def _open_generation(
         and isinstance(store, EncryptedDbSecretStore)
         and _hosts_standalone_execution(settings, database)
     ):
+        from polyweb.services.settlement import SettlementService
+
+        try:
+            await SettlementService(repository).recover_on_restart()
+        except Exception:
+            logger.warning(
+                "failed to recover open dispatch settlements on standalone MCP startup",
+                exc_info=True,
+            )
         state["execution"] = ExecutionService(
             repository=repository,
             secret_store=store,
@@ -567,6 +605,27 @@ def _monotonic_deadline(deadline_ms: int | None) -> float | None:
     return time.monotonic() + remaining
 
 
+async def _tool_timeout_seconds(
+    request: SearchRequest | FetchRequest,
+    operation: Literal["search", "fetch"],
+    *,
+    repository: SQLiteRepository | None = None,
+) -> float:
+    """Resolve the outer MCP timeout for ``request`` without extending caller overrides."""
+
+    settings = get_settings()
+    sc_enabled = False
+    if (
+        repository is not None
+        and not _request_targets_scrapecreators(request)
+        and _request_could_route_to_scrapecreators(request)
+    ):
+        with suppress(Exception):
+            cfg = await effective_provider_config(repository, ProviderName.SCRAPECREATORS)
+            sc_enabled = cfg.allows(UsageOperation(operation))
+    return scrapecreators_mcp_timeout_seconds(request, settings, scrapecreators_enabled=sc_enabled)
+
+
 async def _forward_call(
     forwarder: ExecutionForwarder,
     request: SearchRequest | FetchRequest,
@@ -582,7 +641,9 @@ async def _forward_call(
     if credential is None:
         raise McpAuthenticationError(MCP_AUTH_ERROR)
     if deadline_ms is None:
-        deadline_ms = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
+        deadline_ms = deadline_from_timeout(
+            scrapecreators_mcp_timeout_seconds(request, get_settings())
+        )
     forwarded: dict[str, Any] = {
         "credential": credential,
         "project_id": context.project_id,
@@ -682,6 +743,7 @@ async def _tool_body(
             attribution=attribution,
             trace_policy=trace_policy,
             request=request,
+            repository=state.get("repository"),
         ):
             trace_id = observability.current_trace_id()
             if forwarder is not None:
@@ -711,7 +773,12 @@ async def _tool_body(
                 response = response.model_copy(update={"usage": u})
             if forwarder is None and (st := state.get("result_replay")) is not None:
                 st.record_eligible(
-                    request, response, context.project_id, policy=trace_policy, fallback_id=trace_id
+                    request,
+                    response,
+                    context.project_id,
+                    policy=trace_policy,
+                    capture=_payload_capture_allowed(),
+                    fallback_id=trace_id,
                 )
             _annotate_root(observability, request, response)
     except ExecutionForwardError as error:
@@ -894,7 +961,8 @@ def _register_replay_tool(
     ) -> dict[str, Any]:
         """Retrieve a stored search/fetch result by request_id (default view="summary", or "full").
 
-        Never reruns a provider call or bills; expires after TTL and excludes ZDR requests.
+        Never reruns a provider call or bills; expires after TTL and excludes ZDR,
+        metadata-only, and ScrapeCreators requests.
         Example arguments: {"request_id": "4bf92f3577b34da6a3ce929d0e0e4736", "view": "summary"}
         """
         dl = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
@@ -968,8 +1036,13 @@ def _register_tools(
         belong under providerOptions (strict snake_case): always call describe_provider_options
         first before setting providerOptions keys. Unknown fields are rejected.
         Example: {"request": {"query": "weather"}}
+        ScrapeCreators supports social/ad/commerce discovery with platform, resource and cursor
+        under providerOptions.scrapecreators, e.g. {"platform": "linkedin", "resource": "jobs"}.
+        Discover valid filters before execution.
         """
-        deadline_ms = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
+        deadline_ms = deadline_from_timeout(
+            await _tool_timeout_seconds(request, "search", repository=state.get("repository"))
+        )
         try:
             async with asyncio.timeout(
                 max(0.001, (deadline_ms - int(time.time() * 1000)) / 1000.0)
@@ -1005,8 +1078,13 @@ def _register_tools(
         selectors, highlights) belong under providerOptions (strict snake_case): always call
         describe_provider_options first before setting providerOptions keys. Unknown fields are
         rejected. Example: {"request": {"url": "https://example.com"}}
+        ScrapeCreators retrieves supported social URLs with resource sub-views and cursor
+        under providerOptions.scrapecreators, e.g. {"resource": "profile"}.
+        Discover valid options before execution.
         """
-        deadline_ms = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
+        deadline_ms = deadline_from_timeout(
+            await _tool_timeout_seconds(request, "fetch", repository=state.get("repository"))
+        )
         try:
             async with asyncio.timeout(
                 max(0.001, (deadline_ms - int(time.time() * 1000)) / 1000.0)

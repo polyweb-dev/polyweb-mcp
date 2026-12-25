@@ -1,10 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { NumericField } from "@/shared/ui/NumericField"
-
-export interface NumericFloor {
-  value: number
-  message: string
-}
+import type { NumericFloor } from "../model/numericFloor"
 
 interface NumberSettingControlProps {
   id: string

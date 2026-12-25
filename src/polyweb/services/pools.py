@@ -80,6 +80,8 @@ POOL_CONFLICT: Final[str] = "POOL_CONFLICT"
 UNKNOWN_PROVIDER_TYPE: Final[str] = "UNKNOWN_PROVIDER_TYPE"
 #: 422: a credential cannot link to another provider's pool.
 PROVIDER_TYPE_MISMATCH: Final[str] = "PROVIDER_TYPE_MISMATCH"
+#: 422: sharing a ScrapeCreators pool across credentials requires account scope.
+TEAM_POOL_SCOPE_REQUIRED: Final[str] = "TEAM_POOL_SCOPE_REQUIRED"
 
 _VALID_PROVIDER_TYPES: Final[frozenset[str]] = frozenset(item.value for item in ProviderName)
 
@@ -274,6 +276,17 @@ class PoolService:
             await self._require(session, actor, PermissionAction.SYSTEM_POOLS_MANAGE)
             current = await self._pool(session, pool_id)
             resolved = resolve_pool_update_fields(current, body)
+            if (
+                current.provider_type == ProviderName.SCRAPECREATORS.value
+                and resolved.upstream_scope is not UpstreamScope.ACCOUNT
+            ):
+                linked = await UpstreamPoolRepository(session).links_for_pool(pool_id=pool_id)
+                if len({link.credential_id for link in linked}) > 1:
+                    raise ResourceInvalid(
+                        TEAM_POOL_SCOPE_REQUIRED,
+                        "a ScrapeCreators pool shared by multiple credentials must use "
+                        "account upstream_scope",
+                    )
             _require_feasible(
                 resolved.constraints,
                 await PoolAllocationRepository(session).list_for_pool(pool_id=pool_id),
@@ -333,7 +346,19 @@ class PoolService:
                     PROVIDER_TYPE_MISMATCH,
                     "a credential can only link to a pool of its own provider type",
                 )
-            link = await UpstreamPoolRepository(session).link_credential(
+            pools_repo = UpstreamPoolRepository(session)
+            if pool.provider_type == ProviderName.SCRAPECREATORS.value:
+                existing_pool_links = await pools_repo.links_for_pool(pool_id=pool_id)
+                distinct_creds = {link.credential_id for link in existing_pool_links} | {
+                    credential_id
+                }
+                if len(distinct_creds) > 1 and pool.upstream_scope is not UpstreamScope.ACCOUNT:
+                    raise ResourceInvalid(
+                        TEAM_POOL_SCOPE_REQUIRED,
+                        "linking multiple ScrapeCreators credentials to one quota pool requires "
+                        "upstream_scope='account'",
+                    )
+            link = await pools_repo.link_credential(
                 credential_id=credential_id,
                 operation=operation_scope,
                 pool_id=pool_id,
@@ -341,6 +366,59 @@ class PoolService:
             )
             await self._audit_link(session, actor, link, POOL_LINK_PUT)
             return _link_read(link)
+
+        return await self._write(operation, POOL_CONFLICT)
+
+    async def link_scrapecreators_team_credential(
+        self,
+        actor: UserPrincipal,
+        pool_id: UUID,
+        credential_id: UUID,
+    ) -> list[PoolLinkRead]:
+        """Explicitly link one ScrapeCreators credential to a team pool for search and fetch."""
+
+        async def operation(session: AsyncSession) -> list[PoolLinkRead]:
+            await self._require(session, actor, PermissionAction.SYSTEM_POOLS_MANAGE)
+            pool = await self._pool(session, pool_id)
+            if pool.provider_type != ProviderName.SCRAPECREATORS.value:
+                raise ResourceInvalid(
+                    PROVIDER_TYPE_MISMATCH,
+                    "team credential linking only targets scrapecreators pools",
+                )
+            if pool.upstream_scope is not UpstreamScope.ACCOUNT:
+                raise ResourceInvalid(
+                    TEAM_POOL_SCOPE_REQUIRED,
+                    "ScrapeCreators team pools must use upstream_scope='account'",
+                )
+            credential = await CredentialRepository(session).get_active_credential(
+                account_id=self._account_id, credential_id=credential_id
+            )
+            if credential is None:
+                raise ResourceNotFound("credential is not available")
+            if credential.provider_type != ProviderName.SCRAPECREATORS.value:
+                raise ResourceInvalid(
+                    PROVIDER_TYPE_MISMATCH,
+                    "a credential can only link to a pool of its own provider type",
+                )
+            pools_repo = UpstreamPoolRepository(session)
+            results: list[PoolLinkRead] = []
+            for op in (CredentialOperation.SEARCH, CredentialOperation.FETCH):
+                link = await pools_repo.link_credential(
+                    credential_id=credential_id,
+                    operation=op,
+                    pool_id=pool_id,
+                    provider_type=pool.provider_type,
+                )
+                await self._audit_link(session, actor, link, POOL_LINK_PUT)
+                results.append(_link_read(link))
+            from polyweb.persistence.key_pools import KeyPoolRepository
+            from polyweb.services.pool_materializer import materialize_pools
+
+            key_pools = await KeyPoolRepository(session).list_for_key(credential_id)
+            for kp in key_pools:
+                if kp.project_id is not None:
+                    await materialize_pools(session, project_id=kp.project_id)
+            return results
 
         return await self._write(operation, POOL_CONFLICT)
 
@@ -626,6 +704,7 @@ __all__ = [
     "POOL_LINK_PUT",
     "POOL_UPDATED",
     "PROVIDER_TYPE_MISMATCH",
+    "TEAM_POOL_SCOPE_REQUIRED",
     "UNKNOWN_PROVIDER_TYPE",
     "PoolService",
     "ResolvedPoolUpdate",

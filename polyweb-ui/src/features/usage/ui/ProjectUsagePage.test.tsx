@@ -534,4 +534,61 @@ describe("ProjectUsagePage", () => {
     expect(scrollIntoView.mock.contexts[1]).toHaveProperty("id", "usage-cache")
     delete (Element.prototype as Partial<Element>).scrollIntoView
   })
+
+  it("shows ScrapeCreators local vs upstream cache savings, retries, pending metering, and 0 vs Unknown credits", async () => {
+    const scUsage = {
+      project_id: PROJECT_ALPHA_ID,
+      generated_at: "2026-12-23T14:00:00Z",
+      window: "30d",
+      totals: [
+        { provider: "scrapecreators", operation: "fetch", total_units: "0", event_count: 1, unit_kind: "CREDIT", cost_usd: "0", cost_estimated: false, unpriced_event_count: 0 },
+        { provider: "scrapecreators", operation: "search", total_units: "0", event_count: 1, unit_kind: "CREDIT", cost_usd: null, cost_estimated: false, unpriced_event_count: 1 },
+      ],
+      recent_usage: [],
+      summary: {
+        total_calls: 2, total_cost_usd: "0", total_provider_credits: "0", providers_count: 1,
+        cost_estimated: false, unpriced_calls: 1, zero_credit_calls: 1, unknown_credit_calls: 1,
+        retry_count: 2, pending_metering: { count: 1, reserved_credits: "25", reserved_cost_usd: "0.047" },
+      },
+      by_provider: [{
+        provider: "scrapecreators", calls: 2, cost_usd: "0", provider_credits: "0",
+        cost_estimated: false, unpriced_calls: 1, zero_credit_calls: 1, unknown_credit_calls: 1,
+        retry_count: 2, pending_metering: { count: 1, reserved_credits: "25", reserved_cost_usd: "0.047" },
+      }],
+      by_operation: [
+        { operation: "fetch", calls: 1, cost_usd: "0", provider_credits: "0", zero_credit_calls: 1, unknown_credit_calls: 0, retry_count: 2, pending_metering: { count: 0, reserved_credits: "0", reserved_cost_usd: "0" } },
+        { operation: "search", calls: 1, cost_usd: "0", provider_credits: "0", zero_credit_calls: 0, unknown_credit_calls: 1, retry_count: 0, pending_metering: { count: 1, reserved_credits: "25", reserved_cost_usd: "0.047" } },
+      ],
+      daily_buckets: [],
+    }
+    const scMetrics = metricsPayload({
+      total_lookups: 4, total_hits: 2, total_misses: 2, hit_rate: 0.5,
+      hits_by_tier: { url: 1, upstream: 1 }, local_hits: 1, upstream_hits: 1,
+      estimated_savings_usd: "0.02068", local_savings_usd: "0.00188", upstream_savings_usd: "0.01880",
+      avg_hit_latency_ms: 57, avg_local_hit_latency_ms: 4, avg_upstream_hit_latency_ms: 110,
+      quota_calls_avoided: 2,
+    })
+    stubDashboard(() => ok(scMetrics), () => ok(scUsage))
+    render(page(PROJECT_ALPHA_ID))
+
+    const strip = await screen.findByTestId("usage-metering-strip")
+    expect(strip).toHaveTextContent("Retries: 2")
+    expect(strip).toHaveTextContent("Pending metering: 1 hold (25 cr reserved, ~$0.047)")
+    expect(strip).toHaveTextContent("Confirmed 0-credit calls: 1")
+    expect(strip).toHaveTextContent("Unknown credit calls: 1")
+
+    expect(stat("Cache hits")).toHaveTextContent("1 local, 1 upstream")
+    expect(stat("Estimated cache savings")).toHaveTextContent("$0.0019 local · $0.02 upstream")
+    expect(screen.getByText("Local cache saved")).toBeInTheDocument()
+    expect(screen.getByText("Upstream cache saved")).toBeInTheDocument()
+    expect(screen.getAllByText("Upstream cache").length).toBeGreaterThanOrEqual(1)
+
+    const totalsTable = screen.getByRole("table", { name: "Usage totals" })
+    const fetchRow = within(totalsTable).getByText("Fetch").closest("tr")!
+    const searchRow = within(totalsTable).getByText("Search").closest("tr")!
+    expect(within(fetchRow).getByText("$0.00")).toBeInTheDocument()
+    expect(within(fetchRow).getByText("0")).toBeInTheDocument()
+    expect(within(searchRow).getByText("—")).toBeInTheDocument()
+    expect(within(searchRow).getByText("Unknown")).toBeInTheDocument()
+  })
 })

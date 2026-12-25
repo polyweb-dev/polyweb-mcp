@@ -96,7 +96,7 @@ export default defineConfig({
     starlight({
       title: "Polyweb",
       description:
-        "Install Polyweb with Docker and run web search and page fetch across 9 providers via REST API, CLI, or MCP.",
+        "Install Polyweb with Docker and run web search and page fetch across 10 providers via REST API, CLI, or MCP.",
       logo: {
         src: "./src/assets/logo.webp",
         alt: "Polyweb",
@@ -185,6 +185,7 @@ export default defineConfig({
             { label: "Provider overview", slug: "providers/overview" },
             { label: "Provider reference", slug: "providers/reference" },
             { label: "Request options", slug: "providers/request-options" },
+            { label: "ScrapeCreators guide", slug: "providers/scrapecreators" },
           ],
         },
         {

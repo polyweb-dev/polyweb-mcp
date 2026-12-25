@@ -353,9 +353,9 @@ def _fault_parser(groups: Any) -> None:
     add.add_argument("--jitter", type=float, help="latency jitter milliseconds")
     add.add_argument("--seconds", type=float, help="timeout hold seconds")
     add.add_argument("--status", type=int, help="HTTP status for http_error, outage, quota")
-    add.add_argument("--retry-after", type=int, help="rate_limit Retry-After seconds")
+    add.add_argument("--retry-after", type=int, help="Retry-After seconds (rate_limit, 500/503)")
     add.add_argument("--no-retry-after-header", action="store_true")
-    add.add_argument("--scope", help="quota scope: account, key, paygo")
+    add.add_argument("--scope", help="scope: account, key, paygo, post_send")
     add.add_argument(
         "--variant", choices=("invalid_json", "truncated", "wrong_content_type", "missing_field")
     )

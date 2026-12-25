@@ -692,3 +692,134 @@ def test_annotate_root_error_preserves_recorded_billing_under_noop_observability
 
     _annotate_root_error(NO_OP_OBSERVABILITY, unbilled_err, request=req)
     assert resolve_failure_billed(unbilled_err) is False
+
+
+def test_scrapecreators_trace_privacy_and_billing_attributes() -> None:
+    from polyweb.infrastructure.observability import _payload_capture_allowed
+    from polyweb.infrastructure.trace_payloads import scrubbed_json_dumps
+    from polyweb.models.contracts import ProviderTraceItem, UnitKind, UsageEvent, UsageOperation
+    from polyweb.models.provider_options import (
+        FetchProviderOptions,
+        ScrapeCreatorsFetchOptions,
+        ScrapeCreatorsSearchOptions,
+        SearchProviderOptions,
+    )
+
+    key_sentinel = "sc_live_secret_token_9911223344"
+    assert key_sentinel not in scrubbed_json_dumps({"msg": f"failed auth with {key_sentinel}"})
+
+    query_sentinel = "sc_query_sentinel_7788"
+    cursor_sentinel = "cur_secret_cursor_5544"
+    url_sentinel = "https://www.instagram.com/p/SC_URL_SENTINEL_3322/?x=1"
+    body_sentinel = "SC_RESPONSE_BODY_SENTINEL_1100"
+    diag_sentinel = "vendor_raw_diag_9900"
+
+    sc_search_req = SearchRequest(
+        project_id="00000000-0000-4000-8000-0000000000aa",
+        query=query_sentinel,
+        routing=RoutingPreference(mode=RoutingMode.REQUIRE, providers=["scrapecreators"]),
+        providerOptions=SearchProviderOptions(
+            scrapecreators=ScrapeCreatorsSearchOptions(
+                platform="facebook", resource="ad_library", cursor=cursor_sentinel
+            )
+        ),
+    )
+    sc_search_resp = SearchResponse(
+        query=query_sentinel,
+        provider="scrapecreators",
+        results=[
+            SearchResult(
+                title=body_sentinel,
+                url=url_sentinel,
+                snippet=body_sentinel,
+            )
+        ],
+        total_results=1,
+        usage=UsageEvent(
+            provider="scrapecreators",
+            operation=UsageOperation.SEARCH,
+            units=Decimal("1"),
+            unit_kind=UnitKind.CREDIT,
+            cost_usd=Decimal("0.00188"),
+            cost_source="estimated",
+            observed_at=datetime(2026, 12, 22, 12, 0, tzinfo=UTC),
+            metadata={"pending_settlement": True},
+        ),
+        waterfall=[
+            ProviderTraceItem(
+                provider="scrapecreators",
+                latency_ms=120,
+                status="failed",
+                results_count=0,
+                error=diag_sentinel,
+            ),
+            ProviderTraceItem(
+                provider="scrapecreators",
+                latency_ms=80,
+                status="success",
+                results_count=1,
+                cost_credits=1.0,
+            ),
+        ],
+    )
+    rt = _RecordingRuntime()
+    with use_observability(NO_OP_OBSERVABILITY):
+        bind_trace_capture(ProjectTracePolicy(detail=TraceDetailPolicy.FULL))
+        _annotate_root(rt, sc_search_req, sc_search_resp)
+        assert not _payload_capture_allowed()
+        attrs = rt.annotations[-1]
+        assert attrs[TraceAttribute.PENDING_METERING] is True
+        assert attrs[TraceAttribute.RETRY_COUNT] == 1
+        assert TraceAttribute.NATIVE_UNITS not in attrs
+        dumped = json.dumps(attrs, default=str)
+        for sentinel in (
+            query_sentinel,
+            cursor_sentinel,
+            url_sentinel,
+            body_sentinel,
+            diag_sentinel,
+        ):
+            assert sentinel not in dumped
+
+    confirmed_resp = sc_search_resp.model_copy(
+        update={
+            "usage": sc_search_resp.usage.model_copy(update={"metadata": {}})
+            if sc_search_resp.usage
+            else None
+        }
+    )
+    with use_observability(NO_OP_OBSERVABILITY):
+        bind_trace_capture(ProjectTracePolicy(detail=TraceDetailPolicy.FULL))
+        _annotate_root(rt, sc_search_req, confirmed_resp)
+        confirmed_attrs = rt.annotations[-1]
+        assert confirmed_attrs[TraceAttribute.NATIVE_UNITS] == "1"
+        assert confirmed_attrs[TraceAttribute.UNIT_KIND] == "CREDIT"
+        assert confirmed_attrs[TraceAttribute.COST_ESTIMATED] is True
+        assert confirmed_attrs[TraceAttribute.RETRY_COUNT] == 1
+
+    sc_fetch_req = FetchRequest(
+        project_id="00000000-0000-4000-8000-0000000000aa",
+        url=url_sentinel,
+        routing=RoutingPreference(mode=RoutingMode.REQUIRE, providers=["scrapecreators"]),
+        providerOptions=FetchProviderOptions(
+            scrapecreators=ScrapeCreatorsFetchOptions(platform="instagram", resource="post")
+        ),
+    )
+    sc_err = ProviderOperationError(
+        ProviderError(
+            provider="scrapecreators",
+            code="http_error",
+            status_code=502,
+            message=f"{diag_sentinel} {key_sentinel}",
+            details={"creditCount": 987654, "dispatch_phase": "post_send"},
+        )
+    )
+    with use_observability(NO_OP_OBSERVABILITY):
+        bind_trace_capture(ProjectTracePolicy(detail=TraceDetailPolicy.FULL))
+        _annotate_root_error(rt, sc_err, request=sc_fetch_req)
+        assert not _payload_capture_allowed()
+        err_attrs = rt.annotations[-1]
+        assert err_attrs[TraceAttribute.PENDING_METERING] is True
+        dumped_err = json.dumps(err_attrs, default=str)
+        for sentinel in (url_sentinel, diag_sentinel, key_sentinel, "987654"):
+            assert sentinel not in dumped_err

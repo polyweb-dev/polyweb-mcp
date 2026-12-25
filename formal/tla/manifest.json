@@ -797,6 +797,61 @@
         }
       ]
     },
+    "apply_reconciliation_sync": {
+      "models": [
+        "ExecutionBudgetFailover",
+        "StrictDispatchRelease"
+      ],
+      "description": "Reconciles a durable pending/reserved ScrapeCreators settlement atomically across provider_limit_admissions, provider_native_pools, provider_crd_grants, pool_budget_usage, and execution_dispatches in originating windows.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/settlement.py",
+          "caller": "SettlementService.reconcile_pending._tx",
+          "status": "tracked_gap",
+          "model": "ExecutionBudgetFailover",
+          "reason": "Durable post-restart/post-send settlement reconciliation adjusts native pools, CRD grants, vault pool_budget_usage, provider_limit_admissions, and execution_dispatches inside BEGIN IMMEDIATE; keep aligned with ExecutionBudgetFailover and StrictDispatchRelease invariants until durable reconciliation is modeled in TLA+."
+        }
+      ]
+    },
+    "mark_settlement_pending_sync": {
+      "models": [
+        "ExecutionBudgetFailover",
+        "StrictDispatchRelease"
+      ],
+      "description": "Transitions an open dispatch_settlements reservation to durable pending and optionally sets dispatch_completed on provider_limit_admissions when safe to free strict concurrency.",
+      "callers": [
+        {
+          "path": "src/polyweb/persistence/settlement.py",
+          "caller": "recover_open_settlements_sync",
+          "status": "tracked_gap",
+          "model": "StrictDispatchRelease",
+          "reason": "Lease-filtered restart recovery transitions orphaned/expired-lease reserved settlements to durable pending and frees strict concurrency only for non-live attempts; keep aligned with StrictDispatchRelease HoldsConcurrencySlot."
+        },
+        {
+          "path": "src/polyweb/services/settlement.py",
+          "caller": "SettlementService.mark_pending",
+          "status": "tracked_gap",
+          "model": "StrictDispatchRelease",
+          "reason": "Marks uncertain post-send/cancelled/billing-gap reservations pending while preserving conservative holds (release_concurrency=False on post_send/cancel); keep aligned with StrictDispatchRelease."
+        }
+      ]
+    },
+    "recover_open_settlements_sync": {
+      "models": [
+        "ExecutionBudgetFailover",
+        "StrictDispatchRelease"
+      ],
+      "description": "Sweeps orphaned or expired-lease reserved ScrapeCreators settlements into durable pending while excluding live unexpired execution_authority_leases flights.",
+      "callers": [
+        {
+          "path": "src/polyweb/services/settlement.py",
+          "caller": "SettlementService.recover_on_restart",
+          "status": "tracked_gap",
+          "model": "StrictDispatchRelease",
+          "reason": "Startup and authority-takeover recovery excludes active unexpired authority-leased dispatches so sibling processes never clobber live concurrency holds; keep aligned with ExecutionBudgetFailover and StrictDispatchRelease."
+        }
+      ]
+    },
     "record_dispatch": {
       "models": [
         "ExecutionBudgetFailover"
@@ -964,6 +1019,12 @@
           "caller": "<module>",
           "status": "exempt",
           "reason": "In-process OAuth refresh coalescing; separate protocol from CacheService L1/L3 write-through."
+        },
+        {
+          "path": "src/polyweb/services/execution.py",
+          "caller": "ExecutionService.__init__",
+          "status": "exempt",
+          "reason": "In-process per-team limit sync coalescing; separate protocol from CacheService L1/L3 write-through."
         }
       ]
     },

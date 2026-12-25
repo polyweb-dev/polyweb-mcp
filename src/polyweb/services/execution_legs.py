@@ -33,6 +33,7 @@ from polyweb.infrastructure.observability import (
     ObservabilityRuntime,
     _payload_capture_allowed,
     current_observability,
+    suppress_payload_capture,
 )
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.trace_payloads import (
@@ -42,7 +43,8 @@ from polyweb.infrastructure.trace_payloads import (
     _failure_billing,
     _operation_name,
     _request_attributes,
-    _request_is_zdr,
+    _request_disables_content_capture,
+    _response_targets_scrapecreators,
 )
 from polyweb.models.budget_period import budget_denial_detail
 from polyweb.models.contracts import (
@@ -111,6 +113,10 @@ from polyweb.services.monitoring import (
     _terminal_quota_402,
     is_observed_402_exhaustion,
     resolve_response_usage,
+)
+from polyweb.services.scrapecreators_routing import (
+    scrapecreators_failover_action,
+    validate_scrapecreators_routing,
 )
 
 
@@ -396,6 +402,9 @@ class _LegChain:
         self._non_402_blocked = False
         self._legs: list[_Leg] = []
         self._prefetch: asyncio.Task[_Leg | None] | None = None
+        self.skip_upstream_pools: set[UUID] = set()
+        self.skip_providers: set[str] = set()
+        self.skip_credentials: set[UUID] = set()
         self.resolved = 0
         self.capable = 0
         self.pinned_capable = 0
@@ -403,6 +412,21 @@ class _LegChain:
     @property
     def exhausted(self) -> bool:
         return self._next_index >= len(self._candidates)
+
+    def leg_skipped(self, leg: _Leg) -> bool:
+        """Return whether ``leg`` belongs to a provider, credential, or pool skipped on failover."""
+
+        if leg.provider in self.skip_providers:
+            return True
+        if self.skip_credentials:
+            cred = getattr(leg, "credential", None)
+            if cred is not None and cred.credential_id in self.skip_credentials:
+                return True
+        return (
+            leg.provider == ProviderName.SCRAPECREATORS.value
+            and leg.pool is not None
+            and leg.pool.id in self.skip_upstream_pools
+        )
 
     async def next(self) -> _Leg | None:
         """Return the next qualifying leg in rank order, or ``None``."""
@@ -412,6 +436,11 @@ class _LegChain:
         while not self.exhausted:
             candidate = self._candidates[self._next_index]
             self._next_index += 1
+            if (
+                candidate.provider in self.skip_providers
+                or candidate.credential_id in self.skip_credentials
+            ):
+                continue
             leg = await service._resolve_leg(
                 self._context,
                 candidate.binding,
@@ -431,6 +460,9 @@ class _LegChain:
                 leg.lease.release()
                 continue
             self.pinned_capable += 1
+            if self.leg_skipped(leg):
+                leg.lease.release()
+                continue
             blocked, denial = await _check_block_state(
                 self._verified_blocked,
                 self._verified_denials,
@@ -1369,18 +1401,58 @@ def _fast_usable_bindings(
     ]
 
 
-async def _failover_leg(chain: _LegChain, error: Exception) -> _Leg | None:
-    """Return the next prefetched leg after one failed attempt, or ``None`` to re-raise.
+def _apply_scrapecreators_failover_skip(
+    chain: _LegChain, action: str, failed_leg: _Leg | None
+) -> None:
+    """Record provider, pool, or credential skips derived from failure scope."""
 
-    A provider failure always fails over when a fallback leg exists. A local
-    denial fails over only for an exhausted vault-pool budget; any other
-    denial ends the chain without awaiting the prefetch.
+    if failed_leg is None or failed_leg.provider != ProviderName.SCRAPECREATORS.value:
+        return
+    if action == "skip_provider":
+        chain.skip_providers.add(failed_leg.provider)
+    elif action == "skip_pool":
+        chain.skip_credentials.add(failed_leg.credential.credential_id)
+        if failed_leg.pool is not None:
+            chain.skip_upstream_pools.add(failed_leg.pool.id)
+    elif action == "skip_credential":
+        chain.skip_credentials.add(failed_leg.credential.credential_id)
+
+
+async def _failover_leg(
+    chain: _LegChain, error: Exception, *, failed_leg: _Leg | None = None
+) -> _Leg | None:
+    """Return the next eligible leg after one failed attempt, or ``None`` to re-raise.
+
+    Failover respects failure scope and send certainty: ambiguous/post-send
+    failures, 2xx billing-gap/charged/invalid payloads, 400/404/408/504, and
+    policy/suspension/mapping denials stop immediately with zero extra sends.
+    Per-key 402 and 401/403 skip only the failing credential; team/unknown 402
+    and 429 skip sibling keys on the same upstream pool while permitting
+    independently funded teams or allowed providers; confirmed-free 500/502/503
+    and pre-send failures skip ScrapeCreators without blind replay.
     """
 
     chain.failed.append(error)
-    if isinstance(error, LimitDeniedError) and "budget_exhausted" not in error.reasons:
+    action = scrapecreators_failover_action(error)
+    if action == "stop":
         return None
-    return await chain.following()
+    _apply_scrapecreators_failover_skip(chain, action, failed_leg)
+    if isinstance(error, LimitDeniedError):
+        sc_fallback = (
+            failed_leg is not None
+            and failed_leg.provider == ProviderName.SCRAPECREATORS.value
+            and action in {"skip_pool", "skip_credential"}
+        )
+        if "budget_exhausted" not in error.reasons and not sc_fallback:
+            return None
+    candidate = await chain.following()
+    while candidate is not None:
+        if chain.leg_skipped(candidate):
+            candidate.lease.release()
+            candidate = await chain.next()
+            continue
+        return candidate
+    return None
 
 
 def _annotate_results(
@@ -1416,7 +1488,10 @@ def _outcome_billing(o: object) -> tuple[bool | None, str | None]:
 def _annotate_leg_failure(
     req: _Req, pr: str | Sequence[_Item], items: Sequence[object], err: BaseException
 ) -> None:
+    sc_id = ProviderName.SCRAPECREATORS.value
     p = pr if isinstance(pr, str) else pr[0].provider if len(pr) == 1 else AGGREGATED_PROVIDER
+    if p == sc_id or (not isinstance(pr, str) and any(item.provider == sc_id for item in pr)):
+        suppress_payload_capture()
     bill = _aggregate_failure_billing([_outcome_billing(o) for o in items])
     _annotate_root_error(None, err, request=req, provider=p, billing=bill)
 
@@ -1473,7 +1548,7 @@ def _provider_response_event(response: SearchResponse | FetchResponse) -> dict[s
 def _provider_request_event_for_span(request: SearchRequest | FetchRequest) -> dict[str, Any]:
     """Skip content keys before building the event when payload capture is off."""
 
-    if _payload_capture_allowed() and not _request_is_zdr(request):
+    if _payload_capture_allowed() and not _request_disables_content_capture(request):
         return _provider_request_event(request)
     if isinstance(request, SearchRequest):
         return {
@@ -1495,7 +1570,11 @@ def _provider_response_event_for_span(
 ) -> dict[str, Any]:
     """Skip serializing search result models when payload capture is off."""
 
-    if _payload_capture_allowed() and not (request is not None and _request_is_zdr(request)):
+    if (
+        _payload_capture_allowed()
+        and not (request is not None and _request_disables_content_capture(request))
+        and not _response_targets_scrapecreators(response)
+    ):
         return _provider_response_event(response)
     if isinstance(response, SearchResponse):
         return {"result_count": len(response.results)}
@@ -1751,6 +1830,7 @@ def validate_requested_providers(
             raise ExecutionRequestInvalid(
                 f"unsupported provider {provider!r} for {operation.value!r}"
             )
+    validate_scrapecreators_routing(request, operation)
 
 
 def _missing_plan_error(
@@ -1810,7 +1890,7 @@ async def _check_candidate_usability(
     candidate: _Candidate,
     request: SearchRequest | FetchRequest,
     operation: UsageOperation,
-) -> tuple[bool, str | None, LimitDeniedError | None, bool]:
+) -> tuple[bool, str | None, UUID | None, LimitDeniedError | None, bool]:
     leg = await resolver.resolve_candidate_leg(
         plan.context,
         candidate,
@@ -1818,10 +1898,16 @@ async def _check_candidate_usability(
         project_max_concurrency=plan.project_max_concurrency,
     )
     if leg is None:
-        return False, None, None, False
+        return False, None, None, None, False
     try:
         if not resolver.leg_allows(leg, request, operation):
-            return True, None, None, False
+            return True, None, None, None, False
+        verify_policy = getattr(resolver, "verify_candidate_policy", None)
+        if callable(verify_policy):
+            try:
+                await verify_policy(plan.context, leg, request, operation)
+            except LimitDeniedError as denial:
+                return True, None, None, denial, False
         blocked, denial = await _check_block_state(
             plan.verified_blocked,
             plan.verified_denials,
@@ -1830,7 +1916,13 @@ async def _check_candidate_usability(
             candidate.health,
             operation,
         )
-        return True, (None if blocked else leg.provider), denial, (blocked and denial is None)
+        return (
+            True,
+            (None if blocked else leg.provider),
+            (None if blocked else leg.binding.id),
+            denial,
+            (blocked and denial is None),
+        )
     finally:
         leg.lease.release()
 
@@ -1878,27 +1970,40 @@ def _no_eligible_provider(
     )
 
 
+def _provider_cache_token(provider: str, binding_id: UUID | None) -> str:
+    if provider == ProviderName.SCRAPECREATORS.value and binding_id is not None:
+        return f"{provider}:{binding_id}"
+    return provider
+
+
 def _cache_provider_key(
     routing: RoutingPreference,
     provider: str,
     candidates: Sequence[_Candidate],
     operation: UsageOperation,
+    *,
+    binding_id: UUID | None = None,
 ) -> str:
     """Return the stable cache ``provider_key`` for one non-fanout usable leg."""
+    token = _provider_cache_token(provider, binding_id)
     if routing.binding_id is not None or routing.mode not in (
         RoutingMode.AUTO,
         RoutingMode.REQUIRE,
     ):
-        return provider
+        return token
     allowed = sorted(
         {
-            provider,
-            *(c.provider for c in candidates if c.pool_active and c.config.allows(operation)),
+            token,
+            *(
+                _provider_cache_token(c.provider, c.binding.id)
+                for c in candidates
+                if c.pool_active and c.config.allows(operation)
+            ),
         }
     )
     if routing.mode is RoutingMode.AUTO or not routing.providers:
         return f"auto:{','.join(allowed)}"
-    return f"require:{','.join(allowed)}" if len(allowed) > 1 else provider
+    return f"require:{','.join(allowed)}" if len(allowed) > 1 else token
 
 
 async def verify_pre_admission_usability(
@@ -1914,7 +2019,7 @@ async def verify_pre_admission_usability(
     resolved, usable, non_402_blocked = 0, [], False
     first_denial: LimitDeniedError | None = None
     for candidate in candidates:
-        did_resolve, provider, denial, blocked_other = await _check_candidate_usability(
+        did_resolve, provider, binding_id, denial, blocked_other = await _check_candidate_usability(
             resolver, plan, candidate, request, operation
         )
         if did_resolve:
@@ -1925,8 +2030,10 @@ async def verify_pre_admission_usability(
             non_402_blocked = True
         if provider is not None:
             if not is_fanout:
-                return _cache_provider_key(request.routing, provider, candidates, operation)
-            usable.append(provider)
+                return _cache_provider_key(
+                    request.routing, provider, candidates, operation, binding_id=binding_id
+                )
+            usable.append(_provider_cache_token(provider, binding_id))
     if usable:
         return f"fanout:{','.join(sorted(set(usable)))}"
     if first_denial is not None and not non_402_blocked:

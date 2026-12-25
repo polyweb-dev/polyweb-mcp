@@ -17,6 +17,7 @@ from polyweb.infrastructure.cache_scrubber import (
 from polyweb.models.cache import (
     CacheHitTier,
     CacheMode,
+    CacheOrigin,
     CacheVolatilityTier,
     ItemCacheInfo,
     ResponseCacheInfo,
@@ -29,6 +30,7 @@ from polyweb.models.contracts import (
     UsageEvent,
     UsageStatus,
 )
+from polyweb.services.scrapecreators_cache import is_validated_structured_scrapecreators_response
 
 type _CacheOperation = Literal["search", "fetch"]
 
@@ -38,7 +40,7 @@ _OPERATION_HIT_TIERS: Final[dict[_CacheOperation, frozenset[CacheHitTier]]] = {
     "search": frozenset(
         {CacheHitTier.EXACT, CacheHitTier.SEMANTIC, CacheHitTier.BM25, CacheHitTier.HYBRID}
     ),
-    "fetch": frozenset({CacheHitTier.URL}),
+    "fetch": frozenset({CacheHitTier.URL, CacheHitTier.UPSTREAM}),
 }
 
 
@@ -105,7 +107,9 @@ def is_cacheable_search_response(
         return False
     if response.waterfall and all(step.status != "success" for step in response.waterfall):
         return False
-    structured_search = response.provider == "serper"
+    structured_search = (
+        response.provider == "serper" or is_validated_structured_scrapecreators_response(response)
+    )
     return detect_sensitive_text(response.query) is None and all(
         _search_item_cacheable(item, structured_search=structured_search)
         for item in response.results
@@ -117,12 +121,17 @@ def is_cacheable_fetch_response(response: FetchResponse, *, ttl_seconds: int | N
 
     Per SEC-06, checks ``document.url`` via ``detect_sensitive_url`` and ``title``/``content`` via
     ``detect_sensitive_items`` so credentials/private hosts are blocked without rejecting emails.
+    HTML soft-block heuristics are bypassed only for validated structured ScrapeCreators results.
     """
     document = response.document
+    structured = is_validated_structured_scrapecreators_response(response)
     if (
         not _ttl_and_usage_ok(response.usage, ttl_seconds)
         or (response.waterfall and all(step.status != "success" for step in response.waterfall))
-        or detect_soft_block_content(document.content, title=document.title) is not None
+        or detect_soft_block_content(
+            document.content, title=document.title, structured_search=structured
+        )
+        is not None
         or detect_sensitive_url(str(document.url)) is not None
     ):
         return False
@@ -213,6 +222,21 @@ def _resolve_bypass_reason(
     return "cache_mode_live" if cache_mode == CacheMode.LIVE else None
 
 
+def _resolve_origin(
+    cached: bool, tier: CacheHitTier, origin: CacheOrigin | None
+) -> CacheOrigin | None:
+    if not cached:
+        return None
+    resolved = (
+        CacheOrigin(origin)
+        if origin is not None
+        else (CacheOrigin.UPSTREAM if tier is CacheHitTier.UPSTREAM else CacheOrigin.LOCAL)
+    )
+    if tier is CacheHitTier.UPSTREAM and resolved is not CacheOrigin.UPSTREAM:
+        raise ValueError("tier='upstream' requires origin='upstream'")
+    return resolved
+
+
 def _build_response_cache_info(
     *,
     operation: _CacheOperation,
@@ -226,12 +250,14 @@ def _build_response_cache_info(
     estimated_savings_usd: Decimal | None,
     bypass_reason: str | None,
     cache_mode: CacheMode | None,
+    origin: CacheOrigin | None = None,
     similarity: float | None = None,
     matched_query: str | None = None,
     model_inference_ms: float | None = None,
     etag: str | None = None,
 ) -> ResponseCacheInfo:
     resolved_tier, resolved_mode = _validate_tier_and_mode(operation, cached, tier, cache_mode)
+    resolved_origin = _resolve_origin(cached, resolved_tier, origin)
     _validate_numeric_provenance(
         ttl_seconds=ttl_seconds,
         estimated_savings_usd=estimated_savings_usd,
@@ -249,6 +275,7 @@ def _build_response_cache_info(
     return ResponseCacheInfo(
         cached=cached,
         tier=resolved_tier,
+        origin=resolved_origin,
         cached_at=resolved_cached_at,
         age_seconds=age_seconds,
         ttl_seconds=ttl_seconds,
@@ -273,6 +300,7 @@ def stamp_search_cache_info(
     cached_at: datetime | None = None,
     ttl_seconds: int | None = None,
     category: CacheVolatilityTier | None = None,
+    origin: CacheOrigin | None = None,
     similarity: float | None = None,
     matched_query: str | None = None,
     estimated_savings_usd: Decimal | None = None,
@@ -293,6 +321,7 @@ def stamp_search_cache_info(
         estimated_savings_usd=estimated_savings_usd,
         bypass_reason=bypass_reason,
         cache_mode=cache_mode,
+        origin=origin,
         similarity=similarity,
         matched_query=matched_query,
         model_inference_ms=model_inference_ms,
@@ -300,6 +329,7 @@ def stamp_search_cache_info(
     item_info = ItemCacheInfo(
         cached=cached,
         tier=response_info.tier if cached else None,
+        origin=response_info.origin if cached else None,
         cached_at=response_info.cached_at,
         age_seconds=response_info.age_seconds,
         category=response_info.category if cached else None,
@@ -323,6 +353,7 @@ def stamp_fetch_cache_info(
     cached_at: datetime | None = None,
     ttl_seconds: int | None = None,
     category: CacheVolatilityTier | None = None,
+    origin: CacheOrigin | None = None,
     estimated_savings_usd: Decimal | None = None,
     bypass_reason: str | None = None,
     etag: str | None = None,
@@ -341,6 +372,7 @@ def stamp_fetch_cache_info(
         estimated_savings_usd=estimated_savings_usd,
         bypass_reason=bypass_reason,
         cache_mode=cache_mode,
+        origin=origin,
         etag=etag,
     )
     return response.model_copy(deep=True, update={"cache": response_info})

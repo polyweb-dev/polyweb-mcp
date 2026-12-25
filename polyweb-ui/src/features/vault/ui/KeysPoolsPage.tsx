@@ -22,6 +22,7 @@ import { KeylessDefaultsDialog } from "./KeylessDefaultsDialog"
 import { KeysTable } from "./KeysTable"
 import { PoolProjectDialog } from "./PoolProjectDialog"
 import { ProvidersWithoutKeys } from "./ProvidersWithoutKeys"
+import { TeamMappingDialog } from "./TeamMappingDialog"
 import { VaultOAuthDialog } from "./VaultOAuthDialog"
 import { resolveVaultProjectName } from "./vaultTableTypes"
 import type { KeyAction, PoolAction, VaultRow } from "./vaultTableTypes"
@@ -98,9 +99,10 @@ async function runConfirmAction(
   return undefined
 }
 
-function renderVaultContent({ resource, projects, onAdd, onKey, onPool }: {
+function renderVaultContent({ resource, projects, canManageTeams, onAdd, onKey, onPool }: {
   resource: VaultResource
   projects: VaultProject[]
+  canManageTeams: boolean
   onAdd: (provider: string) => void
   onKey: (type: KeyAction, row: VaultRow) => void
   onPool: (type: PoolAction, row: VaultRow, pool: KeyPool) => void
@@ -109,7 +111,7 @@ function renderVaultContent({ resource, projects, onAdd, onKey, onPool }: {
   if (resource.status === "error") return loadErrorView(resource.error, () => void resource.reload())
   const { rows } = resource.data
   return <div className="space-y-8">
-    {rows.length > 0 && <KeysTable rows={rows} projects={projects} onKey={onKey} onPool={onPool} />}
+    {rows.length > 0 && <KeysTable rows={rows} projects={projects} canManageTeams={canManageTeams} onKey={onKey} onPool={onPool} />}
     <ProvidersWithoutKeys rows={rows} onAdd={onAdd} />
   </div>
 }
@@ -161,7 +163,7 @@ function headerActions(open: (dialog: Dialog) => void) {
   </>
 }
 
-export function KeysPoolsPage() {
+export function KeysPoolsPage({ canManageTeams = false }: { canManageTeams?: boolean } = {}) {
   const { account } = useAuth()
   const navigate = useNavigate()
   const resource = useScopedResource({ scopeKey: vaultScopeKey(account), load: loadVault })
@@ -225,6 +227,7 @@ export function KeysPoolsPage() {
         {renderVaultContent({
           resource,
           projects,
+          canManageTeams,
           onAdd: (provider) => setDialog({ type: "add", provider }),
           onKey: (type, row) => {
             if (type === "balance") void connectNewBalance(row)
@@ -281,13 +284,19 @@ function renderDialogs(props: DialogProps) {
   </>
 }
 
+function renderKeyDialogs(dialog: Dialog, close: () => void, saved: (notice?: string) => void) {
+  if (dialog.type === "add") return <KeyDialog mode="add" provider={dialog.provider} onClose={close} onSaved={() => saved()} />
+  if (isKeyEditDialog(dialog)) return <KeyDialog mode={dialog.type} item={dialog.row.key} onClose={close} onSaved={() => saved()} />
+  if (dialog.type === "team") return <TeamMappingDialog item={dialog.row.key} onClose={close} onSaved={saved} />
+  return null
+}
+
 function renderEditDialogs({ dialog, rows, projects, close, saved }: DialogProps) {
   if (!dialog) return null
   return <>
-    {dialog.type === "add" && <KeyDialog mode="add" provider={dialog.provider} onClose={close} onSaved={() => saved()} />}
+    {renderKeyDialogs(dialog, close, saved)}
     {dialog.type === "bulk" && <BulkPoolsDialog rows={rows.filter((row) => keyServesCalls(row.key))} projects={projects} onClose={close} onSaved={saved} />}
     {dialog.type === "keyless-defaults" && <KeylessDefaultsDialog rows={rows} projects={projects} initialProjectId={dialog.projectId} onClose={close} onSaved={saved} />}
-    {isKeyEditDialog(dialog) && <KeyDialog mode={dialog.type} item={dialog.row.key} onClose={close} onSaved={() => saved()} />}
     {dialog.type === "create" && <AddCapacityDialog item={dialog.row.key} projects={projects} onClose={close} onSaved={() => saved()} />}
     {"pool" in dialog && dialog.type === "edit" && <AddCapacityDialog item={dialog.row.key} pool={dialog.pool} projects={projects} onClose={close} onSaved={() => saved()} />}
     {isPoolProjectDialog(dialog) && <PoolProjectDialog mode={dialog.type} item={dialog.row.key} pool={dialog.pool} projects={projects} onClose={close} onSaved={() => saved()} />}
@@ -312,6 +321,7 @@ function successMessage(dialog: Dialog): string | null {
     copy: "Copied to the project",
     edit: "Limits saved",
     settings: "Key settings saved",
+    team: "Team mapping saved",
     assign: "Key shared with the project",
     unassign: "Removed from the project",
   }

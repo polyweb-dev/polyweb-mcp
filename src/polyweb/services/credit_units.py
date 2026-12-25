@@ -23,6 +23,7 @@ from polyweb.adapters._serper_support import (
 from polyweb.adapters._youcom_support import you_request_usd
 from polyweb.adapters.exa import exa_request_usd
 from polyweb.adapters.firecrawl import firecrawl_request_credits
+from polyweb.adapters.scrapecreators import scrapecreators_request_credits
 from polyweb.models.contracts import FetchRequest, SearchRequest, UnitKind
 from polyweb.models.provider_limits import (
     CRDPriceProfile,
@@ -147,6 +148,15 @@ def _serper_native_cost(request: SearchRequest | FetchRequest, cost: Decimal) ->
     return cost
 
 
+def _scrapecreators_native_cost(
+    request: SearchRequest | FetchRequest, cost: Decimal
+) -> Decimal | None:
+    """Derive ScrapeCreators pre-dispatch credit reservation from pure wire dispatch rules."""
+
+    del cost
+    return scrapecreators_request_credits(request)
+
+
 #: Per-provider request pricing applied on top of the record's standard cost.
 #: A provider without an entry is charged its standard cost for every request.
 _NativeCostRule = Callable[[SearchRequest | FetchRequest, Decimal], Decimal | None]
@@ -154,6 +164,7 @@ _PROVIDER_NATIVE_COST: Final[Mapping[str, _NativeCostRule]] = {
     "tavily": _tavily_native_cost,
     "firecrawl": _firecrawl_native_cost,
     "exa": _exa_native_cost,
+    "scrapecreators": _scrapecreators_native_cost,
     "serper": _serper_native_cost,
     "you": _you_native_cost,
 }
