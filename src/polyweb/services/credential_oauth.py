@@ -379,7 +379,7 @@ class CredentialOAuthService:
         if isinstance(state, CredentialOAuthStatusRead):
             return state
         if isinstance(state, StoredOAuthGrant):
-            # The pending flow lost its device code: end it as expired.
+            # The flow has no device code or has expired without a live poll lease.
             return await self._end_flow(
                 credential_id, target, state, FLOW_EXPIRED, actor, respect_live_lease=True
             )

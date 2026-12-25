@@ -3,7 +3,7 @@
 - **Spec:** [`formal/tla/oauth/ParallelOAuthLifecycle.tla`](ParallelOAuthLifecycle.tla) ([`.cfg`](ParallelOAuthLifecycle.cfg))
 - **Mutant:** [`formal/tla/oauth/ParallelOAuthLifecycleMutant.tla`](ParallelOAuthLifecycleMutant.tla) ([`.cfg`](ParallelOAuthLifecycleMutant.cfg))
 - **Sync commit:** `47be2ef`
-- **TLC result:** All seven invariants passed with three polls across 56,501 distinct states (242,801 generated).
+- **TLC result:** Updated four-tick bounds and both sensitivity checks await current-head CI.
 
 ## Covered Code
 
@@ -74,10 +74,24 @@ stateDiagram-v2
 
 ## Bounds, Assumptions & Non-Goals
 
-- **Bounds:** `Polls = {"p1", "p2", "p3"}`, `Refreshes = {"rf1", "rf2"}`, `POLL_INTERVAL = 1`, `MAX_TIME = 2`, `MAX_GEN = 8`.
+- **Bounds:** `Polls = {"p1", "p2", "p3"}`, `Refreshes = {"rf1", "rf2"}`, `POLL_INTERVAL = 1`, `MAX_TIME = 4`, `MAX_GEN = 8`.
 - **Assumptions:** SQLite write transactions serialize `begin_connect`, `_claim_poll`, `record_tokens`, `mark_refresh_failed`, `disconnect`, and `end_unauthorized_oauth_flows`; vendor HTTP calls execute outside database transactions.
 - **Non-goals:** Encrypted secret-slot AES/Fernet cryptography, `DeviceSlowDown` interval backoff arithmetic, and `VaultOAuthService.disconnect` pre-commit `revoke_token_required` HTTP error handling are not modeled here.
 
 ## Expiry boundary
 
-The flow deadline is modeled at MAX_TIME. ClaimPoll admits vendor calls only before that deadline. ExpireFlow ends a pending generation only when no lease is live. Python rechecks lease liveness inside the disconnect write transaction, including after a backward clock adjustment. The updated state graph requires a fresh formal-tla CI run.
+The flow deadline is modeled at MAX_TIME. ClaimPoll admits vendor calls only before that deadline. ExpireFlow ends a pending generation only when no lease is live. Python rechecks lease liveness inside the disconnect write transaction, including after a backward clock adjustment.
+
+
+## Bound coverage and sensitivity checks
+
+The clock horizon is four ticks and the lease lasts two ticks. The three-poll
+sequence can claim at ticks 0, 2 and 3 when the second caller releases its
+lease. A poll at tick 3 holds its lease through tick 5, so it remains live at
+the flow deadline (tick 4).
+
+The reachability probe deliberately asserts that all three callers cannot
+have claimed. TLC must refute that assertion. The expiry mutant removes the
+live-lease fence and must violate ApprovedFlowNotKilledByConcurrentPoll.
+Both checks run in formal-tla, so shrinking the bounds enough to hide either
+scenario causes verification to fail. Updated state counts await CI.
