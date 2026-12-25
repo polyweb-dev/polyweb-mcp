@@ -116,6 +116,7 @@ class TraceAttribute:
     REQUEST_URL: Final[str] = "polyweb.request.url"
     REQUEST_LIMIT: Final[str] = "polyweb.request.limit"
     REQUEST_OPTIONS: Final[str] = "polyweb.request.options"
+    REQUEST_BODY: Final[str] = "polyweb.request.body"
     RESPONSE_RESULT_COUNT: Final[str] = "polyweb.response.result_count"
     RESPONSE_CONTENT_LENGTH: Final[str] = "polyweb.response.content_length"
     RESPONSE_PARTIAL: Final[str] = "polyweb.response.partial"
@@ -170,6 +171,7 @@ TRACE_CONTENT_ATTRIBUTES: Final[frozenset[str]] = frozenset(
         TraceAttribute.REQUEST_URL,
         TraceAttribute.RESPONSE_OUTPUT_JSON,
         TraceAttribute.REQUEST_OPTIONS,
+        TraceAttribute.REQUEST_BODY,
     }
 )
 """Span attributes that carry request/response payload content."""
@@ -424,6 +426,8 @@ class TraceDetail(TraceSummary):
     input: str | None = None
     output: TraceOutput | None = None
     request_options: dict[str, Any] | None = None
+    request: dict[str, Any] | None = None
+    """The whole request as sent, with credentials masked."""
     spans: list[TraceSpanDetail] = Field(default_factory=list)
 
 

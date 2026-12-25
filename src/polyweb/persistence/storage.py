@@ -1522,12 +1522,15 @@ class SQLiteRepository:
         ps = [s.provider for s in reversed(rows) if s.name == TraceSpanName.PROVIDER and s.provider]
         if summary.provider is None and ps:
             summary = summary.model_copy(update={"provider": ps[0]})
-        opts = _json_dict(_json_dict(root.attributes_json).get(TraceAttribute.REQUEST_OPTIONS))
+        attrs = _json_dict(root.attributes_json)
+        opts = _json_dict(attrs.get(TraceAttribute.REQUEST_OPTIONS))
+        sent = _json_dict(attrs.get(TraceAttribute.REQUEST_BODY))
         return TraceDetail(
             **summary.model_dump(),
             input=root.input_text,
             output=parse_trace_output(root.output_json),
             request_options=opts or None,
+            request=sent or None,
             spans=[_trace_span_detail(row) for row in rows],
         )
 
