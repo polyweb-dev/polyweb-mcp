@@ -22,12 +22,16 @@ from uuid import UUID
 
 import pytest
 import pytest_asyncio
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.trace import Status, StatusCode
 from sqlalchemy import text
 
 from polyweb.infrastructure.observability import (
     NO_OP_OBSERVABILITY,
     _payload_capture_allowed,
     bind_trace_capture,
+    error_type_of,
     suppress_payload_capture,
     use_observability,
 )
@@ -39,12 +43,15 @@ from polyweb.models.cache import (
     CacheEventRecord,
     CacheHitTier,
     CacheOrigin,
+    CachePolicyDecision,
     CacheVolatilityTier,
     DocumentCacheEntry,
+    EffectiveCachePolicy,
 )
 from polyweb.models.contracts import (
     FetchedDocument,
     FetchResponse,
+    ProviderError,
     SearchRequest,
     SearchResponse,
     SearchResult,
@@ -66,10 +73,12 @@ from polyweb.models.observability import (
     TraceStatusCode,
 )
 from polyweb.models.projects import ProjectCreate, ProjectTracePolicy, TraceDetailPolicy
+from polyweb.models.provider_limits import LimitDeniedError
 from polyweb.models.settlement import SettlementState
 from polyweb.models.usage import UsageWindow
 from polyweb.persistence.cache.sqlite_store import SQLiteCacheStore
 from polyweb.persistence.otel_exporter import (
+    SQLiteSpanExporter,
     _record_rows,
     _write_rows_and_scrub,
     write_trace_spans,
@@ -77,6 +86,7 @@ from polyweb.persistence.otel_exporter import (
 from polyweb.persistence.settlement import DispatchSettlementRow
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.persistence.timestamps import stored_timestamp
+from polyweb.services.cache_runtime import CallContext, build_cache_event
 from polyweb.services.monitoring import collect_project_usage
 from polyweb.services.projects import ProjectService
 from polyweb.services.result_replay import ResultReplayStore
@@ -346,22 +356,38 @@ async def test_scrapecreators_cache_admin_redaction_and_local_vs_upstream_metric
             last_accessed_at=NOW,
         )
         assert await store.put_document(entry) is True
+        await store.touch_document_batch({entry.cache_key: (1, NOW + timedelta(seconds=5))})
+        ev_ctx = CallContext(
+            operation="fetch",
+            policy=EffectiveCachePolicy(),
+            decision=CachePolicyDecision(
+                allow_read=True,
+                allow_write=True,
+                write_scope=scope,
+            ),
+            account_id=OWNER_ID,
+            attribution=ExecutionAttribution(
+                project_id=PROJECT_ID,
+                actor_type=ActorType.HUMAN,
+                actor_id=OWNER_ID,
+            ),
+            started_monotonic=0.0,
+            now=NOW,
+            query_preview=QUERY_SENTINEL,
+        )
+        sc_event = build_cache_event(
+            ev_ctx,
+            CacheHitTier.URL,
+            provider="scrapecreators",
+            origin=CacheOrigin.LOCAL,
+            category=CacheVolatilityTier.SEMI_STATIC,
+            lookup_ms=4.0,
+            estimated_savings_usd=Decimal("0.00188"),
+        )
+        assert sc_event.query_preview is None
         await store.record_events_batch(
             [
-                CacheEventRecord(
-                    project_id=PROJECT_ID,
-                    account_id=OWNER_ID,
-                    operation="fetch",
-                    provider="scrapecreators",
-                    tier=CacheHitTier.URL,
-                    hit=True,
-                    origin=CacheOrigin.LOCAL,
-                    category=CacheVolatilityTier.SEMI_STATIC,
-                    lookup_ms=4.0,
-                    estimated_savings_usd=Decimal("0.00188"),
-                    query_preview=URL_SENTINEL,
-                    observed_at=NOW,
-                ),
+                sc_event,
                 CacheEventRecord(
                     project_id=PROJECT_ID,
                     account_id=OWNER_ID,
@@ -408,10 +434,185 @@ async def test_scrapecreators_cache_admin_redaction_and_local_vs_upstream_metric
         assert metrics.estimated_savings_usd == Decimal("0.02068")
         assert metrics.avg_local_hit_latency_ms == pytest.approx(4.0)
         assert metrics.avg_upstream_hit_latency_ms == pytest.approx(110.0)
+        assert len(metrics.hot_queries) == 1
+        assert metrics.hot_queries[0].hit_count >= 1
         for hot in metrics.hot_queries:
-            assert URL_SENTINEL not in hot.query
+            assert URL_SENTINEL not in hot.label
+            assert "SC_URL_SENTINEL" not in hot.label
     finally:
         await store.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_span_exporter_cross_batch_fanout_and_predispatch_sc_suppression(
+    db_and_repo: tuple[Path, SQLiteRepository],
+) -> None:
+    """Real SQLiteSpanExporter two-batch flushes scrub fanout, pre-dispatch, and metadata traces."""
+    db_path, repo = db_and_repo
+    user = await create_temp_user(
+        repo, email=temp_email("sc11-exp"), password=TEMP_PASSWORD, system_admin=True
+    )
+    project = await ProjectService(repo).create_project(
+        temp_principal(user), ProjectCreate(name="SC11 Exporter")
+    )
+    exporter = SQLiteSpanExporter(db_path)
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test.sc11")
+    base_attrs = {
+        TraceAttribute.PROJECT_ID: str(project.id),
+        TraceAttribute.ACTOR_TYPE: ActorType.HUMAN.value,
+        TraceAttribute.ACTOR_ID: str(user.id),
+        TraceAttribute.USER_ID: str(user.id),
+        TraceAttribute.OPERATION: TraceOperation.SEARCH.value,
+    }
+    try:
+        # Scenario A: Batch 1 exports fanout root (provider=aggregated, routing includes
+        # scrapecreators, CAPTURE_PAYLOAD=False); Batch 2 exports sibling tavily span with
+        # CAPTURE_PAYLOAD=True and query/key sentinels.
+        with tracer.start_as_current_span(
+            "POST /search",
+            attributes={
+                **base_attrs,
+                TraceAttribute.PROVIDER: "aggregated",
+                TraceAttribute.ROUTING_PROVIDERS: ("tavily", "scrapecreators"),
+                TraceAttribute.CAPTURE_PAYLOAD: False,
+                TraceAttribute.REQUEST_QUERY: QUERY_SENTINEL,
+            },
+        ) as root_a:
+            tid_a = format(root_a.get_span_context().trace_id, "032x")
+            with tracer.start_as_current_span(
+                "polyweb.provider",
+                attributes={
+                    **base_attrs,
+                    TraceAttribute.PROVIDER: "tavily",
+                    TraceAttribute.CAPTURE_PAYLOAD: True,
+                    TraceAttribute.REQUEST_QUERY: QUERY_SENTINEL,
+                    TraceAttribute.REQUEST_OPTIONS: json.dumps({"cursor": CURSOR_SENTINEL}),
+                },
+            ) as child_a:
+                child_a.add_event(
+                    "provider.request", {"query": QUERY_SENTINEL, "api_key": KEY_SENTINEL}
+                )
+        # Also test forward batch order: Batch 1 root written first, THEN Batch 2 sibling exported!
+        from opentelemetry.trace import set_span_in_context
+
+        root_f = tracer.start_span(
+            "POST /search",
+            attributes={
+                **base_attrs,
+                TraceAttribute.PROVIDER: "aggregated",
+                TraceAttribute.ROUTING_PROVIDERS: ("tavily", "scrapecreators"),
+                TraceAttribute.CAPTURE_PAYLOAD: False,
+            },
+        )
+        tid_f = format(root_f.get_span_context().trace_id, "032x")
+        root_f.end()
+        child_f = tracer.start_span(
+            "polyweb.provider",
+            context=set_span_in_context(root_f),
+            attributes={
+                **base_attrs,
+                TraceAttribute.PROVIDER: "tavily",
+                TraceAttribute.CAPTURE_PAYLOAD: True,
+                TraceAttribute.REQUEST_QUERY: QUERY_SENTINEL,
+                TraceAttribute.REQUEST_OPTIONS: json.dumps({"cursor": CURSOR_SENTINEL}),
+            },
+        )
+        child_f.add_event("provider.request", {"query": QUERY_SENTINEL, "api_key": KEY_SENTINEL})
+        child_f.end()
+
+        # Scenario B: Fanout (provider=aggregated) and pre-dispatch (provider=None) error roots
+        # whose routing_providers includes scrapecreators must drop status_message/ERROR_REASON.
+        err_tids: list[str] = []
+        for prov in ("aggregated", None):
+            attrs_b: dict[str, object] = {
+                **base_attrs,
+                TraceAttribute.ROUTING_PROVIDERS: ("tavily", "scrapecreators"),
+                TraceAttribute.CAPTURE_PAYLOAD: False,
+                TraceAttribute.ERROR_REASON: f"{DIAG_SENTINEL} {KEY_SENTINEL}",
+            }
+            if prov is not None:
+                attrs_b[TraceAttribute.PROVIDER] = prov
+            sp_b = tracer.start_span("POST /search", attributes=attrs_b)
+            sp_b.set_status(Status(StatusCode.ERROR))
+            err_tids.append(format(sp_b.get_span_context().trace_id, "032x"))
+            sp_b.end()
+
+        # Non-ScrapeCreators cross-batch metadata-only trace scrubs payload on sibling Batch 2
+        # while preserving safe Polyweb status_message on Batch 1.
+        safe_msg = "Cache-only request missed cache (cache_miss)"
+        meta_root = tracer.start_span(
+            "POST /search",
+            attributes={
+                **base_attrs,
+                TraceAttribute.PROVIDER: "tavily",
+                TraceAttribute.CAPTURE_PAYLOAD: False,
+                TraceAttribute.ERROR_REASON: safe_msg,
+            },
+        )
+        tid_meta = format(meta_root.get_span_context().trace_id, "032x")
+        meta_root.set_status(Status(StatusCode.ERROR))
+        meta_root.end()
+        meta_child = tracer.start_span(
+            "polyweb.provider",
+            context=set_span_in_context(meta_root),
+            attributes={
+                **base_attrs,
+                TraceAttribute.PROVIDER: "tavily",
+                TraceAttribute.CAPTURE_PAYLOAD: True,
+                TraceAttribute.REQUEST_QUERY: QUERY_SENTINEL,
+            },
+        )
+        meta_child.end()
+    finally:
+        provider.shutdown()
+
+    async with repo._session_factory() as session:
+        sc_rows = (
+            await session.execute(
+                text(
+                    "SELECT trace_id, input_text, output_json, status_message, attributes_json, "
+                    "events_json FROM trace_spans WHERE trace_id IN (:a, :f, :e1, :e2)"
+                ),
+                {"a": tid_a, "f": tid_f, "e1": err_tids[0], "e2": err_tids[1]},
+            )
+        ).fetchall()
+        meta_rows = (
+            await session.execute(
+                text(
+                    "SELECT name, input_text, status_message, attributes_json "
+                    "FROM trace_spans WHERE trace_id = :m"
+                ),
+                {"m": tid_meta},
+            )
+        ).fetchall()
+
+    assert len(sc_rows) == 6
+    sc_dump = json.dumps([tuple(row) for row in sc_rows], default=str)
+    for sentinel in ALL_SENTINELS:
+        assert sentinel not in sc_dump
+    for row in sc_rows:
+        assert row[1] is None and row[2] is None and row[3] is None
+        assert TraceAttribute.PAYLOAD_SUPPRESSED in str(row[4])
+
+    meta_dump = json.dumps([tuple(row) for row in meta_rows], default=str)
+    assert QUERY_SENTINEL not in meta_dump
+    assert any(r[0] == "POST /search" and r[2] == safe_msg for r in meta_rows)
+
+    # Specific ScrapeCreators policy_denied reasons resolve cleanly for Activity error_type.
+    denial = LimitDeniedError(
+        ProviderError(
+            provider="scrapecreators",
+            code="policy_denied",
+            message="blocked",
+            status_code=403,
+            details={"origin": "local", "reasons": ["multi_credit_disabled"]},
+        ),
+        refusal="funds",
+        reasons=["multi_credit_disabled"],
+    )
+    assert error_type_of(denial) == "multi_credit_disabled"
 
 
 @pytest.mark.asyncio
@@ -522,7 +723,7 @@ async def test_usage_analytics_zero_vs_unknown_retries_upstream_cache_no_duplica
             unit_kind=UnitKind.CREDIT,
             observed_at=NOW - timedelta(hours=1),
             request_id="req-retried",
-            metadata={"route_id": "instagram.comments"},
+            metadata={"route_id": "instagram.comments", "retry_count": 2},
             latency_ms=310,
             status=UsageStatus.SUCCESS,
         ),
@@ -569,7 +770,7 @@ async def test_usage_analytics_zero_vs_unknown_retries_upstream_cache_no_duplica
     assert usage.summary.total_cost_usd == Decimal("0.0282")
     assert usage.summary.zero_credit_calls == 1
     assert usage.summary.unknown_credit_calls == 1
-    assert usage.summary.retry_count == 1
+    assert usage.summary.retry_count == 2
     assert usage.summary.pending_metering.count == 1
     assert usage.summary.pending_metering.reserved_credits == Decimal("25")
     assert usage.summary.pending_metering.reserved_cost_usd == Decimal("0.047")

@@ -368,13 +368,18 @@ def build_cache_event(
         if is_hit
         else None
     )
+    resolved_provider = _clean(provider)
     raw_prev = ctx.query_preview if query_preview is None else query_preview
-    prev = None if resolved is CacheHitTier.BYPASS or bp else _clean(raw_prev, 160)
+    prev = (
+        None
+        if resolved_provider == "scrapecreators" or resolved is CacheHitTier.BYPASS or bp
+        else _clean(raw_prev, 160)
+    )
     return cm.CacheEventRecord(
         project_id=ctx.project_id,
         account_id=ctx.account_id,
         operation=ctx.operation,
-        provider=_clean(provider),
+        provider=resolved_provider,
         tier=resolved,
         hit=is_hit,
         origin=resolved_origin,

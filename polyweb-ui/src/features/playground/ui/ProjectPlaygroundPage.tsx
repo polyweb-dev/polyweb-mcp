@@ -69,6 +69,7 @@ export function ProjectPlaygroundPage({ accountId, renderTraceDetails }: Project
       },
       canSearch: hasPermission(access, PROJECT_PERMISSIONS.searchExecute),
       canFetch: hasPermission(access, PROJECT_PERMISSIONS.fetchExecute),
+      canManageSettings: hasPermission(access, PROJECT_PERMISSIONS.settingsWrite),
       scrapecreatorsPolicy,
     }),
     [view, canReadProviders, access, projectId, scrapecreatorsPolicy]

@@ -944,6 +944,7 @@ def _count_window_retries(rows: Sequence[Row[Any]]) -> dict[tuple[str, UsageOper
     """Count retry attempts per ``(provider, operation)`` without double-counting calls."""
 
     by_trace: dict[tuple[str, str, UsageOperation], int] = {}
+    by_trace_explicit: dict[tuple[str, str, UsageOperation], int] = {}
     out: dict[tuple[str, UsageOperation], int] = {}
     for row in rows:
         provider = str(row.provider)
@@ -953,15 +954,20 @@ def _count_window_retries(rows: Sequence[Row[Any]]) -> dict[tuple[str, UsageOper
             op = UsageOperation(str(row.operation))
         except ValueError:
             continue
+        explicit = _metadata_retry_count(row.metadata_json)
         tid = getattr(row, "trace_id", None)
         if isinstance(tid, str) and tid:
             key = (tid, provider, op)
             by_trace[key] = by_trace.get(key, 0) + 1
-        elif (explicit := _metadata_retry_count(row.metadata_json)) > 0:
+            if explicit > by_trace_explicit.get(key, 0):
+                by_trace_explicit[key] = explicit
+        elif explicit > 0:
             out[(provider, op)] = out.get((provider, op), 0) + explicit
-    for (_, provider, op), count in by_trace.items():
-        if count > 1:
-            out[(provider, op)] = out.get((provider, op), 0) + (count - 1)
+    for key, count in by_trace.items():
+        retries = max(count - 1, by_trace_explicit.get(key, 0))
+        if retries > 0:
+            _, provider, op = key
+            out[(provider, op)] = out.get((provider, op), 0) + retries
     return out
 
 

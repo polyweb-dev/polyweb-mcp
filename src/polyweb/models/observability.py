@@ -137,6 +137,8 @@ class TraceAttribute:
     SERVER_PORT: Final[str] = "server.port"
     #: Internal capture decision stamped by the trusted execution boundary.
     CAPTURE_PAYLOAD: Final[str] = "polyweb.trace.capture_payload"
+    #: Durable metadata-only marker persisted on suppressed spans for cross-batch scrubbing.
+    PAYLOAD_SUPPRESSED: Final[str] = "polyweb.trace.payload_suppressed"
     #: Reserved legacy key; untrusted callers cannot inject it.
     SAMPLED: Final[str] = "polyweb.trace.sampled"
     CACHE_HIT_TIER: Final[str] = "polyweb.cache.hit_tier"

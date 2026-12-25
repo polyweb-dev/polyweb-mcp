@@ -66,22 +66,29 @@ const COPY: Readonly<Record<string, TraceErrorCopy>> = {
   unauthenticated: { title: "Sign-in required", hint: null },
   not_permitted: NOT_ALLOWED,
   forbidden: NOT_ALLOWED,
-  policy_denied: NOT_ALLOWED,
+  policy_denied: {
+    title: "Blocked by project cost policy",
+    hint: "Review project limits in Project Settings → ScrapeCreators.",
+  },
   multi_credit_disabled: {
     title: "Multi-credit operations are disabled",
-    hint: "Enable multi-credit ScrapeCreators operations in Project Settings → Execution.",
+    hint: "Enable multi-credit ScrapeCreators operations in Project Settings → ScrapeCreators.",
   },
   paid_transcript_disabled: {
     title: "Paid AI transcription is disabled",
-    hint: "Enable paid AI transcription in Project Settings → Execution.",
+    hint: "Enable paid AI transcription in Project Settings → ScrapeCreators.",
   },
   upstream_cache_disabled: {
     title: "Upstream freshness cache reads are disabled",
-    hint: "Enable ScrapeCreators upstream cache reads in Project Settings → Execution.",
+    hint: "Enable ScrapeCreators upstream cache reads in Project Settings → ScrapeCreators.",
   },
-  max_credits_exceeded: {
+  max_credits_per_call_exceeded: {
     title: "Request exceeds per-call credit cap",
-    hint: "Raise the per-call credit cap in Project Settings → Execution or pick a lower-cost route.",
+    hint: "Raise the per-call credit cap in Project Settings → ScrapeCreators or pick a lower-cost route.",
+  },
+  url_multiplier_bypass_denied: {
+    title: "URL cost-multiplier parameter blocked",
+    hint: "Select paid options explicitly instead of passing multiplier parameters inside the URL.",
   },
   unbounded_paid_transcript: {
     title: "Long AI transcription is blocked",

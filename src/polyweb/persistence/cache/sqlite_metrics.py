@@ -8,9 +8,9 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
-from urllib.parse import urlsplit
 
 from polyweb.models import cache as cm
+from polyweb.persistence.cache.sqlite_schema import safe_cache_entry_label
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
 type _SqlPred = tuple[str, tuple[Any, ...]]
@@ -322,15 +322,6 @@ def _populate_storage(
     snap["categories"] = categories
 
 
-def _safe_cache_label(provider: str, kind: str, raw_label: str) -> str:
-    if provider != "scrapecreators":
-        return raw_label
-    if kind == "fetch":
-        host = (urlsplit(raw_label).hostname or "").strip().lower()
-        return f"ScrapeCreators fetch ({host})" if host else "ScrapeCreators fetch (redacted)"
-    return "ScrapeCreators search (redacted)"
-
-
 def _hot_queries(
     conn: sqlite3.Connection, scope_pred: _SqlPred, now_epoch: int, top_n: int
 ) -> list[cm.HotQueryStat]:
@@ -345,7 +336,7 @@ def _hot_queries(
     )
     return [
         cm.HotQueryStat(
-            label=_safe_cache_label(str(r["provider"]), str(r["kind"]), str(r["label"])),
+            label=safe_cache_entry_label(str(r["provider"]), str(r["kind"]), str(r["label"])),
             kind=str(r["kind"]),
             provider=str(r["provider"]),
             category=_category(r["category"]),

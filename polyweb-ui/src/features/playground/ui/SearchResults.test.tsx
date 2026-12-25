@@ -269,7 +269,7 @@ describe("SearchResults View details", () => {
     }
     const { rerender } = render(
       <SearchResults
-        controller={{ ...controller(), handleLoadNextPage, scSubmitBlocked: false } as never}
+        controller={{ ...controller(), selectedProviderId: "auto", handleLoadNextPage, scSubmitBlocked: false } as never}
         renderTraceDetails={renderTraceDetails}
         result={scSearch}
       />
@@ -282,11 +282,12 @@ describe("SearchResults View details", () => {
 
     rerender(
       <SearchResults
-        controller={{ ...controller(), handleLoadNextPage, scSubmitBlocked: false } as never}
+        controller={{ ...controller(), selectedProviderId: "brave", handleLoadNextPage, scSubmitBlocked: false } as never}
         renderTraceDetails={renderTraceDetails}
         result={{ ...scSearch, pendingMetering: true }}
       />
     )
     expect(screen.getByText("Pending metering")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Load next page" })).toBeNull()
   })
 })

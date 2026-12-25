@@ -219,5 +219,12 @@ describe("usageTotalsView", () => {
     expect(usageAmountText(fetchRow, "credits")).toBe("0")
     expect(usageAmountText(searchRow, "usd")).toBe("—")
     expect(usageAmountText(searchRow, "credits")).toBe("Unknown")
+
+    // Mixed known + unknown bucket surfaces partial-unknown cue matching UsageRollupTable.
+    const mixedView = usageTotalsView([
+      total({ provider: "scrapecreators", operation: "fetch", totalUnits: 15, eventCount: 2, unitKind: "CREDIT", costUsd: 0.0282, costEstimated: true, unpricedCount: 1 }),
+    ])
+    expect(usageAmountText(mixedView.rows[0]!, "credits")).toBe("15 (+1?)")
+    expect(usageAmountTitle(mixedView.rows[0]!, "credits")).toContain("1 call(s) with unknown or pending credit charge")
   })
 })

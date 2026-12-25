@@ -13,6 +13,15 @@ interface FetchSectionProps {
   renderTraceDetails?: RenderTraceDetails
 }
 
+function fetchNextPageHandler(controller: PlaygroundController): ((cursor: string) => void) | undefined {
+  const active = controller.activeFetch
+  const compatible = controller.selectedProviderId === "auto" || controller.selectedProviderId === "scrapecreators"
+  if (!active || active.providerId !== "scrapecreators" || !compatible || !active.providerMetadata?.nextCursor) {
+    return undefined
+  }
+  return (cursor) => void controller.handleLoadNextPage(cursor)
+}
+
 /** Fetch panel: fixed composer position, error banner, document. */
 export function FetchSection({ controller, renderTraceDetails }: FetchSectionProps) {
   return (
@@ -43,11 +52,7 @@ export function FetchSection({ controller, renderTraceDetails }: FetchSectionPro
           copied={controller.copied}
           onCopy={controller.copyToClipboard}
           renderTraceDetails={renderTraceDetails}
-          onLoadNextPage={
-            controller.activeFetch.providerMetadata?.nextCursor
-              ? (cursor) => void controller.handleLoadNextPage(cursor)
-              : undefined
-          }
+          onLoadNextPage={fetchNextPageHandler(controller)}
           nextPageDisabled={controller.isFetching || controller.isSearching || controller.scSubmitBlocked}
         />
       )}

@@ -266,7 +266,9 @@ function routeIsPaidTranscript(
 ): boolean {
   if (route.aiMode === "ai_only_long_paid") return true
   if (route.aiMode === "fallback_ai_long_paid") return filters.use_ai_as_fallback === true
-  if (route.aiMode === "short_free_long_paid") return filters.get_transcript === true
+  if (route.aiMode === "short_free_long_paid") {
+    return !route.options.includes("get_transcript") || filters.get_transcript === true
+  }
   return false
 }
 
@@ -277,7 +279,7 @@ function collectPolicyWarnings(
 ): string[] {
   const warnings: string[] = []
   if (cost.isMultiCredit && !policy.multiCreditEnabled) {
-    warnings.push("Multi-credit ScrapeCreators calls are disabled in Project Settings → Execution.")
+    warnings.push("Multi-credit ScrapeCreators calls are disabled in Project Settings → ScrapeCreators.")
   }
   if (cost.maxCredits > policy.maxCreditsPerCall) {
     warnings.push(
@@ -285,10 +287,10 @@ function collectPolicyWarnings(
     )
   }
   if (cost.isPaidTranscript && !policy.paidTranscriptEnabled) {
-    warnings.push("Paid AI transcription is disabled in Project Settings → Execution.")
+    warnings.push("Paid AI transcription is disabled in Project Settings → ScrapeCreators.")
   }
   if (draft.cacheMaxAge !== "" && !policy.upstreamCacheEnabled) {
-    warnings.push("ScrapeCreators upstream freshness cache reads are disabled in Project Settings → Execution.")
+    warnings.push("ScrapeCreators upstream freshness cache reads are disabled in Project Settings → ScrapeCreators.")
   }
   return warnings
 }

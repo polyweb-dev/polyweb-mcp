@@ -176,13 +176,14 @@ function renderRouteSelectorsRow(controller: PlaygroundController, route: Scrape
 
 interface CostBarArgs {
   projectId: string
+  canManageSettings: boolean
   cost: ScrapeCreatorsCostSummary
   policy: ScrapeCreatorsPolicy
   confirmed: boolean
   onConfirmChange: (checked: boolean) => void
 }
 
-function renderCostAndOptInBar({ projectId, cost, policy, confirmed, onConfirmChange }: CostBarArgs): ReactNode {
+function renderCostAndOptInBar({ projectId, canManageSettings, cost, policy, confirmed, onConfirmChange }: CostBarArgs): ReactNode {
   const creditsNoun = cost.maxCredits === 1 ? "credit" : "credits"
   const capNoun = policy.maxCreditsPerCall === 1 ? "credit" : "credits"
   const estText = `~${formatEstimateUsd(cost.estimatedUsd)}`
@@ -205,9 +206,13 @@ function renderCostAndOptInBar({ projectId, cost, policy, confirmed, onConfirmCh
       {cost.policyWarnings.length > 0 && (
         <div role="status" className="space-y-0.5 text-[11px] text-[var(--status-warning)]">
           {cost.policyWarnings.map((warning) => <p key={warning} className="m-0">{warning}</p>)}
-          <Link to={`/p/${projectId}/settings?tab=execution`} className="fs-link inline-block text-[11px]">
-            Review Project Settings → Execution
-          </Link>
+          {canManageSettings ? (
+            <Link to={`/p/${projectId}/settings?tab=scrapecreators`} className="fs-link inline-block text-[11px]">
+              Review Project Settings → ScrapeCreators
+            </Link>
+          ) : (
+            <p className="m-0 text-[var(--muted)]">Ask a project admin to update Project Settings → ScrapeCreators.</p>
+          )}
         </div>
       )}
       {cost.requiresPaidOptIn && (
@@ -258,11 +263,12 @@ export function ScrapeCreatorsControls({ controller }: { controller: PlaygroundC
       {renderFiltersSection(route, controller.scDraft, controller.setScFilter)}
       {controller.scCost.hasLongTranscriptNotice && (
         <p className="text-[11px] text-[var(--muted)]">
-          Long AI transcription (allow_long_transcription) is blocked because its per-minute billing has no enforceable ceiling.
+          Long AI transcription is blocked because its per-minute billing has no enforceable ceiling.
         </p>
       )}
       {renderCostAndOptInBar({
         projectId: controller.projectId,
+        canManageSettings: controller.canManageSettings,
         cost: controller.scCost,
         policy: controller.scPolicy,
         confirmed: controller.scDraft.paidOptInConfirmed,

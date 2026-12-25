@@ -5,6 +5,8 @@ interface StructuredProviderError {
   code?: unknown;
   status_code?: unknown;
   detail?: unknown;
+  details?: unknown;
+  reasons?: unknown;
 }
 
 const OPAQUE_PROVIDER_DETAIL =
@@ -57,6 +59,32 @@ function errorCodeOf(raw: unknown): string {
   return node.code.trim().toLowerCase();
 }
 
+function collectReasons(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is string => typeof item === "string" && item.trim() !== "")
+    .map((item) => item.trim().toLowerCase());
+}
+
+function reasonsFromNode(node: StructuredProviderError | null): string[] {
+  if (node === null) return [];
+  const details =
+    node.details && typeof node.details === "object" && !Array.isArray(node.details)
+      ? (node.details as { reasons?: unknown })
+      : null;
+  return [...collectReasons(details?.reasons), ...collectReasons(node.reasons)];
+}
+
+function errorReasonsOf(raw: unknown): string[] {
+  if (!raw || typeof raw !== "object") return [];
+  const outer = raw as StructuredProviderError;
+  const inner =
+    outer.detail && typeof outer.detail === "object" && !Array.isArray(outer.detail)
+      ? (outer.detail as StructuredProviderError)
+      : null;
+  return [...reasonsFromNode(inner), ...reasonsFromNode(outer)];
+}
+
 const OPAQUE_STATUS_TEMPLATES: Readonly<Record<number, (provider: string) => string>> = {
   422: (provider) =>
     `${provider} rejected the request (HTTP 422). Check your query or options.`,
@@ -70,13 +98,17 @@ const OPAQUE_STATUS_TEMPLATES: Readonly<Record<number, (provider: string) => str
 
 const SAFE_POLICY_TEMPLATES: Readonly<Record<string, (provider: string) => string>> = {
   multi_credit_disabled: (provider) =>
-    `${provider} multi-credit operations are disabled for this project. Enable them in Project Settings → Execution.`,
+    `${provider} multi-credit operations are disabled for this project. Enable them in Project Settings → ScrapeCreators.`,
   paid_transcript_disabled: (provider) =>
-    `${provider} paid AI transcription is disabled for this project. Enable it in Project Settings → Execution.`,
+    `${provider} paid AI transcription is disabled for this project. Enable it in Project Settings → ScrapeCreators.`,
   upstream_cache_disabled: (provider) =>
-    `${provider} upstream freshness cache reads are disabled for this project. Enable them in Project Settings → Execution.`,
+    `${provider} upstream freshness cache reads are disabled for this project. Enable them in Project Settings → ScrapeCreators.`,
+  max_credits_per_call_exceeded: (provider) =>
+    `This ${provider} request exceeds the project's per-call credit cap. Raise the cap in Project Settings → ScrapeCreators or choose a lower-cost route.`,
   unbounded_paid_transcript: (provider) =>
     `${provider} long AI transcription has no enforceable credit ceiling and is blocked.`,
+  url_multiplier_bypass_denied: (provider) =>
+    `${provider} rejected cost-multiplier parameters inside the target URL. Use the Playground option checkboxes instead.`,
   team_pool_mapping_required: (provider) =>
     `${provider} requires a team pool credential mapping for this project. Configure a pool key in Provider keys.`,
   route_suspended: (provider) =>
@@ -85,6 +117,8 @@ const SAFE_POLICY_TEMPLATES: Readonly<Record<string, (provider: string) => strin
     `${provider} price is unknown under an active spending limit, so the call was blocked before dispatch.`,
   api_key_credit_limit_exceeded: (provider) =>
     `The project API key reached its ${provider} credit limit for this window.`,
+  policy_denied: (provider) =>
+    `${provider} request was blocked by project policy. Review Project Settings → ScrapeCreators.`,
 };
 
 const CODE_STATUS_OVERRIDES: Readonly<Record<string, number>> = {
@@ -92,13 +126,30 @@ const CODE_STATUS_OVERRIDES: Readonly<Record<string, number>> = {
   timeout_error: 504,
 };
 
-function formatProviderStatusMessage(
-  status: number,
-  provider: string,
-  code: string,
-  opaque: boolean,
-): string | null {
-  const policyTemplate = SAFE_POLICY_TEMPLATES[code];
+function matchPolicyTemplate(code: string, reasons: readonly string[]): ((provider: string) => string) | null {
+  for (const reason of reasons) {
+    const matched = SAFE_POLICY_TEMPLATES[reason];
+    if (matched) return matched;
+  }
+  return SAFE_POLICY_TEMPLATES[code] ?? null;
+}
+
+interface StatusMessageArgs {
+  status: number;
+  provider: string;
+  code: string;
+  reasons: readonly string[];
+  opaque: boolean;
+}
+
+function formatProviderStatusMessage({
+  status,
+  provider,
+  code,
+  reasons,
+  opaque,
+}: StatusMessageArgs): string | null {
+  const policyTemplate = matchPolicyTemplate(code, reasons);
   if (policyTemplate) return policyTemplate(provider);
   const template = OPAQUE_STATUS_TEMPLATES[status];
   if (!template) return null;
@@ -125,11 +176,12 @@ export function formatExecutionError(
   const provider = providerNameOf(error.raw, catalogNameOf);
   if (provider === null) return sanitizeExecutionError(errorMessage(error, fallback));
 
-  const formatted = formatProviderStatusMessage(
-    error.status,
+  const formatted = formatProviderStatusMessage({
+    status: error.status,
     provider,
-    errorCodeOf(error.raw),
-    isOpaqueDetail(error.detail.trim()),
-  );
+    code: errorCodeOf(error.raw),
+    reasons: errorReasonsOf(error.raw),
+    opaque: isOpaqueDetail(error.detail.trim()),
+  });
   return sanitizeExecutionError(formatted ?? errorMessage(error, fallback));
 }

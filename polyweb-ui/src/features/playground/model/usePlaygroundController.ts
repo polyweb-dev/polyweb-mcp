@@ -66,6 +66,7 @@ export interface PlaygroundScope {
   retryProviders: () => void
   canSearch: boolean
   canFetch: boolean
+  canManageSettings?: boolean
   scrapecreatorsPolicy?: ScrapeCreatorsPolicy
 }
 
@@ -84,6 +85,7 @@ export interface PlaygroundController {
   retryProviders: () => void
   canSearch: boolean
   canFetch: boolean
+  canManageSettings: boolean
   hasSearchContent: boolean
   hasFetchContent: boolean
   activeSearch: SearchResponse | null
@@ -189,6 +191,27 @@ function shouldResetProviderForMode(
   return !providersForOperation(providers, next).some((provider) => provider.id === selectedProviderId)
 }
 
+function activeContinuationContext(fields: {
+  mode: PlaygroundMode
+  activeSearch: SearchResponse | null
+  activeFetch: FetchResponse | null
+}) {
+  if (fields.mode === "search") {
+    const meta = fields.activeSearch?.providerMetadata
+    return {
+      providerId: fields.activeSearch?.selectedProviderId,
+      platform: meta?.platform,
+      resource: meta?.resource,
+    }
+  }
+  const meta = fields.activeFetch?.providerMetadata
+  return {
+    providerId: fields.activeFetch?.providerId,
+    platform: meta?.platform,
+    resource: meta?.resource,
+  }
+}
+
 /**
  * Interaction coordination for the project search/fetch playground. Composer
  * drafts, view mode, request options, latest results, and execution status are
@@ -227,6 +250,7 @@ export function usePlaygroundController(scope: PlaygroundScope): PlaygroundContr
     mode: fields.mode, query: fields.query, fetchUrl: fields.fetchUrl, selectedProviderId,
     resultCount: fields.resultCount, cacheMode: fields.cacheMode, eligibleProviders,
     scrapecreators: { draft: sc.scDraft, cost: sc.scCost, submitBlocked: sc.scSubmitBlocked },
+    continuation: activeContinuationContext(fields),
     runSearch, runFetch, showResult: preview.setSelectedResultForPreview,
   })
   const switchMode = (next: PlaygroundMode) => {
@@ -248,6 +272,7 @@ export function usePlaygroundController(scope: PlaygroundScope): PlaygroundContr
     noProviderForMode: scope.providersReady && eligibleProviders.length === 0,
     providersError: scope.providersError, retryProviders: scope.retryProviders,
     canSearch: scope.canSearch, canFetch: scope.canFetch,
+    canManageSettings: scope.canManageSettings ?? false,
     selectedResultForPreview: preview.selectedResultForPreview, copied: preview.copied,
     scDraft: sc.scDraft, scPolicy, scCost: sc.scCost, scSubmitBlocked: sc.scSubmitBlocked,
     setQuery: (value) => dispatch(setQueryAction(value)),

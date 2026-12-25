@@ -129,11 +129,41 @@ describe("formatExecutionError", () => {
   });
 
   it("formats ScrapeCreators policy errors safely and scrubs inline secrets or balance tokens", () => {
-    const multiCredit = new ApiError(403, "policy_denied", {
-      detail: { provider: "scrapecreators", code: "multi_credit_disabled", message: "blocked" },
+    const livePolicyDenied = new ApiError(
+      403,
+      "ScrapeCreators multi-credit route 'google.search.company_ads' (25 credits) requires multi-credit execution to be enabled by a project admin",
+      {
+        code: "policy_denied",
+        provider: "scrapecreators",
+        retryable: false,
+        retry_after_s: null,
+        billed: false,
+        request_id: "trace-123",
+        detail: {
+          provider: "scrapecreators",
+          code: "policy_denied",
+          message:
+            "ScrapeCreators multi-credit route 'google.search.company_ads' (25 credits) requires multi-credit execution to be enabled by a project admin",
+          retryable: false,
+          status_code: 403,
+          details: { origin: "local", reasons: ["multi_credit_disabled"], route_id: "google.search.company_ads" },
+        },
+      },
+    );
+    const multiText = formatExecutionError(livePolicyDenied, "Search failed", catalogNameOf);
+    expect(multiText).toContain("ScrapeCreators multi-credit operations are disabled");
+    expect(multiText).toContain("Project Settings → ScrapeCreators");
+    expect(multiText).not.toContain("google.search.company_ads");
+
+    const capDenied = new ApiError(403, "cap exceeded", {
+      detail: {
+        provider: "scrapecreators",
+        code: "policy_denied",
+        details: { reasons: ["max_credits_per_call_exceeded"] },
+      },
     });
-    expect(formatExecutionError(multiCredit, "Search failed", catalogNameOf)).toMatch(
-      /ScrapeCreators multi-credit operations are disabled/i,
+    expect(formatExecutionError(capDenied, "Search failed", catalogNameOf)).toContain(
+      "per-call credit cap",
     );
 
     const leaky = new ApiError(

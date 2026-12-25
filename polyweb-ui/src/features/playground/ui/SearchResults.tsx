@@ -116,6 +116,12 @@ function hasMultipleProviders(activeSearch: SearchResponse): boolean {
   return ids.size > 1
 }
 
+function continuationCursorFor(activeSearch: SearchResponse, selectedProviderId: string): string | null {
+  if (activeSearch.selectedProviderId !== "scrapecreators") return null
+  if (selectedProviderId !== "auto" && selectedProviderId !== "scrapecreators") return null
+  return activeSearch.providerMetadata?.nextCursor ?? null
+}
+
 /** Widescreen search results: telemetry bar with View details, list + inspector. */
 export function SearchResults({ controller, result: activeSearch, renderTraceDetails }: SearchResultsProps) {
   // The open popup keeps the trace of the result the user clicked, even when
@@ -135,7 +141,7 @@ export function SearchResults({ controller, result: activeSearch, renderTraceDet
   const usage = usageTelemetry(activeSearch, price)
   const mixedSources = hasMixedSources(activeSearch)
   const showAttribution = hasMultipleProviders(activeSearch)
-  const nextCursor = activeSearch.providerMetadata?.nextCursor ?? null
+  const nextCursor = continuationCursorFor(activeSearch, controller.selectedProviderId)
   return (
     <div className="space-y-6 pt-2">
       <div className="flex items-center justify-between gap-x-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--elevated)] py-2 pl-4 pr-2 text-[13px] text-[var(--muted)]">

@@ -17,7 +17,7 @@ const PROVIDER_KEYS_PATH = "/account/keys"
  */
 export function errorFixLinks(error: string, projectId: string): FixLink[] {
   const providers = { label: "Review providers", to: `/p/${projectId}/providers` }
-  const settings = { label: "Project settings", to: `/p/${projectId}/settings?tab=execution` }
+  const settings = { label: "Project settings", to: `/p/${projectId}/settings?tab=scrapecreators` }
   if (/team pool/i.test(error)) {
     return [{ label: "Provider keys", to: PROVIDER_KEYS_PATH }]
   }

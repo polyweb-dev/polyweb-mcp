@@ -18,6 +18,12 @@ export interface ScrapeCreatorsExecuteInput {
   submitBlocked: boolean
 }
 
+export interface ContinuationContext {
+  providerId?: string
+  platform?: string | null
+  resource?: string | null
+}
+
 export interface ExecuteActionDeps {
   mode: PlaygroundMode
   query: string
@@ -27,6 +33,7 @@ export interface ExecuteActionDeps {
   cacheMode?: CacheMode
   eligibleProviders: readonly ProviderRef[]
   scrapecreators?: ScrapeCreatorsExecuteInput
+  continuation?: ContinuationContext
   runSearch: ProjectExecutionValue["runSearch"]
   runFetch: ProjectExecutionValue["runFetch"]
   showResult: (result: SearchResult | null) => void
@@ -57,13 +64,33 @@ export function resolveSearchProviderIds(
 export const cacheModeOverride = (cacheMode?: CacheMode): { cacheMode?: CacheMode } =>
   cacheMode !== undefined && cacheMode !== "auto" ? { cacheMode } : {}
 
+function continuationDraft(
+  base: ScrapeCreatorsDraft,
+  cursorOverride: string,
+  continuation?: ContinuationContext,
+): ScrapeCreatorsDraft {
+  const platform = continuation?.platform || base.platform
+  const resource = continuation?.resource || base.resource
+  const routeChanged = platform !== base.platform || resource !== base.resource
+  return {
+    ...base,
+    platform,
+    resource,
+    ...(routeChanged ? { filters: {} } : {}),
+    cursor: cursorOverride,
+    page: "",
+  }
+}
+
 function scRequestExtras(
   selectedProvider: string | undefined,
   sc: ScrapeCreatorsExecuteInput | undefined,
   cursorOverride?: string,
+  continuation?: ContinuationContext,
 ) {
   if (selectedProvider !== "scrapecreators" || !sc) return null
-  const draft = cursorOverride !== undefined ? { ...sc.draft, cursor: cursorOverride, page: "" } : sc.draft
+  const draft =
+    cursorOverride !== undefined ? continuationDraft(sc.draft, cursorOverride, continuation) : sc.draft
   return {
     routingMode: draft.routingMode,
     allowFallback: draft.allowFallback,
@@ -120,6 +147,13 @@ async function runPlaygroundFetch(
   deps.showResult(null)
 }
 
+function resolveDispatchProvider(deps: ExecuteActionDeps, isContinuation: boolean): string | undefined {
+  const pinned = resolvePinnedProvider(deps.selectedProviderId, deps.eligibleProviders)
+  if (pinned !== undefined) return pinned
+  if (isContinuation && deps.continuation?.providerId === "scrapecreators") return "scrapecreators"
+  return undefined
+}
+
 /**
  * Playground submit: pinned providers run as require, otherwise auto. Search
  * previews its first hit; fetch keeps the document view for the new run.
@@ -129,10 +163,11 @@ export function createExecuteHandler(
 ): (e?: FormEvent, cursorOverride?: string) => Promise<void> {
   return async (e?: FormEvent, cursorOverride?: string) => {
     if (e) e.preventDefault()
-    const isFanout = deps.selectedProviderId === "all"
-    const selectedProvider = resolvePinnedProvider(deps.selectedProviderId, deps.eligibleProviders)
+    const isContinuation = cursorOverride !== undefined
+    const isFanout = !isContinuation && deps.selectedProviderId === "all"
+    const selectedProvider = resolveDispatchProvider(deps, isContinuation)
     if (selectedProvider === "scrapecreators" && deps.scrapecreators?.submitBlocked) return
-    const scExtras = scRequestExtras(selectedProvider, deps.scrapecreators, cursorOverride)
+    const scExtras = scRequestExtras(selectedProvider, deps.scrapecreators, cursorOverride, deps.continuation)
     if (deps.mode === "search") {
       await runPlaygroundSearch(deps, selectedProvider, isFanout, scExtras)
     } else {

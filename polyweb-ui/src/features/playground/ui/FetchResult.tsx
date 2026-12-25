@@ -28,7 +28,17 @@ export interface FetchResultProps {
   nextPageDisabled?: boolean
 }
 
-const SKIPPED_DOC_META_KEYS = new Set(["sources", "raw", "markdown", "content", "next_cursor", "cursor"])
+const SKIPPED_DOC_META_KEYS = new Set([
+  "sources",
+  "raw",
+  "markdown",
+  "content",
+  "next_cursor",
+  "cursor",
+  "platform",
+  "resource",
+  "route_id",
+])
 
 /** One label/value row of the document facts. */
 function factRow(label: string, value: ReactNode, last = false): ReactNode {

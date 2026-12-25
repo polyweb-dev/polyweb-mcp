@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Final
+from urllib.parse import urlsplit
 
 from polyweb.configuration.database import normalize_real_database_path
 
@@ -197,4 +198,15 @@ def ensure_cache_database(database_path: Path | str) -> Path:
     return resolved
 
 
-__all__ = ["CACHE_SCHEMA_VERSION", "ensure_cache_database"]
+def safe_cache_entry_label(provider: str, kind: str, raw_label: str) -> str:
+    """Redact ScrapeCreators query/URL labels down to safe host-only metadata."""
+
+    if provider != "scrapecreators":
+        return raw_label
+    if kind == "fetch":
+        host = (urlsplit(raw_label).hostname or "").strip().lower()
+        return f"ScrapeCreators fetch ({host})" if host else "ScrapeCreators fetch (redacted)"
+    return "ScrapeCreators search (redacted)"
+
+
+__all__ = ["CACHE_SCHEMA_VERSION", "ensure_cache_database", "safe_cache_entry_label"]

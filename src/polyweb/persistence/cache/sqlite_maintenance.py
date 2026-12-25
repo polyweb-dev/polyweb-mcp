@@ -6,7 +6,6 @@ import sqlite3
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
-from urllib.parse import urlsplit
 
 from polyweb.models import cache as cm
 from polyweb.persistence.cache.protocols import EntryFilterKind, EntryKind
@@ -14,6 +13,7 @@ from polyweb.persistence.cache.sqlite_metrics import scope_predicate
 from polyweb.persistence.cache.sqlite_metrics import (
     storage_scope_predicate as storage_scope_predicate,
 )
+from polyweb.persistence.cache.sqlite_schema import safe_cache_entry_label
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
 type _CanonKind = Literal["exact", "document"]
@@ -180,20 +180,11 @@ def _build_list_queries(
     return cnt_q, pg_q, all_params
 
 
-def _safe_entry_label(provider: str, kind: str, raw_label: str) -> str:
-    if provider != "scrapecreators":
-        return raw_label
-    if kind == "fetch":
-        host = (urlsplit(raw_label).hostname or "").strip().lower()
-        return f"ScrapeCreators fetch ({host})" if host else "ScrapeCreators fetch (redacted)"
-    return "ScrapeCreators search (redacted)"
-
-
 def _row_to_summary(row: sqlite3.Row, now_utc: datetime) -> cm.CacheEntrySummary:
     ts = {c: _utc_from_epoch(row[c]) for c in ("created_at", "expires_at", "last_accessed_at")}
     provider, kind, raw_label = str(row["provider"]), str(row["kind"]), str(row["label"])
     ext = {
-        "label": _safe_entry_label(provider, kind, raw_label),
+        "label": safe_cache_entry_label(provider, kind, raw_label),
         "category": _category(row["category"]),
         "origin": _origin(row["origin"]),
         "pinned": bool(row["pinned"]),

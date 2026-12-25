@@ -45,11 +45,16 @@ function hitStat(state: UsageCacheState): StatProps {
   const d = state.data
   const upstreamHits = d.upstreamHits ?? 0
   const localHits = d.localHits ?? Math.max(0, d.totalHits - upstreamHits)
-  const split = upstreamHits > 0 ? ` · ${num(localHits)} local, ${num(upstreamHits)} upstream` : ""
+  const detail =
+    d.totalLookups === 0
+      ? "No lookups in this window"
+      : upstreamHits > 0
+        ? `${formatPercent(d.hitRate)} · ${num(localHits)} local, ${num(upstreamHits)} upstream`
+        : `${formatPercent(d.hitRate)} hit rate`
   return {
     label: "Cache hits",
     value: num(d.totalHits),
-    detail: d.totalLookups > 0 ? `${formatPercent(d.hitRate)} hit rate${split}` : "No lookups in this window",
+    detail,
   }
 }
 

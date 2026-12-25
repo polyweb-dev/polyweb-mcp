@@ -34,7 +34,7 @@ describe("FetchErrorBanner", () => {
 
   it("renders project policy denial without mislabeling as bot-blocked", () => {
     render(
-      <FetchErrorBanner error="ScrapeCreators multi-credit operations are disabled for this project. Enable them in Project Settings → Execution." />
+      <FetchErrorBanner error="ScrapeCreators multi-credit operations are disabled for this project. Enable them in Project Settings → ScrapeCreators." />
     )
 
     expect(screen.getByText("Blocked by Project Policy")).toBeInTheDocument()

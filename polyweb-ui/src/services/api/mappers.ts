@@ -113,8 +113,18 @@ function metaRetryCount(meta: Record<string, unknown> | undefined): number | nul
 }
 
 function waterfallRetryCount(waterfall: BackendSearchResponse["waterfall"]): number {
-  if (!waterfall) return 0
-  return waterfall.filter((item) => item.status === "failed" || item.status === "rate_limited").length
+  if (!waterfall || waterfall.length < 2) return 0
+  const attemptsByProvider = new Map<string, number>()
+  for (const item of waterfall) {
+    const key = item.provider.trim().toLowerCase()
+    if (!key) continue
+    attemptsByProvider.set(key, (attemptsByProvider.get(key) ?? 0) + 1)
+  }
+  let retries = 0
+  for (const count of attemptsByProvider.values()) {
+    if (count > 1) retries += count - 1
+  }
+  return retries
 }
 
 function isPendingSettlement(usage: BackendSearchResponse["usage"]): true | undefined {

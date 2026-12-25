@@ -19,6 +19,7 @@ function makeController(overrides: Partial<PlaygroundController> = {}): Playgrou
   return {
     projectId: "proj-1",
     selectedProviderId: "scrapecreators",
+    canManageSettings: true,
     scDraft,
     scPolicy,
     scCost,
@@ -63,9 +64,9 @@ describe("ScrapeCreatorsControls", () => {
 
     expect(screen.getByTestId("scrapecreators-cost-bar")).toHaveTextContent("25 credits (~$0.0470)")
     expect(screen.getByText("Multi-credit")).toBeInTheDocument()
-    expect(screen.getByRole("link", { name: /Project Settings/i })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: /Project Settings → ScrapeCreators/i })).toHaveAttribute(
       "href",
-      "/p/proj-1/settings?tab=execution",
+      "/p/proj-1/settings?tab=scrapecreators",
     )
 
     const optIn = screen.getByRole("checkbox", { name: /Confirm paid operation \(up to 25 credits/i })
@@ -76,5 +77,20 @@ describe("ScrapeCreatorsControls", () => {
     await user.click(screen.getByRole("combobox", { name: "ScrapeCreators platform" }))
     await user.click(screen.getByRole("option", { name: "TikTok" }))
     expect(setScPlatform).toHaveBeenCalledWith("tiktok")
+  })
+
+  it("hides the settings link for non-admin members and omits raw option slugs", () => {
+    const scDraft = setDraftResource(createScrapeCreatorsDraft("fetch"), "transcript")
+    render(
+      <MemoryRouter>
+        <ScrapeCreatorsControls
+          controller={makeController({ scDraft, canManageSettings: false })}
+        />
+      </MemoryRouter>,
+    )
+
+    expect(screen.queryByRole("link", { name: /Project Settings/i })).toBeNull()
+    expect(screen.getByText(/Ask a project admin to update Project Settings → ScrapeCreators/i)).toBeInTheDocument()
+    expect(screen.queryByText(/allow_long_transcription/i)).toBeNull()
   })
 })

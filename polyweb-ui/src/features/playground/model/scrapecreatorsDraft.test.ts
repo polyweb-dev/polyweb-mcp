@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import type { ProjectSettings } from "@/domains/settings"
+import { mapSearchResponse } from "@/services/api/mappers"
+import { createExecuteHandler } from "./playgroundExecuteAction"
 import { FETCH_PLATFORMS, SEARCH_PLATFORMS } from "./scrapecreatorsCatalog"
 import {
   alignDraftMode,
@@ -112,6 +114,14 @@ describe("scrapecreatorsDraft", () => {
     expect(txCost.hasLongTranscriptNotice).toBe(true)
     expect(txCost.timeoutMs).toBe(100_000)
     expect(buildScrapeCreatorsProviderOptions(tx)).not.toHaveProperty("allow_long_transcription")
+
+    // Dedicated Facebook transcript routes (short_free_long_paid without get_transcript toggle) require paid opt-in.
+    for (const resource of ["transcript", "ad_transcript"]) {
+      const fbTx = setDraftResource(setDraftPlatform(createScrapeCreatorsDraft("fetch"), "facebook"), resource)
+      const fbCost = computeScrapeCreatorsCost(fbTx)
+      expect(fbCost.isPaidTranscript).toBe(true)
+      expect(fbCost.requiresPaidOptIn).toBe(true)
+    }
   })
 
   it("reads project policy guardrails and toggles cursor/page mutually exclusively", () => {
@@ -188,5 +198,67 @@ describe("scrapecreatorsDraft", () => {
       allowFallback: true,
       paidOptInConfirmed: true,
     })
+
+    // Continuation under Provider: Auto pins ScrapeCreators + route + cursor without dropping cursor.
+    const runSearch = vi.fn().mockResolvedValue(null)
+    const runFetch = vi.fn().mockResolvedValue(null)
+    const exec = createExecuteHandler({
+      mode: "search",
+      query: "demo",
+      fetchUrl: "",
+      selectedProviderId: "auto",
+      resultCount: 5,
+      eligibleProviders: [{ id: "scrapecreators" }],
+      scrapecreators: {
+        draft: createScrapeCreatorsDraft("search"),
+        cost: computeScrapeCreatorsCost(createScrapeCreatorsDraft("search")),
+        submitBlocked: false,
+      },
+      continuation: { providerId: "scrapecreators", platform: "tiktok", resource: "keyword" },
+      runSearch,
+      runFetch,
+      showResult: vi.fn(),
+    })
+    void exec(undefined, "cur-page-2")
+    expect(runSearch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerIds: ["scrapecreators"],
+        providerOptions: {
+          scrapecreators: { platform: "tiktok", resource: "keyword", cursor: "cur-page-2" },
+        },
+      }),
+    )
+
+    // Cross-provider fallback does not miscount as a retry; same-provider retry counts 1.
+    const fallbackMapped = mapSearchResponse(
+      {
+        query: "demo",
+        results: [],
+        total_results: 0,
+        provider: "tavily",
+        usage: null,
+        waterfall: [
+          { provider: "exa", status: "failed", latency_ms: 40, results_count: 0 },
+          { provider: "tavily", status: "success", latency_ms: 80, results_count: 1 },
+        ],
+      },
+      { wallClockMs: 120, catalogNameOf: (id) => id },
+    )
+    expect(fallbackMapped.retryCount).toBeUndefined()
+    const retryMapped = mapSearchResponse(
+      {
+        query: "demo",
+        results: [],
+        total_results: 0,
+        provider: "scrapecreators",
+        usage: null,
+        waterfall: [
+          { provider: "scrapecreators", status: "failed", latency_ms: 40, results_count: 0 },
+          { provider: "scrapecreators", status: "success", latency_ms: 80, results_count: 1 },
+        ],
+      },
+      { wallClockMs: 120, catalogNameOf: (id) => id },
+    )
+    expect(retryMapped.retryCount).toBe(1)
   })
 })
