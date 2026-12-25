@@ -160,17 +160,16 @@ def test_mask_text_preserves_uuidv4_and_ordinary_prose_and_urls(text: str) -> No
 def _growth(unit: str, small: int, large: int) -> float:
     """How much masking slows down when the input grows by ``large / small``.
 
-    Wall-clock budgets fail on a slow or loaded CI machine while still passing
-    a quadratic implementation on a fast one, so these tests measure *growth*
-    instead: linear masking grows with the ratio of the sizes, quadratic with
-    its square.
+    Thread CPU time excludes scheduling pauses on shared CI workers. Comparing
+    input sizes preserves the complexity check across fast and slow machines:
+    linear masking grows with the size ratio, quadratic with its square.
     """
 
     def elapsed(repeats: int) -> float:
         payload = unit * repeats
-        started = time.perf_counter()
+        started = time.thread_time()
         mask_text(payload)
-        return max(time.perf_counter() - started, 1e-6)
+        return max(time.thread_time() - started, 1e-6)
 
     # Warm the pattern caches so the first call does not carry their cost.
     mask_text(unit * small)
