@@ -825,7 +825,8 @@ def _register_replay_tool(
     ) -> dict[str, Any]:
         """Retrieve a stored search/fetch result by request_id (default view="summary", or "full").
 
-        Never reruns a provider call or bills; expires after TTL and excludes ZDR requests.
+        Never reruns a provider call or bills; expires after TTL and excludes ZDR,
+        metadata-only, and ScrapeCreators requests.
         Example arguments: {"request_id": "4bf92f3577b34da6a3ce929d0e0e4736", "view": "summary"}
         """
         dl = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
@@ -894,8 +895,11 @@ def _register_tools(
         {"mode": "require" or "prefer", "providers": ["keenable"]}.
 
         Recency is provider-specific under providerOptions, e.g. {"tavily": {"time_range": "week"}}
-        or {"tinyfish": {"recency_minutes": 60}}. Set cache_mode to "auto" (default), "live", or
-        "cached". Unknown request fields are rejected.
+        or {"tinyfish": {"recency_minutes": 60}}. For social/ad/commerce discovery via
+        scrapecreators, pass providerOptions.scrapecreators (platform, resource, cursor, filters;
+        e.g. {"scrapecreators": {"platform": "linkedin", "resource": "jobs"}}) with scrapecreators
+        in routing. Set cache_mode to "auto" (default), "live", or "cached". Unknown request fields
+        are rejected.
         Example arguments: {"request": {"query": "weather"}}
         """
         deadline_ms = deadline_from_timeout(
@@ -931,8 +935,11 @@ def _register_tools(
         """Fetch a URL. Select providers with routing:
         {"mode": "require" or "prefer", "providers": ["keenable"]}.
 
-        Provider-specific options belong under providerOptions. Set cache_mode to "auto" (default),
-        "live", or "cached". Unknown request fields are rejected.
+        Provider-specific options belong under providerOptions; for scrapecreators, supported
+        social/creator URLs route deterministically and sub-views use resource (e.g.
+        {"scrapecreators": {"resource": "profile"}}; cache_max_age requires admin opt-in and
+        unbounded paid AI transcription is disabled). Set cache_mode to "auto" (default), "live",
+        or "cached". Unknown request fields are rejected.
         Example arguments: {"request": {"url": "https://example.com"}}
         """
         deadline_ms = deadline_from_timeout(

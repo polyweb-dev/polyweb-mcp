@@ -95,6 +95,7 @@ Docker forces `POLYWEB_DB` and `POLYWEB_ENCRYPTION_KEY_FILE`, so changing them i
 | `POLYWEB_EXECUTION_QUEUE_MAX_BYTES` | `1000000` | Maximum total queued payload size in bytes. |
 | `POLYWEB_EXECUTION_QUEUE_MAX_CONCURRENCY` | `100` | Maximum concurrent in-flight executions across the instance. |
 | `POLYWEB_EXECUTION_PROJECT_MAX_CONCURRENCY` | `100` | Maximum concurrent in-flight executions per project. |
+| `POLYWEB_SCRAPECREATORS_MAX_CONCURRENCY` | `16` | Authority-wide ScrapeCreators concurrency cap across workers, probes, balance syncs, and retries (hard ceiling `499`). |
 
 ## Releases and updater
 
@@ -133,7 +134,7 @@ Docker forces `POLYWEB_DB` and `POLYWEB_ENCRYPTION_KEY_FILE`, so changing them i
 
 Traces contain query text and fetched content, and they stay in the database until you delete them.
 
-An override looks like this. Valid provider names are `exa`, `firecrawl`, `tavily`, `parallel`, `serper`, `you`, `brave`, `keenable`, and `tinyfish`. A lower `priority` is preferred.
+An override looks like this. Valid provider names are `exa`, `firecrawl`, `tavily`, `parallel`, `scrapecreators`, `serper`, `you`, `brave`, `keenable`, and `tinyfish`. A lower `priority` is preferred. ScrapeCreators ships disabled by default (`enable_mask=6`) for staged release.
 
 ```dotenv
 POLYWEB_PROVIDER_CONFIG_OVERRIDES={"exa": {"priority": 10, "reset_schedule": "monthly"}, "tavily": {"enabled": false}}

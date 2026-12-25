@@ -35,6 +35,7 @@ Switch to the **Caching** tab under **General** (`/p/:id/settings?tab=caching`) 
 - **Cache policy**: toggle `cache_enabled`, set `cache_scope` (`account`, `project_private_write`, or `project` — projects can tighten isolation past the system default but never widen it), and tune `cache_ttl_seconds` and `fetch_cache_ttl_seconds`.
 - **Semantic matching**: toggle `cache_semantic_enabled`, tune `cache_similarity_threshold` and `cache_fast_accept_threshold`, and configure cross-encoder verification (`cache_rerank_verify`, `cache_rerank_threshold`).
 - **Advanced → Category lifetimes**: override TTL caps for `dynamic` (`cache_ttl_dynamic_seconds`) and `evergreen` (`cache_ttl_evergreen_seconds`) queries.
+- **ScrapeCreators cost & cache controls** (admin-only): set `scrapecreators_max_credits_per_call` (default `1`), `scrapecreators_multi_credit_enabled` (default `false`), `scrapecreators_paid_transcript_enabled` (default `false`), `scrapecreators_upstream_cache_enabled` (default `false`), and `scrapecreators_fetch_cache_ttl_seconds` (default `604800` / 7d). See the [ScrapeCreators guide](/providers/scrapecreators/).
 
 ### Cache model overrides
 

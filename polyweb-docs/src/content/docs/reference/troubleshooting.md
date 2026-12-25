@@ -61,6 +61,9 @@ See [Authentication and keys](/concepts/authentication/) for the full table of a
 | `402` from a provider | Budget spent or no access | Add credits with the vendor, then unblock the key via **Refresh** or **Set balance** in **Settings → Administration → Quotas → Key balances** (see [System administration](/dashboard/system-admin/)), wait for reset, or switch provider. Do not retry immediately |
 | Results are `partial` in a fanout call | One provider failed | Read `waterfall` in the answer. See [Routing](/concepts/routing/) |
 | Keenable works but another provider does not | Keenable has a keyless tier. Other providers need a key | Add that provider's key in the vault |
+| ScrapeCreators returns `503` even with a vault key | ScrapeCreators ships disabled by default (`enable_mask=6`) for staged release | Enable it in **Settings → Administration → Provider catalog** after verifying team mapping and cost ceilings; see the [ScrapeCreators guide](/providers/scrapecreators/#staged-rollout-playbook) |
+| ScrapeCreators returns `403 policy_denied` or `422 budget_price_unknown` | Route exceeds project `scrapecreators_max_credits_per_call` (default `1`), `multi_credit_enabled` is off, or `allow_long_transcription=true` has no upstream duration cap | Adjust project cost ceilings in **General → Settings** for verified multi-credit routes; unbounded paid AI transcription stays fail-closed |
+| ScrapeCreators returns `422 team_pool_mapping_required` | Shared ScrapeCreators key(s) lack an explicit account-scoped team pool covering search and fetch | Create a team pool and link the key(s) in **Provider keys**, or see [ScrapeCreators rollback & team mapping](/providers/scrapecreators/#explicit-team-pool-mapping) |
 
 ## Dashboard
 
