@@ -75,6 +75,20 @@ Ask two providers at the same time:
 }
 ```
 
+Deterministic ScrapeCreators social/job discovery (requires ScrapeCreators enabled and bound; responses are excluded from `get_result` replay for capture-time trace privacy):
+
+```json
+{
+  "request": {
+    "query": "infrastructure",
+    "routing": { "mode": "require", "providers": ["scrapecreators"], "allow_fallback": false },
+    "providerOptions": {
+      "scrapecreators": { "platform": "linkedin", "resource": "jobs", "date_posted": "last-week" }
+    }
+  }
+}
+```
+
 ## Response
 
 The tool returns the same JSON as the REST endpoint.

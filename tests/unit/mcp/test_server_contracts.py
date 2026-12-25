@@ -74,17 +74,22 @@ def _contains_ref(value: Any) -> bool:
 async def test_advertised_tool_schemas_are_fully_inlined() -> None:
     server = mcp_server.create_server([])
     tools = {tool.name: tool for tool in await server.list_tools()}
+    schema_budgets = {"search": 65_536, "fetch": 49_152, "get_result": 2_048}
     for name, field in (("search", "query"), ("fetch", "url")):
         schema = tools[name].inputSchema
         assert not _contains_ref(schema)
+        assert len(json.dumps(schema)) <= schema_budgets[name]
         request = schema["properties"]["request"]
         assert {field, "routing", "providerOptions"} <= request["properties"].keys()
         assert request["additionalProperties"] is False
-        # Descriptions are dedented so clients do not see docstring indentation.
+        # Descriptions are dedented and stay compact within the tool budget.
         description = tools[name].description or ""
+        assert len(description) <= 1_000
         assert not any(line.startswith(" ") for line in description.splitlines())
     gr = tools["get_result"]
     assert not _contains_ref(gr.inputSchema)
+    assert len(json.dumps(gr.inputSchema)) <= schema_budgets["get_result"]
+    assert len(gr.description or "") <= 1_000
     assert gr.inputSchema["required"] == ["request_id"]
     assert gr.inputSchema["properties"]["view"]["default"] == "summary"
     assert set(gr.inputSchema["properties"]["view"]["enum"]) == {"full", "summary"}
@@ -113,12 +118,29 @@ async def test_tool_description_examples_validate() -> None:
     SearchRequest.model_validate(
         {"query": "weather", "providerOptions": {"tinyfish": {"recency_minutes": 60}}}
     )
+    SearchRequest.model_validate(
+        {
+            "query": "infrastructure",
+            "routing": {"mode": "require", "providers": ["scrapecreators"]},
+            "providerOptions": {"scrapecreators": {"platform": "linkedin", "resource": "jobs"}},
+        }
+    )
     FetchRequest.model_validate({"url": "https://example.com"})
+    FetchRequest.model_validate(
+        {
+            "url": "https://x.com/example",
+            "routing": {"mode": "require", "providers": ["scrapecreators"]},
+            "providerOptions": {"scrapecreators": {"resource": "profile"}},
+        }
+    )
     # The examples validated above are the ones the descriptions advertise.
     assert '"time_range": "week"' in tools["search"]
     assert '"recency_minutes": 60' in tools["search"]
     assert '"providers": ["keenable"]' in tools["search"]
+    assert '"platform": "linkedin", "resource": "jobs"' in tools["search"]
     assert '{"url": "https://example.com"}' in tools["fetch"]
+    assert '"resource": "profile"' in tools["fetch"]
+    assert "ScrapeCreators" in tools["get_result"]
 
 
 def test_inline_schema_refs_preserves_siblings_and_nullable_unions() -> None:

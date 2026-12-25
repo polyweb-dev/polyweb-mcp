@@ -222,6 +222,23 @@ uv run --no-sync behave --tags="@live and not @latency"
 CI: the manual Woodpecker workflow `provider-mock` runs the mock checks, then
 this Behave run against a mock in the same step. Reports go to the Gitea
 package `polyweb-provider-mock`.
+
+### ScrapeCreators mock fixtures (`api.scrapecreators.com`)
+
+The `scrapecreators` mock plugin seeds two isolated prepaid teams
+(`sc-team-alpha` at 25,000 credits with `team-a-primary` exported as
+`POLYWEB_SCRAPECREATORS_API_KEY`, `team-a-secondary`, and 5-credit
+`team-a-capped`; `sc-team-beta` at 100 credits with `team-b-primary`) and serves
+78 wire-accurate endpoints (all 40 Search routes, 31 representative Fetch routes,
+all 3 automatic `POST` cursor overflow routes, and all 4 internal
+`/v1/account/*` routes including `text/plain` JSON `/v1/account/credit-balance`).
+It emulates clocked `cache_max_age` hits (`1d`–`30d`, `credits_charged: 0`),
+0/1/10/15/25/26-credit tiers, per-key `api_key_credit_limit_exceeded` vs
+team-wide `insufficient_credits` 402 envelopes, 429/500/503 with `Retry-After`,
+and request counters at `GET /_mock/scrapecreators/counters`. ScrapeCreators
+stays globally disabled by default (`enable_mask=6`) after `seed_dev.py`, and
+`docker/dev/compose.yaml` blanks `POLYWEB_SCRAPECREATORS_API_KEY` so real keys
+never enter the dev stack.
 <!-- DEV-STACK END -->
 
 ## CLI reference (`polyweb-mock`)
