@@ -44,10 +44,24 @@ PROVIDER_SUPPORT_MASKS: dict[ProviderName, int] = {
     ProviderName.KEENABLE: support_mask_from_capabilities(search=True, fetch=True),
     ProviderName.PARALLEL: support_mask_from_capabilities(search=True, fetch=True),
     ProviderName.SERPER: support_mask_from_capabilities(search=True, fetch=True),
+    ProviderName.SCRAPECREATORS: support_mask_from_capabilities(search=True, fetch=True),
     ProviderName.TAVILY: support_mask_from_capabilities(search=True, fetch=True),
     ProviderName.TINYFISH: support_mask_from_capabilities(search=True, fetch=True),
     ProviderName.YOU: support_mask_from_capabilities(search=True, fetch=True),
 }
+
+# Installation default enablement overrides for providers held behind staged
+# rollout. Global bit is off while tool choices stay preserved so flipping
+# installation enablement on (``{"enabled": true}``) activates both operations.
+PROVIDER_DEFAULT_ENABLE_MASKS: dict[ProviderName, int] = {
+    ProviderName.SCRAPECREATORS: SEARCH_BIT | FETCH_BIT,
+}
+
+
+def default_enable_mask(provider: ProviderName) -> int:
+    """Return the default installation enable mask for ``provider``."""
+
+    return PROVIDER_DEFAULT_ENABLE_MASKS.get(provider, ALL_BITS)
 
 
 class ProviderConfigError(ValueError):
@@ -392,7 +406,11 @@ def _provider_registry() -> dict[ProviderName, ProviderConfig]:
     """
 
     registry: dict[ProviderName, ProviderConfig] = {
-        name: ProviderConfig(support_mask=system_support_mask(name)) for name in ProviderName
+        name: ProviderConfig(
+            enable_mask=default_enable_mask(name),
+            support_mask=system_support_mask(name),
+        )
+        for name in ProviderName
     }
     for name, update in ProviderConfigSettings().provider_config_overrides.items():
         registry[name] = update.apply_to(registry[name])

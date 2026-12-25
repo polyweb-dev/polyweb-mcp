@@ -15,6 +15,16 @@ interface Key {
   capacity: unknown
   overcommit: boolean
   contention_mode: string
+  team_pool_id?: string | null
+  team_pool_label?: string | null
+}
+
+interface Team {
+  id: string
+  provider_type: string
+  pool_key: string
+  label: string
+  credential_ids: string[]
 }
 
 interface Pool {
@@ -40,6 +50,7 @@ interface Bridge {
 
 const keys: Key[] = []
 const pools: Pool[] = []
+const teams: Team[] = []
 const strategies = new Map<string, { strategy: Strategy; order: string[] }>()
 const oauth = new Map<string, string>()
 const owners = new Map<string, { user_id: string; email: string }>()
@@ -50,6 +61,7 @@ let revision = 1
 export function resetVaultStub(): void {
   keys.length = 0
   pools.length = 0
+  teams.length = 0
   strategies.clear()
   oauth.clear()
   owners.clear()
@@ -185,6 +197,27 @@ function handleKeys(route: Route, parts: string[], method: string): Promise<void
     return json(route, keyRead(key))
   }
   if (parts[1] === "oauth") return handleOAuth(route, key, parts[2], method)
+  if (parts[1] === "team") {
+    if (method === "PUT") {
+      const team = teams.find((item) => item.id === String(input.team_pool_id))
+      if (!team) return json(route, { detail: "Not found" }, 404)
+      for (const existing of teams) {
+        existing.credential_ids = existing.credential_ids.filter((cid) => cid !== key.id)
+      }
+      team.credential_ids.push(key.id)
+      key.team_pool_id = team.id
+      key.team_pool_label = team.label
+      return json(route, keyRead(key))
+    }
+    if (method === "DELETE") {
+      for (const existing of teams) {
+        existing.credential_ids = existing.credential_ids.filter((cid) => cid !== key.id)
+      }
+      key.team_pool_id = null
+      key.team_pool_label = null
+      return json(route, keyRead(key))
+    }
+  }
   if (parts.length === 1 && method === "PATCH") {
     for (const field of ["label", "capacity", "overcommit", "contention_mode"] as const) {
       if (field in input) Object.assign(key, { [field]: input[field] })
@@ -247,8 +280,26 @@ export async function installVaultRoutes(page: Page, bridge: Bridge): Promise<vo
     const method = route.request().method()
     if (resource === "projects" && method === "GET") {
       return json(route, bridge.projects().map((project) => ({
-        ...project, available_providers: ["brave", "tavily", "parallel", "exa", "you", "serper", "keenable"],
+        ...project, available_providers: ["brave", "tavily", "parallel", "exa", "you", "serper", "scrapecreators", "keenable"],
       })))
+    }
+    if (resource === "teams") {
+      const providerType = new URL(route.request().url()).searchParams.get("provider_type")
+      if (method === "GET") {
+        return json(route, providerType ? teams.filter((team) => team.provider_type === providerType) : teams)
+      }
+      if (method === "POST") {
+        const input = body(route)
+        const team: Team = {
+          id: id(),
+          provider_type: String(input.provider_type ?? "scrapecreators"),
+          pool_key: String(input.pool_key ?? ""),
+          label: String(input.label ?? ""),
+          credential_ids: [],
+        }
+        teams.push(team)
+        return json(route, team, 201)
+      }
     }
     if (resource === "keys") return handleKeys(route, parts, method)
     if (resource === "pools") return handlePools(route, parts, method)

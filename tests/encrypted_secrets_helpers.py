@@ -23,6 +23,7 @@ SENTINEL_PROVIDER_KEYS: dict[str, str] = {
     "keenable": "KEENABLE-SENTINEL-key-b6f2d381c4e7",
     "tinyfish": "TINYFISH-SENTINEL-key-8c42b91ea35f",
     "serper": "SERPER-SENTINEL-key-3e71a9b4c208",
+    "scrapecreators": "SCRAPECREATORS-SENTINEL-key-7d29b4a1c50f",
 }
 
 #: Passphrase sentinel for master-key tests (AC-1). Never an AES key itself.

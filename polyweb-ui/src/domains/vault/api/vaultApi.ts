@@ -1,6 +1,6 @@
 import { requestJson } from "@/shared/api/client"
-import type { KeyPool, KeyPoolInput, VaultKey, VaultKeyDeleteResult, VaultKeyInput, VaultOAuthDevice, VaultOAuthStatus, VaultProject } from "../model/types"
-import { decodeKeyDeleteResult, decodeKeyPool, decodeList, decodeOAuthDevice, decodeOAuthStatus, decodeVaultKey, decodeVaultProjects } from "./vaultWire"
+import type { KeyPool, KeyPoolInput, VaultKey, VaultKeyDeleteResult, VaultKeyInput, VaultOAuthDevice, VaultOAuthStatus, VaultProject, VaultTeam } from "../model/types"
+import { decodeKeyDeleteResult, decodeKeyPool, decodeList, decodeOAuthDevice, decodeOAuthStatus, decodeVaultKey, decodeVaultProjects, decodeVaultTeam } from "./vaultWire"
 
 const keyPath = (id: string) => `/api/v1/account/vault/keys/${encodeURIComponent(id)}`
 const poolPath = (id: string) => `/api/v1/account/vault/pools/${encodeURIComponent(id)}`
@@ -77,4 +77,21 @@ export async function getVaultOAuth(id: string, signal?: AbortSignal): Promise<V
 
 export async function disconnectVaultOAuth(id: string): Promise<void> {
   await requestJson(`${keyPath(id)}/oauth`, { method: "DELETE" })
+}
+
+export async function listVaultTeams(providerType = "scrapecreators", signal?: AbortSignal): Promise<VaultTeam[]> {
+  const path = `/api/v1/account/vault/teams?provider_type=${encodeURIComponent(providerType)}`
+  return decodeList(await requestJson<unknown>(path, { signal }), decodeVaultTeam)
+}
+
+export async function createVaultTeam(label: string, providerType = "scrapecreators"): Promise<VaultTeam> {
+  return decodeVaultTeam(await requestJson<unknown>("/api/v1/account/vault/teams", json("POST", { provider_type: providerType, label })))
+}
+
+export async function linkVaultKeyTeam(keyId: string, teamPoolId: string): Promise<VaultKey> {
+  return decodeVaultKey(await requestJson<unknown>(`${keyPath(keyId)}/team`, json("PUT", { team_pool_id: teamPoolId })))
+}
+
+export async function unlinkVaultKeyTeam(keyId: string): Promise<VaultKey> {
+  return decodeVaultKey(await requestJson<unknown>(`${keyPath(keyId)}/team`, { method: "DELETE" }))
 }

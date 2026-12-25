@@ -5,6 +5,7 @@ import { ProviderSelect } from "@/shared/ui/ProviderSelect"
 import type { PlaygroundController } from "../model/usePlaygroundController"
 import { CacheModeControl } from "./CacheModeControl"
 import { PlaygroundModeTabs } from "./PlaygroundModeTabs"
+import { ScrapeCreatorsControls } from "./ScrapeCreatorsControls"
 
 /** The provider field style of the composer footer. */
 const providerFieldClass =
@@ -51,7 +52,8 @@ export function FetchComposer({ controller }: { controller: PlaygroundController
               <div className="absolute right-0 top-1/2 -translate-y-1/2">
                 <Button
                   type="submit"
-                  disabled={isSearching || isFetching || controller.noProviderForMode}
+                  disabled={isSearching || isFetching || controller.noProviderForMode || controller.scSubmitBlocked}
+                  title={controller.scSubmitBlocked ? "Confirm the paid credit notice below to run this call" : undefined}
                   className="inline-flex items-center gap-2 rounded-md px-5 py-2 text-[13px] font-medium text-white"
                   style={{ background: "var(--signal)" }}
                 >
@@ -63,38 +65,41 @@ export function FetchComposer({ controller }: { controller: PlaygroundController
           </div>
         }
         footer={
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-            {controller.providersError && (
-              <span role="alert" className="flex items-center gap-2 text-[var(--status-danger)]">
-                Couldn't load this project's providers.
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="form"
-                  onClick={() => controller.retryProviders()}
-                >
-                  Retry
-                </Button>
-              </span>
-            )}
-            <div className="flex items-center gap-2">
-              <label htmlFor="playground-fetch-provider">Provider</label>
-              <ProviderSelect
-                id="playground-fetch-provider"
-                testId="playground-fetch-provider"
-                className={providerFieldClass}
-                value={selectedProviderId}
-                options={[
-                  { value: "auto", label: "Auto" },
-                  ...eligibleProviders.map((provider) => ({
-                    value: provider.id,
-                    label: provider.name,
-                  })),
-                ]}
-                onValueChange={setSelectedProviderId}
-              />
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+              {controller.providersError && (
+                <span role="alert" className="flex items-center gap-2 text-[var(--status-danger)]">
+                  Couldn't load this project's providers.
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="form"
+                    onClick={() => controller.retryProviders()}
+                  >
+                    Retry
+                  </Button>
+                </span>
+              )}
+              <div className="flex items-center gap-2">
+                <label htmlFor="playground-fetch-provider">Provider</label>
+                <ProviderSelect
+                  id="playground-fetch-provider"
+                  testId="playground-fetch-provider"
+                  className={providerFieldClass}
+                  value={selectedProviderId}
+                  options={[
+                    { value: "auto", label: "Auto" },
+                    ...eligibleProviders.map((provider) => ({
+                      value: provider.id,
+                      label: provider.name,
+                    })),
+                  ]}
+                  onValueChange={setSelectedProviderId}
+                />
+              </div>
+              <CacheModeControl value={controller.cacheMode} onChange={controller.setCacheMode} />
             </div>
-            <CacheModeControl value={controller.cacheMode} onChange={controller.setCacheMode} />
+            <ScrapeCreatorsControls controller={controller} />
           </div>
         }
       />

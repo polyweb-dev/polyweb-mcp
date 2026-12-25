@@ -49,12 +49,12 @@ Provider keys aren't set here. They live in the vault, under **Settings → Pers
 | --- | --- |
 | **Provider** | Provider name, optional **Free** tag, and an info icon (`i`) that opens the **Quota details** popover with exact rate counts, reset times, credit notes, and the vendor usage link. Providers with multiple keys can also show an **All keys** summary underneath. |
 | **Key** | Vault key label, with a **Disconnected** tag on an unconnected OAuth key. Rows without vault keys show **No key needed** (keyless) or **No keys**. |
-| **Balance** | Dollars (`$`) for USD providers (Brave Search, Exa, Parallel, You.com), native counts (`credits` or `requests`) for credit and request providers (Tavily, Firecrawl, Serper, Keenable keyed), or a state label (**Free tier**, **Rate-limited**, **Not set**, **Not checked**, or **Out of credits** after a vendor `402`). Captions show **Manual** for manual entries and the freshness time. Hover text shows the source, estimated USD value for credits, notes, and exact timestamp. |
+| **Balance** | Dollars (`$`) for USD providers (Brave Search, Exa, Parallel, You.com), native counts (`credits` or `requests`) for credit and request providers (Tavily, Firecrawl, ScrapeCreators, Serper, Keenable keyed), or a state label (**Free tier**, **Rate-limited**, **Not set**, **Not checked**, or **Out of credits** after a vendor `402`). ScrapeCreators rows show shared team balance separately from per-key limit lockouts. Captions show **Manual** for manual entries and the freshness time. Hover text shows the source, estimated USD value for credits, notes, and exact timestamp. |
 | **Limits** | Percentage remaining (for example `100%`) for daily and hourly request-window providers (Tinyfish, Keenable keyless), with exact request counts and reset time in hover text and the **Quota details** popover. Rate-capped providers show compact ceilings such as `50 req/s` or `100 req/min`. Keyed Tavily rows include an inline **Rate tier** selector (`Development` or `Production`). Rows without published vendor ceilings show **Not published**. |
 
 Each row provides only the controls that apply to that provider and key:
 
-- **Refresh**: polls the vendor balance API for providers that expose one (Tavily, Firecrawl, Parallel with connected OAuth, You.com).
+- **Refresh**: polls the vendor balance API for providers that expose one (Tavily, Firecrawl, Parallel with connected OAuth, You.com, ScrapeCreators via `/v1/account/credit-balance`).
 - **Set balance**: opens the per-key balance dialog for providers without a balance API (Brave Search, Exa, Serper, Keenable keyed). It also appears on any paid API key that is blocked with **Out of credits** or has a manual balance entry.
 - **Connect in Provider keys**: opens **Provider keys** to pair Parallel OAuth balance access.
 - Row **`…`** menu:
@@ -67,7 +67,7 @@ Brave Search supports search only, so it has no fetch budget or fetch limits. Fo
 
 When a vendor rejects calls with HTTP `402` for lack of funds, Polyweb marks that key as **Out of credits**. Polyweb then stops routing requests to that key. After you add credits with the vendor, unblock the key in **Key balances** through one of two paths:
 
-1. **Automatic and manual vendor refresh** (Tavily, Firecrawl, Parallel with connected OAuth, You.com): select **Refresh** on the key row, or wait for the next automatic vendor sync. When the vendor API reports available funds, Polyweb clears the **Out of credits** block and resumes routing.
+1. **Automatic and manual vendor refresh** (Tavily, Firecrawl, Parallel with connected OAuth, You.com, ScrapeCreators): select **Refresh** on the key row, or wait for the next automatic vendor sync. When the vendor API reports available funds, Polyweb clears the **Out of credits** block and resumes routing.
 2. **Per-key Set balance** (Brave Search, Exa, Serper, Keenable keyed, or immediately after you add credits to a `402`-blocked key on any paid provider):
    1. Select **Set balance** on the blocked key row.
    2. Choose **Balance type**.

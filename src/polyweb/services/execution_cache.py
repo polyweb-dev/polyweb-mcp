@@ -15,6 +15,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from polyweb.adapters._scrapecreators_fetch_dispatch import override_scrapecreators_cache_max_age
 from polyweb.configuration import database as db_config
 from polyweb.configuration.config import Settings, get_settings
 from polyweb.infrastructure.secrets import AsyncSecretStore
@@ -263,7 +264,8 @@ async def run_cached_fetch(
         host, cache, request, ct.UsageOperation.FETCH, context, cache_policy
     )
     if prepared is None:
-        return await upstream(None)
+        with override_scrapecreators_cache_max_age(None):
+            return await upstream(None)
     active_cache, prepare_key, state, effective_policy = prepared
     return await active_cache.execute_fetch(
         request,

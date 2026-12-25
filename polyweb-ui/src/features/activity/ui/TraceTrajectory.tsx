@@ -27,7 +27,7 @@ export interface TraceTrajectoryProps {
 const PROVIDER_SPAN_NAME = "polyweb.provider"
 const CACHE_SPAN_NAME = "polyweb.cache.lookup"
 const AGGREGATED_PROVIDER = "aggregated"
-const TOTAL_SPAN_NAMES: readonly string[] = ["POST /search", "POST /fetch"]
+const TOTAL_SPAN_NAMES: readonly string[] = ["POST /search", "POST /fetch", "mcp search", "mcp fetch"]
 /** Cyan for provider time, seafoam for cache lookup, neutral for Polyweb processing. */
 const TRACK_COLOR = "var(--accent-cyan)"
 const CACHE_COLOR = "var(--accent-seafoam)"
@@ -112,9 +112,11 @@ function latencySummary(summary: TraceLatencySummary, hasAttempts: boolean, cach
   if (!hasAttempts) {
     return (
       <p className="text-[12px] text-[var(--muted)]">
-        {isCacheHitTier(cacheHitTier)
-          ? "Served from cache with no upstream provider call"
-          : "Provider phases were not recorded for this trace"}
+        {cacheHitTier === "upstream"
+          ? "Served from upstream freshness cache"
+          : isCacheHitTier(cacheHitTier)
+            ? "Served from cache with no upstream provider call"
+            : "Provider phases were not recorded for this trace"}
       </p>
     )
   }

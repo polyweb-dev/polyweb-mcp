@@ -168,7 +168,7 @@ describe("PolywebContext (live backend)", () => {
     expect(urls).toContain("GET /api/v1/routing/config")
     expect(urls).toContain("GET /dashboard?limit=50")
 
-    expect(result.current.providers).toHaveLength(9)
+    expect(result.current.providers).toHaveLength(10)
     expect(result.current.providers.map((p) => p.id)).toContain("youcom")
     expect(result.current.providers.map((p) => p.id)).not.toContain("you")
     expect(result.current.providersLoading).toBe(false)
@@ -213,7 +213,7 @@ describe("PolywebContext (live backend)", () => {
     await waitFor(() => {
       expect(utils.result.current.providersLoading).toBe(false)
     })
-    expect(utils.result.current.providers).toHaveLength(9)
+    expect(utils.result.current.providers).toHaveLength(10)
     expect(stub.requestsTo("/api/v1/providers")).toHaveLength(1)
   })
 
@@ -266,7 +266,7 @@ describe("PolywebContext (live backend)", () => {
     })
     expect(utils.result.current.usageEvents).toEqual([])
     expect(utils.result.current.usageError).toContain("telemetry unavailable")
-    expect(utils.result.current.providers).toHaveLength(9)
+    expect(utils.result.current.providers).toHaveLength(10)
   })
 
   it("deletes removeProvider and cacheStats from the context API", async () => {

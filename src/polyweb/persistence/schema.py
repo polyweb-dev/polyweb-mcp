@@ -21,6 +21,7 @@ from polyweb.persistence import (  # noqa: F401
     projects,
     retention,
     settings,
+    settlement,
     storage,
     users,
 )

@@ -247,6 +247,7 @@ _MOCK_EXPORT = (
     "POLYWEB_FIRECRAWL_API_KEY=fc-mock\n"
     "POLYWEB_KEENABLE_API_KEY=keen_mock\n"
     "POLYWEB_PARALLEL_API_KEY=mock-parallel\n"
+    "POLYWEB_SCRAPECREATORS_API_KEY=sc_mock_testkey\n"
     "POLYWEB_SERPER_API_KEY=mock-serper\n"
     "POLYWEB_TAVILY_API_KEY=tvly-dev-mock\n"
     "POLYWEB_TINYFISH_API_KEY=mock-tinyfish\n"

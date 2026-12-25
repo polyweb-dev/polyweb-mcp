@@ -42,7 +42,7 @@ export function PlaygroundPage({ scope, renderTraceDetails }: PlaygroundPageProp
       </PillTabsPanel>
 
       <PillTabsPanel value="fetch" className="flex flex-1 flex-col space-y-8">
-        <FetchSection controller={controller} />
+        <FetchSection controller={controller} renderTraceDetails={renderTraceDetails} />
       </PillTabsPanel>
     </PillTabs>
   )

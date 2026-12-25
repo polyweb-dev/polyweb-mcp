@@ -40,7 +40,8 @@ export function SearchComposer({ controller }: { controller: PlaygroundControlle
               <Button
                 type="submit"
                 formNoValidate
-                disabled={isSearching || isFetching || controller.noProviderForMode}
+                disabled={isSearching || isFetching || controller.noProviderForMode || controller.scSubmitBlocked}
+                title={controller.scSubmitBlocked ? "Confirm the paid credit notice below to run this call" : undefined}
                 size="form"
                 className="gap-2 px-4"
               >

@@ -3,12 +3,39 @@ import { balanceLabel } from "@/domains/vault"
 import type { ManualQuotaScope } from "@/services/api/polywebApi"
 import { requestJson } from "@/shared/api/client"
 
+export type KeyStatus = "active" | "key_limit_exceeded" | "auth_error" | "inactive"
+
+export interface KeyAllocation {
+  projectId: string
+  projectName: string
+  poolLabel: string
+  budgetLimitUsd: string | null
+  budgetUsedUsd: string
+  budgetRemainingUsd: string | null
+  budgetPeriod: string | null
+  rateLimit: number | null
+  rateWindowSeconds: number
+}
+
 export interface KeyBalance {
   keyId: string
   label: string
   authMode: "api_key" | "oauth" | "keyless"
   oauthConnected: boolean | null
-  balance: { poolId: string | null; remaining: string | null; allowance: string | null; unit: string; source: string | null; manualAnchor: boolean; observedAt: string | null } | null
+  teamPoolId?: string | null
+  teamPoolLabel?: string | null
+  keyStatus?: KeyStatus
+  allocations?: KeyAllocation[]
+  balance: {
+    poolId: string | null
+    remaining: string | null
+    allowance: string | null
+    unit: string
+    source: string | null
+    manualAnchor: boolean
+    observedAt: string | null
+    stale?: boolean
+  } | null
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -40,6 +67,46 @@ function decodeAuth(authMode: unknown, oauthConnected: unknown): Pick<KeyBalance
   throw new Error("Invalid key balance")
 }
 
+const KEY_STATUSES: readonly KeyStatus[] = ["active", "key_limit_exceeded", "auth_error", "inactive"]
+
+function optionalAmount(value: unknown): string | null {
+  if (value === undefined || value === null) return null
+  if (typeof value === "string") return value
+  if (typeof value === "number" && Number.isFinite(value)) return String(value)
+  throw new Error("Invalid key balance")
+}
+
+function optionalInt(value: unknown): number | null {
+  if (value === undefined || value === null) return null
+  if (typeof value === "number" && Number.isInteger(value)) return value
+  throw new Error("Invalid key balance")
+}
+
+function decodeKeyStatus(value: unknown): KeyStatus {
+  if (value === undefined || value === null) return "active"
+  return typeof value === "string" && (KEY_STATUSES as readonly string[]).includes(value)
+    ? (value as KeyStatus)
+    : "active"
+}
+
+function decodeAllocations(value: unknown): KeyAllocation[] {
+  if (!Array.isArray(value)) return []
+  return value.map((entry) => {
+    const row = record(entry)
+    return {
+      projectId: text(row.project_id),
+      projectName: text(row.project_name),
+      poolLabel: text(row.pool_label),
+      budgetLimitUsd: optionalAmount(row.budget_limit_usd),
+      budgetUsedUsd: optionalAmount(row.budget_used_usd) ?? "0",
+      budgetRemainingUsd: optionalAmount(row.budget_remaining_usd),
+      budgetPeriod: optionalText(row.budget_period),
+      rateLimit: optionalInt(row.rate_limit),
+      rateWindowSeconds: optionalInt(row.rate_window_seconds) ?? 60,
+    }
+  })
+}
+
 /** Keep only the safe fields that the quota page displays. */
 export function decodeKeyBalances(value: unknown): KeyBalance[] {
   if (!Array.isArray(value)) throw new Error("Invalid key balance list")
@@ -47,10 +114,18 @@ export function decodeKeyBalances(value: unknown): KeyBalance[] {
     const row = record(item)
     const pool = row.balance === null ? null : record(row.balance)
     const auth = decodeAuth(row.auth_mode, row.oauth_connected)
+    const teamPoolId = optionalText(row.team_pool_id)
+    const teamPoolLabel = optionalText(row.team_pool_label)
+    const keyStatus = decodeKeyStatus(row.key_status)
+    const allocations = decodeAllocations(row.allocations)
     return {
       keyId: text(row.key_id),
       label: text(row.label),
       ...auth,
+      ...(teamPoolId !== null ? { teamPoolId } : {}),
+      ...(teamPoolLabel !== null ? { teamPoolLabel } : {}),
+      ...(keyStatus !== "active" ? { keyStatus } : {}),
+      ...(allocations.length > 0 ? { allocations } : {}),
       balance: pool === null ? null : {
         poolId: optionalText(pool.pool_id),
         remaining: optionalText(pool.remaining),
@@ -59,6 +134,7 @@ export function decodeKeyBalances(value: unknown): KeyBalance[] {
         source: optionalText(pool.source),
         manualAnchor: optionalBool(pool.manual_anchor),
         observedAt: optionalText(pool.observed_at),
+        ...(optionalBool(pool.stale) ? { stale: true } : {}),
       },
     }
   })

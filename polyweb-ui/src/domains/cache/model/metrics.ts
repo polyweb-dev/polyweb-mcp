@@ -24,8 +24,11 @@ export interface CacheCategoryStats {
 export interface CacheTimeBucket {
   bucketStart: string
   hits: number
+  upstreamHits?: number
   misses: number
   savingsUsd: number
+  localSavingsUsd?: number
+  upstreamSavingsUsd?: number
 }
 
 export interface CacheMetricsSnapshot {
@@ -35,9 +38,15 @@ export interface CacheMetricsSnapshot {
   totalBypasses: number
   hitRate: number
   hitsByTier: Record<string, number>
+  localHits?: number
+  upstreamHits?: number
   estimatedSavingsUsd: number
+  localSavingsUsd?: number
+  upstreamSavingsUsd?: number
   quotaCallsAvoided: number
   avgHitLatencyMs: number
+  avgLocalHitLatencyMs?: number
+  avgUpstreamHitLatencyMs?: number
   avgMissLatencyMs: number
   speedupFactor: number | null
   storageEntries: number

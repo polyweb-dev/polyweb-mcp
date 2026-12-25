@@ -91,6 +91,9 @@ export function quotaCaptionFor(
   if (provider.id === "serper") {
     return { testId: "quota-explainer-serper", text: "Serper does not expose a balance API. Set a manual credit balance to track prepaid credit packs." }
   }
+  if (provider.id === "scrapecreators") {
+    return { testId: "quota-explainer-scrapecreators", text: "Prepaid ScrapeCreators credits do not expire. Refresh to sync the team balance from ScrapeCreators." }
+  }
   return null
 }
 

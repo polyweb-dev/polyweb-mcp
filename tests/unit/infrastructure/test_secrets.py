@@ -61,6 +61,10 @@ def test_all_providers_have_explicit_environment_names() -> None:
         "POLYWEB_SERPER_API_KEY",
         "POLYWEB_SERPERDEV_API_KEY",
     )
+    assert PROVIDER_ENV_VARS[ProviderName.SCRAPECREATORS] == "POLYWEB_SCRAPECREATORS_API_KEY"
+    assert provider_env_var_names(ProviderName.SCRAPECREATORS) == (
+        "POLYWEB_SCRAPECREATORS_API_KEY",
+    )
     assert provider_env_var_names(ProviderName.EXA) == ("POLYWEB_EXA_API_KEY",)
 
 

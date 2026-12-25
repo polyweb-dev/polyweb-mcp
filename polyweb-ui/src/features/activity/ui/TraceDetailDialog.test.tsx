@@ -925,4 +925,34 @@ describe("TraceDetailDialog inspector workspace", () => {
       errorSpy.mockRestore()
     }
   })
+
+  it("shows ScrapeCreators privacy suppression, native credits, retries, upstream cache origin, and zero sentinel leakage", () => {
+    const scTrace = mapTraceDetail(traceDetailFixture({
+      trace_id: "f".repeat(32),
+      provider: "scrapecreators",
+      operation: "fetch",
+      outcome: "success",
+      input: null,
+      output: null,
+      request_options: null,
+      provider_options: null,
+      billed: false,
+      cost_usd: "0",
+      native_units: "0",
+      unit_kind: "CREDIT",
+      retry_count: 1,
+      cache_hit_tier: "upstream",
+      cache_origin: "upstream",
+      cache_savings_usd: "0.00188",
+      spans: [],
+    }))
+    renderDialog(scTrace)
+    const dialog = screen.getByRole("dialog")
+    expect(within(dialog).getByText("ScrapeCreators")).toBeInTheDocument()
+    expect(within(dialog).getByText(/ScrapeCreators queries, full URLs, cursors/i)).toBeInTheDocument()
+    expect(within(dialog).getByText("$0.00 · 0 credits")).toBeInTheDocument()
+    expect(within(dialog).getByText("1 retry")).toBeInTheDocument()
+    expect(within(dialog).getByText("Upstream cache")).toBeInTheDocument()
+    expect(within(dialog).getByText("Upstream")).toBeInTheDocument()
+  })
 })

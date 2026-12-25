@@ -1,8 +1,8 @@
 # Polyweb provider mock
 
 A development-only FastAPI app that impersonates every provider API Polyweb
-calls: Exa, Tavily, Firecrawl, Parallel, You.com, Brave, Keenable, and
-Tinyfish. Each provider answers on its real paths with its real status codes,
+calls: Exa, Tavily, Firecrawl, Parallel, You.com, Brave, Keenable, Tinyfish,
+Serper, and ScrapeCreators. Each provider answers on its real paths with its real status codes,
 headers, JSON bodies, error envelopes, authentication, and usage or balance
 endpoints. Polyweb does not know that it talks to a mock.
 
@@ -90,7 +90,7 @@ scrubbed fixtures in `tests/contract/recordings/`.
    `api.firecrawl.dev`, `api.parallel.ai`, `platform.parallel.ai`,
    `api.you.com`, `ydc-index.io`, `api.ydc-index.io`, `api.search.brave.com`,
    `api.keenable.ai`, `api.search.tinyfish.ai`, `api.fetch.tinyfish.ai`,
-   `google.serper.dev`, `scrape.serper.dev`, `openrouter.ai`) goes
+   `google.serper.dev`, `scrape.serper.dev`, `api.scrapecreators.com`, `openrouter.ai`) goes
    to the mock origin with the same method, path, query, body, and headers,
    including the original `Host`. This one branch covers the shared client,
    borrowed transports, and the SDK-owned clients of Exa and Firecrawl. A blank
@@ -102,7 +102,7 @@ scrubbed fixtures in `tests/contract/recordings/`.
    `polyweb-provider-mock`, the bind host) reach the `/_mock` admin API,
    `/_mock/health`, and `POST /openrouter/api/alpha/decisions` (also served at
    `POST /api/alpha/decisions` for `Host: openrouter.ai` without modifying the
-   9 search/fetch plugins in `providers.discover()`). Any other host gets
+   10 search/fetch plugins in `providers.discover()`). Any other host gets
    `421 Misdirected Request`.
 3. **Headers.** uvicorn sends no `Server` header; each plugin sends the
    provider's recorded one (`cloudflare`, `awselb/2.0`, `uvicorn`, ...) or none.
@@ -222,6 +222,23 @@ uv run --no-sync behave --tags="@live and not @latency"
 CI: the manual Woodpecker workflow `provider-mock` runs the mock checks, then
 this Behave run against a mock in the same step. Reports go to the Gitea
 package `polyweb-provider-mock`.
+
+### ScrapeCreators mock fixtures (`api.scrapecreators.com`)
+
+The `scrapecreators` mock plugin seeds two isolated prepaid teams
+(`sc-team-alpha` at 25,000 credits with `team-a-primary` exported as
+`POLYWEB_SCRAPECREATORS_API_KEY`, `team-a-secondary`, and 5-credit
+`team-a-capped`; `sc-team-beta` at 100 credits with `team-b-primary`) and serves
+78 wire-accurate endpoints (all 40 Search routes, 31 representative Fetch routes,
+all 3 automatic `POST` cursor overflow routes, and all 4 internal
+`/v1/account/*` routes including `text/plain` JSON `/v1/account/credit-balance`).
+It emulates clocked `cache_max_age` hits (`1d`–`30d`, `credits_charged: 0`),
+0/1/10/15/25/26-credit tiers, per-key `api_key_credit_limit_exceeded` vs
+team-wide `insufficient_credits` 402 envelopes, 429/500/503 with `Retry-After`,
+and request counters at `GET /_mock/scrapecreators/counters`. ScrapeCreators
+stays globally disabled by default (`enable_mask=6`) after `seed_dev.py`, and
+`docker/dev/compose.yaml` blanks `POLYWEB_SCRAPECREATORS_API_KEY` so real keys
+never enter the dev stack.
 <!-- DEV-STACK END -->
 
 ## CLI reference (`polyweb-mock`)
@@ -311,6 +328,7 @@ Per provider, the faults render as the real provider does:
 | Brave | edge 422 `SUBSCRIPTION_TOKEN_INVALID` | 429 `RATE_LIMITED` + ledger `X-RateLimit-*` | spent credit 402 `CREDIT_EXHAUSTED`; monthly header limit 429 `QUOTA_LIMITED`; `--scope spend_cap` 429 | 502/503/504 AWS ELB HTML page |
 | Keenable | 401 `invalid_api_key` (`Malformed API key` without `keen_`) | 429 `rate_limit_per_second`; keyless `public_rate_limit_*` | 402 `insufficient_credits` | 500, 503 `auth_unavailable`, 529 `search_overloaded`, fetch 502/504 |
 | Tinyfish | 401 `INVALID_API_KEY` / `MISSING_API_KEY` | 429 `RATE_LIMIT_EXCEEDED` + `X-RateLimit-*` | daily allowance 429 `RATE_LIMIT_EXCEEDED` (`free_allowance_exhausted`); wallet spending on: 402 `INSUFFICIENT_CREDITS` | 503 `BACKEND_UNAVAILABLE`, 500 `INTERNAL_ERROR` |
+| ScrapeCreators | 401 `unauthorized` (`x-api-key` required) | 429 `rate_limited` + `Retry-After` | 402 `insufficient_credits`; `--scope key` 402 `api_key_credit_limit_exceeded` | 503 `service_unavailable` + `Retry-After`, 500 `internal_error` |
 
 **Timeouts and SDK-owned clients.** The default hold (30 s) is longer than
 Polyweb's default `POLYWEB_HTTP_TIMEOUT_SECONDS` (20 s), so adapters on the
@@ -391,6 +409,7 @@ provider's own.
 | Brave | $5 a month per plan: Search 1,000 requests, Answers 1,250 | 1st of the month (anchor undocumented) | the `X-RateLimit-*` monthly element stays `0` as recorded (`account set brave monthly_request_limit=N` to show one) |
 | Keenable | 100,000 requests (free) | the organization's creation day (seeded: the 17th) | purchased credit is prepaid; keyless 1,000/hour and 10/second per endpoint per IP |
 | Tinyfish | free: 12,000 searches and 1,000 successful fetch URLs a day | 00:00 UTC | wallet spending off: exhaustion is 429 `free_allowance_exhausted` (`wallet_spending=true` with no balance: 402) |
+| ScrapeCreators | `sc-team-alpha`: 25,000 credits (Freelance); `sc-team-beta`: 100 credits (Starter) | never | keys `team-a-primary` (A), `team-a-secondary` (B), `team-a-capped` (5 cr key cap) share `sc-team-alpha`; `team-b-primary` (C) is isolated on `sc-team-beta` |
 
 The dev stack keeps mock state on a volume, so expiry and resets happen as
 they would live: after 60 days the You.com signup credit is gone. Run

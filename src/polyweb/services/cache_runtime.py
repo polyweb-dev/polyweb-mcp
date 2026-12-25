@@ -19,12 +19,19 @@ from polyweb.infrastructure.singleflight import SingleFlightCoalescer
 from polyweb.models import cache as cm
 from polyweb.models import contracts as ct
 from polyweb.models import observability as om
-from polyweb.models.cache import CacheHitTier, CacheMode, DocumentCacheEntry, ExactCacheEntry
+from polyweb.models.cache import (
+    CacheHitTier,
+    CacheMode,
+    CacheOrigin,
+    DocumentCacheEntry,
+    ExactCacheEntry,
+)
 from polyweb.models.contracts import FetchRequest, SearchRequest
-from polyweb.models.provider_limits import AuthMode
+from polyweb.models.provider_limits import AuthMode, CRDPriceProfile
 from polyweb.persistence.storage import UsageBatchEntry
 from polyweb.services.cache_telemetry import CacheTelemetryBatcher
 from polyweb.services.cache_volatility import is_entry_fresh
+from polyweb.services.scrapecreators_cache import is_confirmed_upstream_hit
 from polyweb.services.usage_cost import usage_cost
 
 type CacheOperation = Literal["search", "fetch"]
@@ -44,7 +51,10 @@ _ZERO: Final = Decimal("0")
 _MAX_MS_F: Final = math.nextafter(float(1 << 63), 0.0)
 _NON_HIT_TIERS: Final = frozenset({CacheHitTier.MISS, CacheHitTier.BYPASS})
 _L2_TIERS: Final = frozenset({CacheHitTier.SEMANTIC, CacheHitTier.BM25, CacheHitTier.HYBRID})
-_OP_HT: Final = {"search": _L2_TIERS | {CacheHitTier.EXACT}, "fetch": frozenset({CacheHitTier.URL})}
+_OP_HT: Final = {
+    "search": _L2_TIERS | {CacheHitTier.EXACT},
+    "fetch": frozenset({CacheHitTier.URL, CacheHitTier.UPSTREAM}),
+}
 _USAGE_OPS: Final = {"search": ct.UsageOperation.SEARCH, "fetch": ct.UsageOperation.FETCH}
 
 
@@ -127,6 +137,8 @@ class FlightOutcome[RespT]:
     cached_at_store: bool
     upstream_ms: float
     cost_usd: Decimal = _ZERO
+    upstream_hit: bool = False
+    upstream_cached_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +154,7 @@ class HitMeta:
     lookup_ms: float = 0.0
     savings_usd: Decimal = _ZERO
     touch_kind: Literal["exact", "document"] | None = None
+    origin: CacheOrigin = CacheOrigin.LOCAL
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +176,7 @@ class OpHooks[RespT]:
     flight_key: Callable[[], str]
     miss_context: Callable[[FlightOutcome[RespT] | None], MissContext]
     prepare_lookup: Callable[[], Awaitable[None]] | None = None
+    current_context: Callable[[], CallContext] | None = None
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -189,9 +203,41 @@ def _fresh(e: ExactCacheEntry | DocumentCacheEntry, age: int | None, now: dateti
     )
 
 
-def estimate_response_cost_usd(response: _SResp | ct.FetchResponse) -> Decimal:
+def estimate_response_cost_usd(
+    response: _SResp | ct.FetchResponse,
+    *,
+    conversion_profile: CRDPriceProfile | None = None,
+) -> Decimal:
     try:
-        priced = usage_cost(response.usage, auth_mode=AuthMode.KEYED) if response.usage else None
+        if (
+            isinstance(response, ct.FetchResponse)
+            and is_confirmed_upstream_hit(response.upstream_cache)
+            and response.upstream_cache is not None
+            and (live_credits := response.upstream_cache.estimated_live_credits) is not None
+            and live_credits > 0
+        ):
+            synth = ct.UsageEvent(
+                provider=response.provider,
+                operation=ct.UsageOperation.FETCH,
+                units=Decimal(live_credits),
+                unit_kind=ct.UnitKind.CREDIT,
+                observed_at=datetime.now(UTC),
+            )
+            priced = usage_cost(
+                synth, auth_mode=AuthMode.KEYED, conversion_profile=conversion_profile
+            )
+        elif response.usage is not None and response.usage.cost_usd is not None:
+            return _nonneg_dec(response.usage.cost_usd)
+        else:
+            priced = (
+                usage_cost(
+                    response.usage,
+                    auth_mode=AuthMode.KEYED,
+                    conversion_profile=conversion_profile,
+                )
+                if response.usage
+                else None
+            )
     except Exception:
         _LOGGER.warning("cache.estimate_cost_failed; defaulting to 0", exc_info=True)
         return _ZERO
@@ -285,6 +331,7 @@ def build_hit_usage(
         metadata={
             "cached": True,
             "cache_hit_tier": tier.value,
+            "cache_origin": CacheOrigin(meta.origin).value,
             "cache_age_seconds": cm.compute_age_seconds(_as_utc(meta.stored_at), now),
             "cache_category": cm.CacheVolatilityTier(meta.category).value,
             "estimated_savings_usd": str(_nonneg_dec(meta.savings_usd)),
@@ -299,6 +346,7 @@ def build_cache_event(
     tier: CacheHitTier,
     *,
     provider: str | None = None,
+    origin: CacheOrigin | None = None,
     bypass_reason: str | None = None,
     category: cm.CacheVolatilityTier | None = None,
     lookup_ms: float = 0.0,
@@ -311,15 +359,30 @@ def build_cache_event(
     if resolved not in (allowed | _NON_HIT_TIERS):
         raise ValueError(f"invalid cache event tier {resolved!r} for {ctx.operation!r}")
     is_hit, bp = (h := resolved in allowed), None if h else _clean(bypass_reason)
+    resolved_origin = (
+        (
+            CacheOrigin(origin)
+            if origin is not None
+            else (CacheOrigin.UPSTREAM if resolved is CacheHitTier.UPSTREAM else CacheOrigin.LOCAL)
+        )
+        if is_hit
+        else None
+    )
+    resolved_provider = _clean(provider)
     raw_prev = ctx.query_preview if query_preview is None else query_preview
-    prev = None if resolved is CacheHitTier.BYPASS or bp else _clean(raw_prev, 160)
+    prev = (
+        None
+        if resolved_provider == "scrapecreators" or resolved is CacheHitTier.BYPASS or bp
+        else _clean(raw_prev, 160)
+    )
     return cm.CacheEventRecord(
         project_id=ctx.project_id,
         account_id=ctx.account_id,
         operation=ctx.operation,
-        provider=_clean(provider),
+        provider=resolved_provider,
         tier=resolved,
         hit=is_hit,
+        origin=resolved_origin,
         bypass_reason=bp,
         category=cm.CacheVolatilityTier(category) if category is not None else None,
         lookup_ms=_nonneg_ms(lookup_ms),
@@ -403,12 +466,18 @@ async def guarded_lookup[RespT](
     *,
     observability: _Obs | None = None,
     prepare_fn: Callable[[], Awaitable[None]] | None = None,
+    current_ctx: Callable[[], CallContext] | None = None,
 ) -> tuple[RespT, HitMeta] | None:
     """Run optional fail-closed prep then ``lookup_fn`` inside ``CACHE_LOOKUP``."""
     obs, ta = observability or current_observability(), om.TraceAttribute
     with obs.span(om.TraceSpanName.CACHE_LOOKUP, attributes={ta.OPERATION: ctx.operation}) as span:
         if prepare_fn is not None:
             await prepare_fn()
+            if current_ctx is not None:
+                ctx = current_ctx()
+        if not ctx.decision.allow_read:
+            span.set_attributes({ta.CACHE_HIT_TIER: CacheHitTier.BYPASS.value})
+            return None
         t0 = time.perf_counter()
         try:
             hit = await asyncio.wait_for(lookup_fn(), timeout=ctx.lookup_timeout_s)
@@ -426,6 +495,7 @@ async def guarded_lookup[RespT](
             meta = replace(meta, lookup_ms=_nonneg_ms((time.perf_counter() - t0) * 1000))
         attrs = {
             ta.CACHE_HIT_TIER: meta.tier.value,
+            ta.CACHE_ORIGIN: CacheOrigin(meta.origin).value,
             ta.CACHE_CATEGORY: meta.category.value,
             ta.CACHE_CACHED_AT: stored.isoformat(),
             ta.CACHE_AGE_SECONDS: cm.compute_age_seconds(stored, _as_utc(ctx.now)),
@@ -444,6 +514,7 @@ def _emit_hit(ctx: CallContext, m: HitMeta, d: _Deps, *, coalesced: bool = False
             ctx,
             m.tier,
             provider=m.original_provider,
+            origin=m.origin,
             category=m.category,
             lookup_ms=m.lookup_ms,
             model_inference_ms=m.model_inference_ms,
@@ -457,6 +528,30 @@ def _emit_hit(ctx: CallContext, m: HitMeta, d: _Deps, *, coalesced: bool = False
         _LOGGER.warning("cache.telemetry_hit_failed; failing open", exc_info=True)
 
 
+def _emit_upstream_hit[T](
+    c: CallContext, out: FlightOutcome[T], mc: _MC, tel: _Batcher, ms: float
+) -> None:
+    if tel is None:
+        return
+    try:
+        m = mc or MissContext()
+        cat = out.classification.category if out.classification else c.decision.category
+        ev = build_cache_event(
+            c,
+            CacheHitTier.UPSTREAM,
+            provider=m.provider,
+            origin=CacheOrigin.UPSTREAM,
+            category=cat,
+            lookup_ms=ms,
+            model_inference_ms=m.model_inference_ms,
+            upstream_ms=out.upstream_ms,
+            estimated_savings_usd=out.cost_usd,
+        )
+        emit_telemetry(tel, event=ev)
+    except Exception:
+        _LOGGER.warning("cache.telemetry_upstream_hit_failed; failing open", exc_info=True)
+
+
 async def _handle_bypass[RespT](ctx: CallContext, hooks: OpHooks[RespT], tel: _Batcher) -> RespT:
     dec = ctx.decision
     live = "cache_mode_live" if dec.cache_mode is CacheMode.LIVE else None
@@ -465,8 +560,11 @@ async def _handle_bypass[RespT](ctx: CallContext, hooks: OpHooks[RespT], tel: _B
         mc = hooks.miss_context(None)
         raise_cache_only_miss(ctx, reason or "cache_bypass", CacheHitTier.BYPASS, tel, miss=mc)
     out = await hooks.run_upstream()
-    tier = CacheHitTier.BYPASS if reason else CacheHitTier.MISS
-    _emit_non_hit(ctx, tier, tel, hooks.miss_context(out), out, 0.0, reason)
+    if out.upstream_hit:
+        _emit_upstream_hit(ctx, out, hooks.miss_context(out), tel, 0.0)
+    else:
+        tier = CacheHitTier.BYPASS if reason else CacheHitTier.MISS
+        _emit_non_hit(ctx, tier, tel, hooks.miss_context(out), out, 0.0, reason)
     return hooks.finish_miss(out, is_follower=False)
 
 
@@ -475,7 +573,10 @@ async def _run_miss[RespT](c: CallContext, hooks: OpHooks[RespT], d: _Deps, ms: 
 
     async def _flight() -> FlightOutcome[RespT]:
         out = await hooks.run_upstream()
-        _emit_non_hit(c, CacheHitTier.MISS, tel, hooks.miss_context(out), out, ms, bp)
+        if out.upstream_hit:
+            _emit_upstream_hit(c, out, hooks.miss_context(out), tel, ms)
+        else:
+            _emit_non_hit(c, CacheHitTier.MISS, tel, hooks.miss_context(out), out, ms, bp)
         return out
 
     if coalescer is not None and c.decision.allow_write:
@@ -487,10 +588,24 @@ async def _run_miss[RespT](c: CallContext, hooks: OpHooks[RespT], d: _Deps, ms: 
         mc = hooks.miss_context(o)
         if o.cached_at_store:
             cls, dec, prov = o.classification, c.decision, _clean(mc.provider) or "cache"
+            origin = CacheOrigin.UPSTREAM if o.upstream_hit else CacheOrigin.LOCAL
             t = CacheHitTier.EXACT if c.operation == "search" else CacheHitTier.URL
+            stored_at = o.upstream_cached_at if (o.upstream_hit and o.upstream_cached_at) else c.now
             cat = cls.category if cls else dec.category
             ttl = cls.recommended_ttl_seconds if cls else dec.effective_ttl_seconds
-            m = HitMeta("", t, cat, c.now, ttl, prov, None, mc.model_inference_ms, ms, o.cost_usd)
+            m = HitMeta(
+                "",
+                t,
+                cat,
+                stored_at,
+                ttl,
+                prov,
+                None,
+                mc.model_inference_ms,
+                ms,
+                o.cost_usd,
+                origin=origin,
+            )
             _emit_hit(c, m, d, coalesced=True)
         else:
             _emit_non_hit(c, CacheHitTier.MISS, tel, mc, o, ms, bp)
@@ -511,8 +626,17 @@ async def orchestrate_cached_call[RespT](
         return await _handle_bypass(ctx, hooks, tel)
     t0 = time.perf_counter()
     hit = await guarded_lookup(
-        ctx, hooks.lookup, observability=obs, prepare_fn=hooks.prepare_lookup
+        ctx,
+        hooks.lookup,
+        observability=obs,
+        prepare_fn=hooks.prepare_lookup,
+        current_ctx=hooks.current_context,
     )
+    if hooks.current_context is not None:
+        ctx = hooks.current_context()
+        dec = ctx.decision
+    if not dec.allow_read:
+        return await _handle_bypass(ctx, hooks, tel)
     if hit is not None:
         _emit_hit(ctx, hit[1], (coalescer, tel, obs))
         return hooks.finish_hit(hit)

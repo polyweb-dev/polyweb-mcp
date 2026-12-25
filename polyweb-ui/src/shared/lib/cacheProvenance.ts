@@ -1,12 +1,14 @@
 /** Pure cache provenance contracts and Carbon Black operator formatters. */
 
 export type CacheMode = "auto" | "live" | "cached"
-export type CacheHitTier = "exact" | "semantic" | "bm25" | "hybrid" | "url" | "miss" | "bypass"
+export type CacheHitTier = "exact" | "semantic" | "bm25" | "hybrid" | "url" | "upstream" | "miss" | "bypass"
+export type CacheOrigin = "local" | "upstream"
 export type CacheVolatilityTier = "realtime" | "dynamic" | "semi_static" | "evergreen"
 
 export interface ItemCacheInfo {
   cached: boolean
   tier?: CacheHitTier
+  origin?: CacheOrigin
   cachedAt?: string
   ageSeconds?: number
   ttlRemainingSeconds?: number
@@ -27,7 +29,9 @@ export interface ResponseCacheInfo extends ItemCacheInfo {
 const TIERS: Record<CacheHitTier, readonly [string, string]> = {
   exact: ["Exact match", "Exact query cache hit"], semantic: ["Semantic", "Semantic similarity cache hit"],
   bm25: ["Keyword", "Keyword cache hit"], hybrid: ["Hybrid", "Hybrid cache hit"],
-  url: ["URL", "URL document cache hit"], miss: ["Live", "Cache miss, fetched live from upstream"],
+  url: ["URL", "URL document cache hit"],
+  upstream: ["Upstream cache", "Served from the provider's upstream freshness cache"],
+  miss: ["Live", "Cache miss, fetched live from upstream"],
   bypass: ["Bypass", "Cache bypassed for this request"],
 }
 const VOLATILITY: Record<CacheVolatilityTier, string> = {
@@ -52,6 +56,10 @@ const humanize = (raw: string): string => {
 }
 export const isCacheMode = (value: unknown): value is CacheMode => value === "auto" || value === "live" || value === "cached"
 export const formatCacheModeLabel = (mode: CacheMode): string => CACHE_MODES[mode]
+export const parseCacheOrigin = (raw: string | null | undefined): CacheOrigin | undefined =>
+  raw === "local" || raw === "upstream" ? raw : undefined
+export const formatCacheOriginLabel = (origin: CacheOrigin): string =>
+  origin === "upstream" ? "Upstream" : "Local"
 export const parseCacheHitTier = (raw: string | null | undefined): CacheHitTier | undefined =>
   typeof raw === "string" && Object.hasOwn(TIERS, raw) ? (raw as CacheHitTier) : undefined
 export const isCacheHitTier = (tier: string | null | undefined): tier is CacheHitTier => {

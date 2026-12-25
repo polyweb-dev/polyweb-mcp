@@ -36,10 +36,9 @@ import logging
 import random
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping, Sequence
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Any, ClassVar, TypeGuard, cast
 from uuid import UUID, uuid4
 
@@ -50,7 +49,6 @@ from polyweb.adapters.base import ProviderAdapter
 from polyweb.adapters.registry import adapter_factory
 from polyweb.configuration.config import get_settings
 from polyweb.configuration.provider_config import ProviderConfig, ProviderConfigError
-from polyweb.configuration.provider_limits import provider_limit_defaults
 from polyweb.infrastructure.encrypted_store import EncryptedDbSecretStore
 from polyweb.infrastructure.http import create_async_client
 from polyweb.infrastructure.observability import (
@@ -68,6 +66,7 @@ from polyweb.infrastructure.resilience import (
     set_retry_budget,
 )
 from polyweb.infrastructure.secrets import ProviderName
+from polyweb.infrastructure.singleflight import SingleFlightCoalescer
 from polyweb.infrastructure.trace_payloads import (
     _annotate_root,
     _operation_name,
@@ -119,7 +118,6 @@ from polyweb.models.projects import (
     ProjectStatus,
 )
 from polyweb.models.provider_limits import (
-    DEFAULT_ATTEMPT_LEASE_SECONDS,
     LimitCallContext,
     LimitDeniedError,
     LimitOperation,
@@ -140,7 +138,6 @@ from polyweb.persistence.fast_reads import (
 )
 from polyweb.persistence.limit_repository import (
     StrictAttemptSpec,
-    StrictWindowSpec,
 )
 from polyweb.persistence.pools import (
     PoolAllocationRepository,
@@ -162,7 +159,6 @@ from polyweb.services.credentials import (
     ResolvedCredential,
 )
 from polyweb.services.execution_authority import (
-    DEFAULT_MAX_CONCURRENCY,
     AdmissionReservation,
     DispatchGrant,
     ExecutionAuthority,
@@ -172,17 +168,28 @@ from polyweb.services.execution_capacity import (
     _allocation_scope,
     _attempt_id,
     _AttemptCapacity,
+    _budget_inputs_for,
     _BudgetReservation,
-    _check_allocation_scope,
     _GrantedReservation,
     _noop_settle,
-    _pool_rate_windows,
     _PoolPlacement,
     _release_capacity,
+    build_queue_policy,
+    build_strict_spec,
     can_fast_dispatch,
+    read_scrapecreators_leg_quota,
+    record_slow_scrapecreators_settlement,
+    refresh_project_cap,
+    release_scrapecreators_settlement,
+    require_priced_if_vault_pool_capped,
     try_fast_dispatch,
+    verify_live_credential,
+    verify_live_pool_placement,
 )
 from polyweb.services.execution_capacity import _AllocationScope as _AllocationScope
+from polyweb.services.execution_capacity import (
+    _check_allocation_scope as _check_allocation_scope,
+)
 from polyweb.services.execution_legs import (
     _ADMISSION_GATE,
     _DEFAULT_ADAPTER_CACHE_SIZE,
@@ -244,7 +251,14 @@ from polyweb.services.execution_legs import (
     _provider_response_event as _provider_response_event,
 )
 from polyweb.services.execution_scope import execution_attribution
-from polyweb.services.limits_sync import LimitSyncService
+from polyweb.services.limits_sync import (
+    combined_sync_result,
+    group_credentials_by_pool,
+    make_scoped_sync_members,
+    sync_scoped_group,
+    sync_vault_key_with_siblings,
+    visible_scoped_pool,
+)
 from polyweb.services.monitoring import (
     ProviderTiming,
     _adapter_auth_mode,
@@ -259,7 +273,6 @@ from polyweb.services.oauth_refresh import VaultOAuthRefresher
 from polyweb.services.parallel_oauth_adapter import ParallelOAuthAdapter
 from polyweb.services.pool_budget import (
     pool_budget_exhausted_denial,
-    price_micros,
     request_price,
     reserve_with_window,
 )
@@ -282,21 +295,20 @@ from polyweb.services.provider_runtime import (
     routing_policy_from_raw,
     schedule_quota_refresh,
 )
+from polyweb.services.scrapecreators_policy import (
+    SCRAPECREATORS_PROVIDER,
+    enforce_scrapecreators_dispatch,
+    scrapecreators_route_plan,
+)
+from polyweb.services.scrapecreators_routing import (
+    provider_eligible_for_request,
+    scrapecreators_leg_deadline,
+    scrapecreators_locks_provider,
+)
 
 logger = logging.getLogger(__name__)
 _DEFAULT_EFFECTIVE_CONFIG_FOR_NAME = effective_config_for_name
-
-
-def _combined_sync_result(results: Sequence[SyncResult]) -> SyncResult:
-    """Fold per-credential syncs into the provider result: synced wins, then failed."""
-
-    for status in ("synced", "failed"):
-        matching = [result for result in results if result.status == status]
-        if matching:
-            return matching[0].model_copy(
-                update={"changed": any(result.changed for result in matching)}
-            )
-    return results[0]
+_combined_sync_result = combined_sync_result
 
 
 def _limit_operation(operation: UsageOperation) -> LimitOperation:
@@ -345,6 +357,9 @@ class ExecutionService:
                 default_max_bytes=get_settings().execution_queue_max_bytes,
                 default_max_concurrency=get_settings().execution_queue_max_concurrency,
                 default_project_max_concurrency=(get_settings().execution_project_max_concurrency),
+                provider_max_concurrency={
+                    SCRAPECREATORS_PROVIDER: get_settings().scrapecreators_max_concurrency
+                },
                 lease_seconds=get_settings().execution_authority_lease_seconds,
                 recovery_seconds=get_settings().execution_authority_recovery_seconds,
             )
@@ -384,6 +399,7 @@ class ExecutionService:
         self._admission_locks: dict[UUID, asyncio.Lock] = {}
         self._quota_tasks: set[asyncio.Task[Any]] = set()
         self._quota_inflight: set[tuple[UUID, int]] = set()
+        self._sync_coalescer = SingleFlightCoalescer()
         self._owns_client = client is None
         self._cache_service = cache_service
         if cache_service is None and enable_cache:
@@ -411,6 +427,7 @@ class ExecutionService:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await self._sync_coalescer.aclose()
         cache = self._cache_service
         self._cache_service = None
         if cache is not None:
@@ -463,79 +480,115 @@ class ExecutionService:
 
         self._adapter_cache.retire_credentials(credential_ids)
 
-    async def sync_system_limits(self, provider: str, now: datetime) -> SyncResult:
-        """Refresh one provider's native usage through active vault credentials.
-
-        Each credential syncs under its own observation scope with the cached
-        adapter its executions lease, so local ledgers and vendor-header
-        counters carry over. The installation-wide card projects those scoped
-        observations. ``no_credential`` names a provider without an active
-        vault credential whose secret material loads.
-        """
-
-        if self._closed or self._limits is None:
-            return _sync_skipped(provider, now, "no_limit_service")
-        try:
-            credentials = await self._credentials.system_materials(provider)
-        except (CredentialStorageUnavailable, ProjectStorageUnavailable):
-            return _sync_skipped(provider, now, "credential_store_unavailable")
-        if not credentials:
-            return _sync_skipped(provider, now, "no_credential")
-        results = [await self._sync_credential_limits(item, now) for item in credentials]
-        return _combined_sync_result(results)
-
-    async def _sync_credential_limits(
-        self, credential: ResolvedCredential, now: datetime
-    ) -> SyncResult:
-        """Run one scoped usage sync with the credential's leased adapter."""
-
-        try:
-            config = await effective_config_for_name(
-                self._repository, credential.provider_type, strict=True
-            )
-            lease = await self._lease_adapter(credential, config)
-        except Exception:
-            logger.warning("limit sync could not build a credential adapter")
-            return SyncResult(
-                provider=credential.provider_type,
-                status="failed",
-                observed_at=now,
-                error_code="adapter_unavailable",
-            )
-        try:
-            adapter = lease.adapter
-            scope = ProviderObservationScope(
-                credential_id=credential.credential_id,
-                upstream_pool_id=await self._observation_upstream_pool(credential.credential_id),
-                credential_generation=credential.generation,
-            )
-            sync = LimitSyncService(
-                self._repository.limits,
-                self._limits,
-                lambda: [adapter],
-                scope=scope,
-                quota_repository=self._repository,
-            )
-            return await sync.sync_provider(credential.provider_type, now)
-        finally:
-            lease.release()
-
-    async def sync_vault_key_limits(
-        self, provider: str, credential_id: UUID, now: datetime
-    ) -> SyncResult:
-        """Poll one previously authorized vault key without changing it."""
-
+    async def _sync_materials(
+        self, provider: str, now: datetime, *, credential_ids: Collection[UUID] | None = None
+    ) -> list[ResolvedCredential] | SyncResult:
         if self._closed or self._limits is None:
             return _sync_skipped(provider, now, "no_limit_service")
         try:
             credentials = await self._credentials.system_materials(
-                provider, credential_id=credential_id
+                provider, credential_ids=credential_ids
             )
         except (CredentialStorageUnavailable, ProjectStorageUnavailable):
             return _sync_skipped(provider, now, "credential_store_unavailable")
-        if not credentials:
-            return _sync_skipped(provider, now, "no_credential")
-        return await self._sync_credential_limits(credentials[0], now)
+        return list(credentials) if credentials else _sync_skipped(provider, now, "no_credential")
+
+    async def sync_system_limits(self, provider: str, now: datetime) -> SyncResult:
+        """Refresh one provider's native usage through active vault credentials."""
+
+        materials = await self._sync_materials(provider, now)
+        if isinstance(materials, SyncResult):
+            return materials
+        groups = await group_credentials_by_pool(
+            materials,
+            resolve_pool_id=lambda item: self._observation_upstream_pool(item.credential_id),
+            credential_id_of=lambda item: item.credential_id,
+        )
+        results = [
+            await self._sync_credential_group(provider, members, pool_id, now)
+            for pool_id, members in groups
+        ]
+        return combined_sync_result(results)
+
+    async def _lease_for_sync(self, cred: ResolvedCredential) -> Any:
+        cfg = await effective_config_for_name(self._repository, cred.provider_type, strict=True)
+        return await self._lease_adapter(cred, cfg)
+
+    @asynccontextmanager
+    async def provider_concurrency_slot(
+        self, provider: str, *, deadline: float | None = None
+    ) -> AsyncGenerator[None]:
+        """Acquire one authority provider-wide slot for probes/sync; release on BaseException."""
+
+        if provider != SCRAPECREATORS_PROVIDER:
+            yield
+            return
+        if self._authority is None:
+            raise ExecutionAuthorityUnavailable(
+                "the execution authority is not hosted by this process"
+            )
+        async with self._authority.provider_slot(provider, deadline=deadline):
+            yield
+
+    async def _sync_credential_group(
+        self,
+        provider: str,
+        credentials: Sequence[ResolvedCredential],
+        upstream_pool_id: UUID | None,
+        now: datetime,
+        *,
+        load_members: Callable[[], Awaitable[Sequence[Any] | SyncResult]] | None = None,
+    ) -> SyncResult:
+        """Run one single-flight claimed sync across a team's eligible sibling keys."""
+
+        assert self._limits is not None
+        acquire_slot = (
+            (lambda: self.provider_concurrency_slot(provider))
+            if provider == SCRAPECREATORS_PROVIDER
+            else None
+        )
+        return await sync_scoped_group(
+            repository=self._repository.limits,
+            limits=self._limits,
+            provider=provider,
+            members=make_scoped_sync_members(credentials, self._lease_for_sync),
+            upstream_pool_id=upstream_pool_id,
+            now=now,
+            coalescer=self._sync_coalescer,
+            quota_repository=self._repository,
+            retire_adapters=self.retire_credential_adapters,
+            acquire_slot=acquire_slot,
+            load_members=load_members,
+        )
+
+    async def _sync_credential_limits(
+        self, credential: ResolvedCredential, now: datetime
+    ) -> SyncResult:
+        pool_id = await self._observation_upstream_pool(credential.credential_id)
+        return await self._sync_credential_group(
+            credential.provider_type, [credential], pool_id, now
+        )
+
+    async def sync_vault_key_limits(
+        self, provider: str, credential_id: UUID, now: datetime
+    ) -> SyncResult:
+        """Poll one previously authorized vault key, falling back to owned team siblings."""
+
+        if self._closed or self._limits is None:
+            return _sync_skipped(provider, now, "no_limit_service")
+        return await sync_vault_key_with_siblings(
+            self._repository,
+            self._account_id,
+            provider,
+            credential_id,
+            now,
+            load_materials=self._sync_materials,
+            lease_for_sync=self._lease_for_sync,
+            sync_single=self._sync_credential_limits,
+            sync_team=lambda pid, fn: self._sync_credential_group(
+                provider, (), pid, now, load_members=fn
+            ),
+        )
 
     async def _vault_usage_credentials(self, provider: str) -> list[UsagePollingCredential]:
         async with self._repository.session() as session:
@@ -563,6 +616,7 @@ class ExecutionService:
             for item in await self._vault_usage_credentials(provider)
             if item.owner_user_id == owner_id
         ]
+        identities = await self._repository.limits.observation_identities(provider)
         results = []
         for item in credentials:
             credential = item.credential
@@ -572,13 +626,13 @@ class ExecutionService:
                 upstream_pool_id=await self._observation_upstream_pool(credential.id),
                 credential_generation=credential.generation,
             )
-            pool = (
+            pool = visible_scoped_pool(
                 await self._repository.limits.get_pool(scope.native_pool_id(base))
                 if base is not None
-                else None
+                else None,
+                scope,
+                identities,
             )
-            if pool is not None and pool.credential_generation != credential.generation:
-                pool = None
             results.append(
                 VaultKeyUsage(
                     key_id=credential.id,
@@ -850,7 +904,11 @@ class ExecutionService:
         virtual clock.
         """
 
-        if announced and leg.pool is not None and self._authority is not None:
+        if (
+            announced
+            and self._authority is not None
+            and (leg.pool is not None or leg.provider == SCRAPECREATORS_PROVIDER)
+        ):
             _RETRY_NOT_BEFORE.set(self._authority.now() + delay)
             return
         await self._retry_sleep(delay)
@@ -859,11 +917,12 @@ class ExecutionService:
     def _provider_subset(request: SearchRequest | FetchRequest) -> frozenset[str] | None:
         """Return the required provider subset read before any provider config.
 
-        Only REQUIRE (and FANOUT with providers) excludes other providers.
-        AUTO/PREFER still inspect every eligible provider, so their malformed
-        configuration remains a visible failure instead of a silent reroute.
+        Only REQUIRE (and FANOUT with providers) or explicit ScrapeCreators
+        semantics excludes unrelated providers before ranking/cache lookup.
         """
 
+        if scrapecreators_locks_provider(request):
+            return frozenset({SCRAPECREATORS_PROVIDER})
         preference = request.routing
         if preference.providers and preference.mode in (RoutingMode.REQUIRE, RoutingMode.FANOUT):
             return frozenset(preference.providers)
@@ -1397,10 +1456,14 @@ class ExecutionService:
     def leg_allows(
         self, leg: _Leg, request: SearchRequest | FetchRequest, operation: UsageOperation
     ) -> bool:
-        """Return whether one leg supports the operation (mask and capability)."""
+        """Return whether one leg supports the operation, mask, and route compatibility."""
 
         supports = leg.supports_search if isinstance(request, SearchRequest) else leg.supports_fetch
-        return bool(supports and leg.config.allows(operation))
+        return bool(
+            supports
+            and leg.config.allows(operation)
+            and provider_eligible_for_request(leg.provider, request)
+        )
 
     _leg_allows = leg_allows
 
@@ -1456,11 +1519,18 @@ class ExecutionService:
         """Read one leg's credential- or pool-scoped quota; reads degrade to None."""
 
         try:
-            latest_quota = await self._repository.latest_quota(
-                leg.provider,
-                credential_id=leg.credential.credential_id,
-                pool_id=leg.pool.id if leg.pool is not None else None,
-            )
+            pool_id = leg.pool.id if leg.pool is not None else None
+            if leg.provider == SCRAPECREATORS_PROVIDER:
+                latest_quota = await read_scrapecreators_leg_quota(
+                    self._repository,
+                    credential_id=leg.credential.credential_id,
+                    credential_generation=leg.credential.generation,
+                    pool_id=pool_id,
+                )
+            else:
+                latest_quota = await self._repository.latest_quota(
+                    leg.provider, credential_id=leg.credential.credential_id, pool_id=pool_id
+                )
         except Exception:
             return None
         return None if latest_quota is None else normalize_degenerate_quota(latest_quota)
@@ -1578,80 +1648,10 @@ class ExecutionService:
         operation: UsageOperation,
         attribution: ExecutionAttribution,
     ) -> StrictAttemptSpec | None:
-        """Build the strict pool/project reservation of one attempt, or ``None``.
+        """Build the strict pool/project reservation of one attempt, or ``None``."""
 
-        Windows come from the project allocation (its effective ceiling) plus
-        the pool's declared rate constraints (the strictest declared limit per
-        window wins); concurrency caps come from the pool row and the
-        allocation, with finite defaults when the configuration declares none.
-        Without any window or cap the leg is unconstrained at strict scope and
-        the provider rails still apply.
-
-        With loans enabled the allocation's base rate is a contention
-        entitlement, not a service bucket: every actual attempt debits ONE
-        durable absolute-ceiling window whose limit is ``max_rate``. Base and
-        loan grants alike are bounded by it, so an authority replacement
-        cannot partition the ceiling. Strict mode uses the base rate, which is
-        also its effective ceiling, on the same single bucket.
-        """
-
-        windows: list[StrictWindowSpec] = []
-        pool_id = leg.pool.id if leg.pool is not None else None
-        allocation = leg.allocation
-        if allocation is not None and allocation.base_rate is not None and pool_id is not None:
-            # One stable absolute-ceiling identity for both loans modes. The
-            # ceiling value may change with the policy, but the bucket cannot:
-            # toggling loans must not hide the current window's earlier
-            # attempts from the new policy's accounting.
-            scope = leg.allocation_scope
-            if scope is not None and scope.key_pool_id is not None:
-                bucket = f"key-pool:{scope.key_pool_id}"
-                if scope.limit_scope == "operation":
-                    bucket += f":{operation.value}"
-            else:
-                bucket = f"project:{allocation.project_id}:{pool_id}:{operation.value}"
-            ceiling = allocation.effective_max_rate
-            assert ceiling is not None
-            windows.append(
-                StrictWindowSpec(
-                    bucket_id=f"{bucket}:ceiling",
-                    window_seconds=allocation.rate_window_seconds,
-                    limit_units=ceiling,
-                )
-            )
-        if pool_id is not None and leg.pool is not None:
-            for declared in _pool_rate_windows(leg.pool, operation):
-                windows.append(
-                    StrictWindowSpec(
-                        bucket_id=declared.bucket_id,
-                        window_seconds=declared.window_seconds,
-                        limit_units=declared.limit_units,
-                    )
-                )
-        if not windows and leg.pool is None:
-            return None
-        trace_id = current_observability().current_trace_id()
-        return StrictAttemptSpec(
-            project_id=attribution.project_id,
-            credential_id=leg.credential.credential_id,
-            binding_id=leg.binding.id,
-            pool_id=pool_id,
-            request_id=trace_id,
-            windows=tuple(windows),
-            pool_max_concurrency=(
-                DEFAULT_MAX_CONCURRENCY if leg.pool is None else leg.pool.max_concurrency
-            )
-            or DEFAULT_MAX_CONCURRENCY,
-            project_max_concurrency=(
-                DEFAULT_MAX_CONCURRENCY
-                if leg.allocation is None or leg.allocation.max_concurrency is None
-                else leg.allocation.max_concurrency
-            ),
-            units_per_attempt=Decimal("1"),
-            lease_seconds=DEFAULT_ATTEMPT_LEASE_SECONDS,
-            actor_type=attribution.actor_type,
-            actor_id=attribution.actor_id,
-        )
+        del request
+        return build_strict_spec(leg, operation, attribution)
 
     async def _live_context_in_session(
         self,
@@ -1728,38 +1728,16 @@ class ExecutionService:
     ) -> QueuePolicy:
         """Describe one attempt's queue bounds and fairness entitlement."""
 
-        allocation = leg.allocation
-        gate = _ADMISSION_GATE.get()
-        payload_bytes = (
-            gate.payload_bytes
-            if gate is not None and gate.payload_bytes is not None
-            else len(request.model_dump_json().encode("utf-8"))
-        )
         not_before = _RETRY_NOT_BEFORE.get()
         _RETRY_NOT_BEFORE.set(None)
-        return QueuePolicy(
-            provider=leg.provider,
-            project_id=attribution.project_id,
-            operation=_operation_code(operation),
-            weight=1 if allocation is None else max(1, allocation.weight),
-            base_rate=0 if allocation is None else max(0, allocation.base_rate or 0),
-            rate_window_seconds=3600 if allocation is None else allocation.rate_window_seconds,
-            max_rate=None if allocation is None else allocation.max_rate,
-            borrow_enabled=False if allocation is None else allocation.borrow_enabled,
-            best_effort=False if allocation is None else allocation.best_effort,
-            max_concurrency=None if allocation is None else allocation.max_concurrency,
-            max_queued_requests=None if allocation is None else allocation.max_queued_requests,
-            max_queued_bytes=None if allocation is None else allocation.max_queued_bytes,
-            max_queue_wait_ms=None if allocation is None else allocation.max_queue_wait_ms,
-            pool_max_concurrency=None if leg.pool is None else leg.pool.max_concurrency,
-            pool_max_queued_requests=None if leg.pool is None else leg.pool.max_queued_requests,
-            project_max_concurrency=leg.project_max_concurrency,
-            payload_bytes=payload_bytes,
+        return build_queue_policy(
+            leg,
+            request,
+            operation,
+            attribution,
             deadline=deadline,
-            admitted_at=None if gate is None else gate.started_at,
+            gate=_ADMISSION_GATE.get(),
             not_before=not_before,
-            on_admitted=(None if gate is None or gate.released else gate.release),
-            admission_key=None if gate is None else gate.admission_key,
         )
 
     async def plan_execution(
@@ -1796,6 +1774,28 @@ class ExecutionService:
             prefetched_leg=candidate.prefetched_leg,
         )
 
+    async def verify_candidate_policy(
+        self,
+        context: ProjectContext,
+        leg: _Leg,
+        request: SearchRequest | FetchRequest,
+        operation: UsageOperation,
+    ) -> None:
+        """Verify local ScrapeCreators policy and route suspension before cache reads."""
+        if leg.provider != SCRAPECREATORS_PROVIDER:
+            return
+        async with self._repository.session() as session:
+            await begin_read_snapshot(session)
+            await enforce_scrapecreators_dispatch(
+                session,
+                account_id=self._account_id,
+                project_id=context.project_id,
+                credential_id=leg.credential.credential_id,
+                request=request,
+                plan=scrapecreators_route_plan(request),
+                operation=_limit_operation(operation),
+            )
+
     async def _single(
         self,
         request: SearchRequest | FetchRequest,
@@ -1826,7 +1826,7 @@ class ExecutionService:
                         chain=chain,
                     )
                 except (ProviderOperationError, LimitDeniedError) as error:
-                    following = await _failover_leg(chain, error)
+                    following = await _failover_leg(chain, error, failed_leg=leg)
                     if following is None:
                         _annotate_leg_failure(request, leg.provider, chain.failed, error)
                         raise
@@ -1837,6 +1837,19 @@ class ExecutionService:
                 return response
         finally:
             await chain.aclose()
+
+    def _effective_leg_deadline(
+        self, leg: _Leg, request: SearchRequest | FetchRequest, deadline: float | None
+    ) -> float | None:
+        if leg.provider != SCRAPECREATORS_PROVIDER:
+            return deadline
+        gate = _ADMISSION_GATE.get()
+        started = (
+            gate.started_at
+            if gate is not None
+            else (self._authority.now() if self._authority is not None else time.monotonic())
+        )
+        return scrapecreators_leg_deadline(request, deadline, started)
 
     async def _attempt_leg(
         self,
@@ -1854,49 +1867,56 @@ class ExecutionService:
         # One logical retry budget is shared by service retries, adapter
         # runners, fallback legs, and fanout siblings. A request that has
         # already retried once never gets another free retry downstream.
+        leg_deadline = self._effective_leg_deadline(leg, request, deadline)
         retried = False
-        while True:
-            started_ns, timing = time.perf_counter_ns(), ProviderTiming()
-            try:
-                response = await self._invoke_attempt(
-                    leg,
-                    request,
-                    operation,
-                    attribution=attribution,
-                    candidates=candidates,
-                    deadline=deadline,
-                    timing=timing,
-                )
-                return _attach_fallback_waterfall(
-                    response, leg, request, chain.attempts, started_ns, timing
-                )
-            except ProviderOperationError as error:
-                _record_failed_attempt(chain, leg.provider, error, started_ns, timing)
-                if retried or not self._retry_allowed(error) or self._deadline_passed(deadline):
+        try:
+            while True:
+                started_ns, timing = time.perf_counter_ns(), ProviderTiming()
+                try:
+                    response = await self._invoke_attempt(
+                        leg,
+                        request,
+                        operation,
+                        attribution=attribution,
+                        candidates=candidates,
+                        deadline=leg_deadline,
+                        timing=timing,
+                    )
+                    return _attach_fallback_waterfall(
+                        response, leg, request, chain.attempts, started_ns, timing
+                    )
+                except ProviderOperationError as error:
+                    _record_failed_attempt(chain, leg.provider, error, started_ns, timing)
+                    if (
+                        retried
+                        or not self._retry_allowed(error)
+                        or self._deadline_passed(leg_deadline)
+                    ):
+                        raise
+                    delay, announced = self._retry_delay(error)
+                    remaining = self._remaining_before_deadline(leg_deadline)
+                    if remaining is not None and delay >= remaining:
+                        # The retry delay would outlive the logical request:
+                        # refuse the retry instead of shortening Retry-After.
+                        raise
+                    if not consume_retry_budget():
+                        raise
+                    chain.failed.append(error)
+                    retried = True
+                    await self._defer_retry(leg, delay, announced)
+                except LimitDeniedError as error:
+                    _record_failed_attempt(chain, leg.provider, error, started_ns, timing)
                     raise
-                delay, announced = self._retry_delay(error)
-                remaining = self._remaining_before_deadline(deadline)
-                if announced and remaining is not None and delay >= remaining:
-                    # The vendor's own delay would outlive the
-                    # logical request: refuse the retry instead of
-                    # shortening Retry-After.
+                except Exception as error:
+                    # Only a normalized provider failure is a routing candidate
+                    # for the next binding. An unexpected crash (for example a
+                    # local programming error) propagates immediately: silently
+                    # treating it as a failed leg could turn a broken primary
+                    # into a successful fallback answer.
+                    _annotate_leg_failure(request, leg.provider, [*chain.failed, error], error)
                     raise
-                if not consume_retry_budget():
-                    raise
-                chain.failed.append(error)
-                retried = True
-                await self._defer_retry(leg, delay, announced)
-            except LimitDeniedError as error:
-                _record_failed_attempt(chain, leg.provider, error, started_ns, timing)
-                raise
-            except Exception as error:
-                # Only a normalized provider failure is a routing candidate
-                # for the next binding. An unexpected crash (for example a
-                # local programming error) propagates immediately: silently
-                # treating it as a failed leg could turn a broken primary
-                # into a successful fallback answer.
-                _annotate_leg_failure(request, leg.provider, [*chain.failed, error], error)
-                raise
+        finally:
+            _RETRY_NOT_BEFORE.set(None)
 
     @staticmethod
     def _hop_limit(
@@ -1965,13 +1985,17 @@ class ExecutionService:
         policy = await routing_policy_from_raw(
             self._repository, snap.runtime_settings.get("routing")
         )
-        usable = _fast_usable_bindings(
-            snap.bindings,
-            snap.usable_credentials,
-            code=code,
-            providers=providers,
-            adapter_lookup=adapter_factory,
-        )
+        usable = [
+            item
+            for item in _fast_usable_bindings(
+                snap.bindings,
+                snap.usable_credentials,
+                code=code,
+                providers=providers,
+                adapter_lookup=adapter_factory,
+            )
+            if provider_eligible_for_request(item[1], request)
+        ]
         project_order = effective_order_from_snapshot(
             snap.order_overrides,
             RoutingOperation(operation.value),
@@ -2019,6 +2043,39 @@ class ExecutionService:
         )
         return policy, live, snap.project_max_concurrency, candidates
 
+    async def _collect_usable_bindings(
+        self,
+        session: Any,
+        context: ProjectContext,
+        request: SearchRequest | FetchRequest,
+        code: CredentialOperation,
+        providers: frozenset[str] | None,
+    ) -> list[tuple[StoredBinding, str, UUID, int]]:
+        bindings = await ProjectBindingRepository(session).list_for_project(
+            project_id=context.project_id, providers=providers
+        )
+        usable: list[tuple[StoredBinding, str, UUID, int]] = []
+        for binding in bindings:
+            if code not in binding.enabled_operations:
+                continue
+            credential = await self._credentials.usable_credential_in_session(
+                session,
+                project_id=context.project_id,
+                credential_id=binding.credential_id,
+                operation=code,
+                project_verified_in_session=True,
+            )
+            if credential is None:
+                continue
+            if providers is not None and credential.provider_type not in providers:
+                continue
+            if adapter_factory(credential.provider_type) is None:
+                continue
+            if not provider_eligible_for_request(credential.provider_type, request):
+                continue
+            usable.append((binding, credential.provider_type, credential.id, credential.generation))
+        return usable
+
     async def _ranked_candidates(
         self,
         context: ProjectContext,
@@ -2037,36 +2094,16 @@ class ExecutionService:
 
         code = _operation_code(operation)
         providers = self._provider_subset(request)
-        usable: list[tuple[StoredBinding, str, UUID, int]] = []
         try:
             async with self._repository.session() as session:
                 await begin_read_snapshot(session)
                 context = await self._live_context_in_session(session, context, code)
-                bindings = await ProjectBindingRepository(session).list_for_project(
-                    project_id=context.project_id, providers=providers
+                usable = await self._collect_usable_bindings(
+                    session, context, request, code, providers
                 )
                 allocations = await PoolAllocationRepository(session).list_for_project(
                     project_id=context.project_id
                 )
-                for binding in bindings:
-                    if code not in binding.enabled_operations:
-                        continue
-                    credential = await self._credentials.usable_credential_in_session(
-                        session,
-                        project_id=context.project_id,
-                        credential_id=binding.credential_id,
-                        operation=code,
-                        project_verified_in_session=True,
-                    )
-                    if credential is None:
-                        continue
-                    if providers is not None and credential.provider_type not in providers:
-                        continue
-                    if adapter_factory(credential.provider_type) is None:
-                        continue
-                    usable.append(
-                        (binding, credential.provider_type, credential.id, credential.generation)
-                    )
                 cids = {cid for _, _, cid, _ in usable}
                 inactive = await UpstreamPoolRepository(session).inactive_pool_credentials(
                     account_id=self._account_id, credential_ids=cids, operation=code
@@ -2344,6 +2381,7 @@ class ExecutionService:
                     None if span_ref is None else span_ref.duration_ms, span_ns
                 )
 
+        leg_deadline = self._effective_leg_deadline(leg, request, deadline)
         try:
             response = await self._tracked_attempt(
                 leg,
@@ -2351,7 +2389,7 @@ class ExecutionService:
                 UsageOperation.SEARCH,
                 call,
                 attribution=attribution,
-                deadline=deadline,
+                deadline=leg_deadline,
                 timing=timing,
             )
         except Exception as exc:
@@ -2569,7 +2607,7 @@ class _AttemptSeam:
         service = self._service
         if service._closed:
             raise ExecutionAuthorityUnavailable("the execution authority is stopped")
-        if self._pool_id is None:
+        if self._pool_id is None and self._leg.provider != SCRAPECREATORS_PROVIDER:
             gate = _ADMISSION_GATE.get()
             if gate is not None:
                 gate.release()
@@ -2609,6 +2647,30 @@ class _AttemptSeam:
             raise ExecutionAuthorityUnavailable(
                 "the execution authority is not hosted by this process"
             )
+        if current.provider == SCRAPECREATORS_PROVIDER:
+            if self._authority is None:
+                raise ExecutionAuthorityUnavailable(
+                    "the execution authority is not hosted by this process"
+                )
+            policy = self._service._queue_policy(
+                current,
+                self._request,
+                self._operation,
+                self._attribution,
+                deadline=self._deadline,
+            )
+            grant = await self._authority.acquire_provider_slot(
+                current.provider,
+                project_id=self._attribution.project_id,
+                deadline=self._deadline,
+                max_wait_ms=policy.max_queue_wait_ms,
+                not_before=policy.not_before,
+                payload_bytes=policy.payload_bytes,
+                admitted_at=policy.admitted_at,
+                on_admitted=policy.on_admitted,
+                admission_key=policy.admission_key,
+            )
+            return await self._dispatch_current(current, grant)
         return await self._dispatch_current(current, None)
 
     async def _live_leg_check(self, leg: _Leg) -> None:
@@ -2637,9 +2699,28 @@ class _AttemptSeam:
                     project_id=context.project_id, binding_id=leg.binding.id
                 )
                 _require_live_binding(binding, leg, operation)
-                credential_id = await self._live_credential(session, context, leg, operation)
-                await self._refresh_project_cap(session, context)
-                await self._live_pool_check(session, context, leg, operation, credential_id)
+                credential_id = await verify_live_credential(
+                    service._credentials, session, context, leg, operation
+                )
+                await refresh_project_cap(session, service._authority, context.project_id)
+                await verify_live_pool_placement(
+                    session,
+                    account_id=service._account_id,
+                    context=context,
+                    leg=leg,
+                    operation=operation,
+                    credential_id=credential_id,
+                )
+                if leg.provider == SCRAPECREATORS_PROVIDER:
+                    await enforce_scrapecreators_dispatch(
+                        session,
+                        account_id=service._account_id,
+                        project_id=context.project_id,
+                        credential_id=credential_id,
+                        request=self._request,
+                        plan=scrapecreators_route_plan(self._request),
+                        operation=_limit_operation(self._operation),
+                    )
         except (
             CredentialStorageUnavailable,
             ProjectStorageUnavailable,
@@ -2653,87 +2734,6 @@ class _AttemptSeam:
         if config != leg.config or not service._leg_allows(leg, self._request, self._operation):
             raise ExecutionBindingMissing("the provider configuration changed before dispatch")
 
-    async def _live_credential(
-        self,
-        session: Any,
-        context: ProjectContext,
-        leg: _Leg,
-        operation: CredentialOperation,
-    ) -> UUID:
-        """Recheck the leg's credential identity, generation, and material; return its id."""
-
-        credentials = self._service._credentials
-        usable = await credentials.usable_credential_in_session(
-            session,
-            project_id=context.project_id,
-            credential_id=leg.credential.credential_id,
-            operation=operation,
-            project_verified_in_session=True,
-        )
-        if usable is None or usable.generation != leg.credential.generation:
-            raise ExecutionBindingMissing("the credential is no longer usable for this attempt")
-        material = await credentials.resolve_material_in_session(
-            session,
-            context,
-            usable.id,
-            operation=operation,
-            expected_generation=usable.generation,
-            usable=usable,
-        )
-        if (
-            material is None
-            or material.generation != leg.credential.generation
-            or material.token_generation != leg.credential.token_generation
-            or material.secret.get_secret_value() != leg.credential.secret.get_secret_value()
-        ):
-            raise ExecutionBindingMissing("the credential material changed before dispatch")
-        return usable.id
-
-    async def _refresh_project_cap(self, session: Any, context: ProjectContext) -> None:
-        """Push the project's current strictest concurrency cap to the authority."""
-
-        project_allocations = await PoolAllocationRepository(session).list_for_project(
-            project_id=context.project_id
-        )
-        caps = [
-            allocation.max_concurrency
-            for allocation in project_allocations
-            if allocation.max_concurrency is not None
-        ]
-        authority = self._service._authority
-        if authority is not None:
-            authority.update_project_cap(context.project_id, min(caps) if caps else None)
-
-    async def _live_pool_check(
-        self,
-        session: Any,
-        context: ProjectContext,
-        leg: _Leg,
-        operation: CredentialOperation,
-        credential_id: UUID,
-    ) -> None:
-        """Recheck the credential's pool link, the pool row, and the project allocation."""
-
-        pools = UpstreamPoolRepository(session)
-        link = await pools.pool_for_credential(credential_id=credential_id, operation=operation)
-        if leg.pool is None:
-            if link is not None:
-                raise ExecutionBindingMissing("the provider configuration changed before dispatch")
-            return
-        if link is None or link.pool_id != leg.pool.id:
-            raise ExecutionBindingMissing("the provider configuration changed before dispatch")
-        pool = await pools.get_pool(account_id=self._service._account_id, pool_id=leg.pool.id)
-        if pool is None or pool.status is not PoolStatus.ACTIVE or pool != leg.pool:
-            raise ExecutionBindingMissing("the provider configuration changed before dispatch")
-        allocation = await PoolAllocationRepository(session).get(
-            project_id=context.project_id,
-            pool_id=leg.pool.id,
-            operation=operation,
-        )
-        if allocation != leg.allocation:
-            raise ExecutionBindingMissing("the provider configuration changed before dispatch")
-        _check_allocation_scope(allocation, leg.allocation_scope)
-
     async def _dispatch_slow(self, current: _Leg, grant: DispatchGrant | None) -> Any:
         reservation: Any = None
         try:
@@ -2741,6 +2741,12 @@ class _AttemptSeam:
             self._require_deadline()
             reservation = await self._reserve_current(current, grant)
             reservation = await self._reserve_budget(current, reservation)
+            await record_slow_scrapecreators_settlement(
+                self._service._repository,
+                reservation=reservation,
+                request=self._request,
+                limits=self._limits,
+            )
             if self._service._deadline_passed(self._deadline):
                 await self.release(reservation)
                 raise ExecutionQueueExpired(
@@ -2753,7 +2759,7 @@ class _AttemptSeam:
                 raise ExecutionQueueExpired(
                     "the execution request deadline expired before the provider call"
                 )
-            if grant is not None and reservation is not None:
+            if grant is not None:
                 return _GrantedReservation(
                     reservation,
                     grant,
@@ -2761,8 +2767,6 @@ class _AttemptSeam:
                         self._attribution.project_id if self._pool_id is not None else None
                     ),
                 )
-            if grant is not None:
-                grant.finish()
             return reservation
         except BaseException:
             if reservation is not None:
@@ -2819,36 +2823,28 @@ class _AttemptSeam:
         return reservation
 
     async def _reserve_budget(self, current: _Leg, reservation: Any) -> Any:
-        scope = current.allocation_scope
-        if scope is None or scope.key_pool_id is None:
+        pool_id, cost, record = _budget_inputs_for(self, current, price_lookup=request_price)
+        if pool_id is None:
             return reservation
-        records = self._limits.records if self._limits is not None else provider_limit_defaults()
-        record = next(
-            (
-                item
-                for item in records
-                if item.provider == current.provider
-                and item.operation == self._rails_context.operation
-                and item.auth_mode == self._auth_mode
-            ),
-            None,
-        )
-        price = None if record is None else request_price(record, self._request)
-        if price is None or price == 0:
+        if cost is None:
+            await require_priced_if_vault_pool_capped(
+                self._service._repository,
+                key_pool_id=pool_id,
+                provider=current.provider,
+                operation=_limit_operation(self._operation),
+            )
             return reservation
-        cost = price_micros(price)
-        task = asyncio.create_task(self._commit_budget(scope.key_pool_id, cost))
+        if cost == 0:
+            return reservation
+        task = asyncio.create_task(self._commit_budget(pool_id, cost))
         try:
             allowed, window = await asyncio.shield(task)
         except asyncio.CancelledError:
-            # Commit must finish before deciding whether an unsent debit exists.
             try:
                 allowed, window = await task
                 if allowed and window is not None:
                     await asyncio.shield(
-                        self._refund_budget(
-                            _BudgetReservation(reservation, scope.key_pool_id, cost, window)
-                        )
+                        self._refund_budget(_BudgetReservation(reservation, pool_id, cost, window))
                     )
             except Exception:
                 logger.exception("Could not refund a cancelled budget reservation")
@@ -2856,7 +2852,7 @@ class _AttemptSeam:
         if not allowed:
             raise await pool_budget_exhausted_denial(
                 self._service._repository,
-                scope.key_pool_id,
+                pool_id,
                 current.provider,
                 _limit_operation(self._operation),
             )
@@ -2864,7 +2860,7 @@ class _AttemptSeam:
             return reservation
         return _BudgetReservation(
             reservation,
-            scope.key_pool_id,
+            pool_id,
             cost,
             window,
             record=record,
@@ -2933,7 +2929,10 @@ class _AttemptSeam:
             if isinstance(budget, _BudgetReservation) and not budget.refunded:
                 await self._refund_budget(budget)
         finally:
-            await _release_capacity(reservation, self._repository_limits, self._limits)
+            try:
+                await _release_capacity(reservation, self._repository_limits, self._limits)
+            finally:
+                await release_scrapecreators_settlement(self._service._repository, reservation)
 
     async def _refund_budget(self, budget: _BudgetReservation) -> None:
         async with self._service._repository.session() as session:
