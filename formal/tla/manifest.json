@@ -265,7 +265,9 @@
       "cfg": "formal/tla/oauth/ParallelOAuthLifecycle.cfg",
       "statechart": "formal/tla/oauth/ParallelOAuthLifecycle.statechart.md",
       "mutants": [
-        "ParallelOAuthLifecycleMutant"
+        "ParallelOAuthLifecycleMutant",
+        "ParallelOAuthThreePollReachabilityMutant",
+        "ParallelOAuthExpiryMutant"
       ],
       "clock_and_lease_mechanisms": [
         "RFC 8628 device poll interval timing (POLL_INTERVAL / lastPollAt)",
