@@ -117,12 +117,13 @@ export class PolywebApiService {
     return { body: response.body, traceId: traceIdOf(response.headers) }
   }
 
-  fetchDoc(body: BackendFetchRequest, signal?: AbortSignal): Promise<BackendFetchResponse> {
-    return this.request<BackendFetchResponse>("/fetch", {
+  async fetchDoc(body: BackendFetchRequest, signal?: AbortSignal): Promise<TracedResponse<BackendFetchResponse>> {
+    const response = await requestJsonWithHeaders<BackendFetchResponse>("/fetch", {
       method: "POST",
       body: JSON.stringify(body),
       ...(signal !== undefined ? { signal } : {}),
     })
+    return { body: response.body, traceId: traceIdOf(response.headers) }
   }
 
   getDashboard(limit = 50): Promise<BackendDashboard> {

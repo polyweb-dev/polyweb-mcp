@@ -32,6 +32,13 @@ export interface ProjectUsageEntry {
   displayUnit: string | null
 }
 
+/** Open settlement holds awaiting final vendor credit confirmation inside the window. */
+export interface PendingMeteringSummary {
+  count: number
+  reservedCredits: number
+  reservedCostUsd: number
+}
+
 /** Calls, USD cost and provider credits of one rollup; a server without rollups reports zeros. */
 export interface UsageFigures {
   calls: number
@@ -39,17 +46,24 @@ export interface UsageFigures {
   credits: number
 }
 
-/** Window totals; `costEstimated` marks a cost partly taken from catalog prices. */
-export interface UsageSummary extends UsageFigures {
+/** Analytics metadata shared across window summary, provider rollups, and operation rollups. */
+export interface UsageRollupMeta {
   costEstimated: boolean
   unpricedCalls: number
+  zeroCreditCalls: number
+  unknownCreditCalls: number
+  retryCount: number
+  pendingMetering: PendingMeteringSummary
 }
 
-export interface UsageProviderRollup extends UsageFigures {
+/** Window totals; `costEstimated` marks a cost partly taken from catalog prices. */
+export interface UsageSummary extends UsageFigures, UsageRollupMeta {}
+
+export interface UsageProviderRollup extends UsageFigures, UsageRollupMeta {
   provider: string
 }
 
-export interface UsageOperationRollup extends UsageFigures {
+export interface UsageOperationRollup extends UsageFigures, UsageRollupMeta {
   operation: string
 }
 

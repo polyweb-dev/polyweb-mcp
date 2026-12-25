@@ -89,6 +89,9 @@ function initialSelection(trace: TraceDetail, output: TraceOutput | null): Selec
 /** The one sentence about absent results: not stored by policy, or never returned. */
 function emptyOutputMessage(trace: TraceDetail): string {
   if (trace.input === null && trace.output === null) {
+    if (trace.provider === "scrapecreators") {
+      return (tracePayloadNotice(trace) ?? "Results were not stored (metadata-only trace policy)").replace(/\.$/, "")
+    }
     return "Results were not stored (metadata-only trace policy)"
   }
   return (

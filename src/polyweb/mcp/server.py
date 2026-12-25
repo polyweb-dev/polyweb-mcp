@@ -47,9 +47,11 @@ from polyweb.infrastructure.observability import (
     NO_OP_OBSERVABILITY,
     ObservabilityRuntime,
     SpanKindName,
+    _payload_capture_allowed,
     bind_execution_attribution,
     bind_trace_capture,
     build_observability,
+    suppress_payload_capture,
     use_observability,
 )
 from polyweb.infrastructure.observability_asgi import flush_traces
@@ -346,6 +348,8 @@ async def _tool_root(
                 try:
                     yield
                 except BaseException as error:
+                    if getattr(error, "metadata_only", False):
+                        suppress_payload_capture()
                     if request is not None:
                         await suppress_capture_if_scrapecreators_eligible(repository, request)
                     _annotate_tool_error(observability, request, error)
@@ -764,7 +768,12 @@ async def _tool_body(
                 response = response.model_copy(update={"usage": u})
             if forwarder is None and (st := state.get("result_replay")) is not None:
                 st.record_eligible(
-                    request, response, context.project_id, policy=trace_policy, fallback_id=trace_id
+                    request,
+                    response,
+                    context.project_id,
+                    policy=trace_policy,
+                    capture=_payload_capture_allowed(),
+                    fallback_id=trace_id,
                 )
             _annotate_root(observability, request, response)
     except ExecutionForwardError as error:

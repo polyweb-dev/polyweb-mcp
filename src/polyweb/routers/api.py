@@ -569,6 +569,7 @@ def _register_operation_routes(app: FastAPI) -> None:
                     cache_policy=cache_policy,
                 )
         except TimeoutError as error:
+            await suppress_capture_if_scrapecreators_eligible(_execution_repository(app), request)
             raise _deadline_expired(request) from error
 
     async def fetch(request: FetchRequest, http_request: Request) -> FetchResponse | JSONResponse:
@@ -589,6 +590,7 @@ def _register_operation_routes(app: FastAPI) -> None:
                     cache_policy=cache_policy,
                 )
         except TimeoutError as error:
+            await suppress_capture_if_scrapecreators_eligible(_execution_repository(app), request)
             raise _deadline_expired(request) from error
 
     app.post("/search", response_model=SearchResponse)(search)
@@ -721,6 +723,7 @@ async def _search_route(
     if execution is None:
         # A composition without the execution service cannot execute safely:
         # fail closed before any binding or provider read happens.
+        await suppress_capture_if_scrapecreators_eligible(_execution_repository(app), request)
         e = ExecutionStorageUnavailable("execution is temporarily unavailable")
         _tp._annotate_root_error(None, e, request=request)
         return _err_resp(503, str(e), e, request)

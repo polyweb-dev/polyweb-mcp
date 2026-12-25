@@ -40,6 +40,14 @@ def resolve_usage_window(window: UsageWindow, now: datetime) -> tuple[datetime |
     return (None if hours is None else end - timedelta(hours=hours)), end
 
 
+class PendingMeteringSummary(ContractModel):
+    """Windowed summary of open reserved/pending dispatch settlements awaiting reconciliation."""
+
+    count: int = Field(default=0, ge=0)
+    reserved_credits: Decimal = Field(default=Decimal("0"), ge=0)
+    reserved_cost_usd: Decimal = Field(default=Decimal("0"), ge=0)
+
+
 class _UsageCountsBase(ContractModel):
     calls: int = Field(default=0, ge=0)
     cost_usd: Decimal = Field(default=Decimal("0"), ge=0)
@@ -53,16 +61,32 @@ class UsageWindowSummary(ContractModel):
     providers_count: int = Field(default=0, ge=0)
     cost_estimated: bool = False
     unpriced_calls: int = Field(default=0, ge=0)
+    zero_credit_calls: int = Field(default=0, ge=0)
+    unknown_credit_calls: int = Field(default=0, ge=0)
+    retry_count: int = Field(default=0, ge=0)
+    pending_metering: PendingMeteringSummary = Field(default_factory=PendingMeteringSummary)
 
 
 class UsageOperationRollup(_UsageCountsBase):
     operation: UsageOperation
     share_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+    cost_estimated: bool = False
+    unpriced_calls: int = Field(default=0, ge=0)
+    zero_credit_calls: int = Field(default=0, ge=0)
+    unknown_credit_calls: int = Field(default=0, ge=0)
+    retry_count: int = Field(default=0, ge=0)
+    pending_metering: PendingMeteringSummary = Field(default_factory=PendingMeteringSummary)
 
 
 class UsageProviderRollup(_UsageCountsBase):
     provider: str
     share_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+    cost_estimated: bool = False
+    unpriced_calls: int = Field(default=0, ge=0)
+    zero_credit_calls: int = Field(default=0, ge=0)
+    unknown_credit_calls: int = Field(default=0, ge=0)
+    retry_count: int = Field(default=0, ge=0)
+    pending_metering: PendingMeteringSummary = Field(default_factory=PendingMeteringSummary)
     operations: list[UsageOperationRollup] = Field(default_factory=list)
 
 

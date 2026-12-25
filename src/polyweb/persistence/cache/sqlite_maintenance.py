@@ -13,6 +13,7 @@ from polyweb.persistence.cache.sqlite_metrics import scope_predicate
 from polyweb.persistence.cache.sqlite_metrics import (
     storage_scope_predicate as storage_scope_predicate,
 )
+from polyweb.persistence.cache.sqlite_schema import safe_cache_entry_label
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
 type _CanonKind = Literal["exact", "document"]
@@ -164,7 +165,7 @@ def _build_list_queries(
         if pinned_only:
             clauses.append("pinned != 0")
         if like_pat is not None:
-            clauses.append(like_sql)
+            clauses.append(f"provider != 'scrapecreators' AND {like_sql}")
             params.extend((like_pat,) * like_sql.count("?"))
         pred = " AND ".join(clauses)
         counts.append(f"(SELECT COUNT(*) FROM {table} WHERE {pred})")
@@ -181,7 +182,9 @@ def _build_list_queries(
 
 def _row_to_summary(row: sqlite3.Row, now_utc: datetime) -> cm.CacheEntrySummary:
     ts = {c: _utc_from_epoch(row[c]) for c in ("created_at", "expires_at", "last_accessed_at")}
+    provider, kind, raw_label = str(row["provider"]), str(row["kind"]), str(row["label"])
     ext = {
+        "label": safe_cache_entry_label(provider, kind, raw_label),
         "category": _category(row["category"]),
         "origin": _origin(row["origin"]),
         "pinned": bool(row["pinned"]),

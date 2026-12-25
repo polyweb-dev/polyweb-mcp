@@ -51,7 +51,17 @@ describe("cacheApi", () => {
     expect(metrics.hitsByTier).toEqual({ exact: 10, hybrid: 5 })
     expect(metrics.categories).toHaveLength(1)
     expect(metrics.categories[0]).toMatchObject({ category: "semi_static", entries: 12, pinnedEntries: 2, avgTtlSeconds: 3600 })
-    expect(metrics.timeline).toEqual([{ bucketStart: "2026-12-13T10:00:00Z", hits: 12, misses: 3, savingsUsd: 0.04 }])
+    expect(metrics.timeline).toEqual([
+      {
+        bucketStart: "2026-12-13T10:00:00Z",
+        hits: 12,
+        misses: 3,
+        savingsUsd: 0.04,
+        localSavingsUsd: 0.04,
+        upstreamHits: 0,
+        upstreamSavingsUsd: 0,
+      },
+    ])
     expect(metrics.activeBackend).toBe("qdrant")
     expect(metrics.activeRetrievalMode).toBe("hybrid")
     expect(metrics.activeScope).toBe("account")

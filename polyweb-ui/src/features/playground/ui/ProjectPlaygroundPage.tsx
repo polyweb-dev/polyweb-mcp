@@ -3,8 +3,13 @@ import { PROJECT_PERMISSIONS, hasPermission, useProjectScope } from "@/domains/p
 import { getProjectProviderView } from "@/domains/providers"
 import type { ProjectProvider } from "@/domains/providers"
 import { getProjectOrder } from "@/domains/routing"
+import { getProjectSettings } from "@/domains/settings"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import { PlaygroundPersistGate } from "@/store/PlaygroundPersistGate"
+import {
+  DEFAULT_SCRAPECREATORS_POLICY,
+  policyFromProjectSettings,
+} from "../model/scrapecreatorsDraft"
 import type { RenderTraceDetails } from "../model/traceDetailsSlot"
 import type { PlaygroundScope } from "../model/usePlaygroundController"
 import { projectOrderProviders } from "../model/projectOrderProviders"
@@ -31,6 +36,7 @@ export function ProjectPlaygroundPage({ accountId, renderTraceDetails }: Project
   const { projectId, accessState } = useProjectScope()
   const access = accessState.status === "ready" ? accessState.data : null
   const canReadProviders = hasPermission(access, PROJECT_PERMISSIONS.providersRead)
+  const canReadSettings = hasPermission(access, PROJECT_PERMISSIONS.settingsRead)
   const scopeKey = `${accountId}:${projectId}`
   const load = useCallback(async (signal: AbortSignal) => {
     const [view, order] = await Promise.all([
@@ -39,7 +45,16 @@ export function ProjectPlaygroundPage({ accountId, renderTraceDetails }: Project
     ])
     return projectOrderProviders(order, view.providers)
   }, [projectId])
+  const loadSettings = useCallback(
+    (signal: AbortSignal) => getProjectSettings(projectId, signal),
+    [projectId],
+  )
   const view = useScopedResource({ scopeKey, load, enabled: canReadProviders })
+  const settings = useScopedResource({ scopeKey, load: loadSettings, enabled: canReadSettings })
+  const scrapecreatorsPolicy = useMemo(
+    () => (settings.status === "ready" ? policyFromProjectSettings(settings.data) : DEFAULT_SCRAPECREATORS_POLICY),
+    [settings],
+  )
 
   const scope = useMemo<PlaygroundScope>(
     () => ({
@@ -54,8 +69,10 @@ export function ProjectPlaygroundPage({ accountId, renderTraceDetails }: Project
       },
       canSearch: hasPermission(access, PROJECT_PERMISSIONS.searchExecute),
       canFetch: hasPermission(access, PROJECT_PERMISSIONS.fetchExecute),
+      canManageSettings: hasPermission(access, PROJECT_PERMISSIONS.settingsWrite),
+      scrapecreatorsPolicy,
     }),
-    [view, canReadProviders, access, projectId]
+    [view, canReadProviders, access, projectId, scrapecreatorsPolicy]
   )
 
   return (

@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Any, Final
 
 from polyweb.models import cache as cm
+from polyweb.persistence.cache.sqlite_schema import safe_cache_entry_label
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
 type _SqlPred = tuple[str, tuple[Any, ...]]
@@ -19,7 +20,12 @@ _MAX_SQLITE_INT: Final[int] = (1 << 63) - 1
 _MIN_EPOCH: Final[int] = -62_135_596_800
 _MAX_EPOCH: Final[int] = 253_402_300_799
 _HIT_TIERS: Final[tuple[str, ...]] = ("bm25", "exact", "hybrid", "semantic", "upstream", "url")
+_LOCAL_HIT_TIERS: Final[tuple[str, ...]] = ("bm25", "exact", "hybrid", "semantic", "url")
 _HIT_SQL: Final[str] = f"hit = 1 AND tier IN ({', '.join(f'{t!r}' for t in _HIT_TIERS)})"
+_LOCAL_HIT_SQL: Final[str] = (
+    f"hit = 1 AND tier IN ({', '.join(f'{t!r}' for t in _LOCAL_HIT_TIERS)})"
+)
+_UPSTREAM_HIT_SQL: Final[str] = "hit = 1 AND tier = 'upstream'"
 _MISS_SQL: Final[str] = "hit = 0 AND tier != 'bypass'"
 _BYPASS_SQL: Final[str] = "hit = 0 AND tier = 'bypass'"
 _EV_COLS: Final[tuple[str, ...]] = tuple(cm.CacheEventRecord.model_fields)
@@ -27,9 +33,19 @@ _INSERT_EVENT_SQL: Final[str] = (
     f"INSERT INTO cache_events ({', '.join(_EV_COLS)}) "
     f"VALUES ({', '.join(f':{col}' for col in _EV_COLS)})"
 )
+_SAVINGS_COND: Final[str] = (
+    "CAST(estimated_savings_usd AS REAL) > 0.0 AND CAST(estimated_savings_usd AS REAL) < 9e999"
+)
 _SAVINGS_SQL: Final[str] = (
-    f"COALESCE(SUM(CASE WHEN {_HIT_SQL} AND CAST(estimated_savings_usd AS REAL) > 0.0 "
-    "AND CAST(estimated_savings_usd AS REAL) < 9e999 "
+    f"COALESCE(SUM(CASE WHEN {_HIT_SQL} AND {_SAVINGS_COND} "
+    "THEN CAST(estimated_savings_usd AS REAL) ELSE 0.0 END), 0.0)"
+)
+_LOCAL_SAVINGS_SQL: Final[str] = (
+    f"COALESCE(SUM(CASE WHEN {_LOCAL_HIT_SQL} AND {_SAVINGS_COND} "
+    "THEN CAST(estimated_savings_usd AS REAL) ELSE 0.0 END), 0.0)"
+)
+_UPSTREAM_SAVINGS_SQL: Final[str] = (
+    f"COALESCE(SUM(CASE WHEN {_UPSTREAM_HIT_SQL} AND {_SAVINGS_COND} "
     "THEN CAST(estimated_savings_usd AS REAL) ELSE 0.0 END), 0.0)"
 )
 _BUCKET_FLOOR_SQL: Final[str] = (
@@ -158,19 +174,25 @@ def _timeline_buckets(
     sql = (
         f"SELECT {_BUCKET_FLOOR_SQL} AS bucket_epoch, {tier_sums}, "
         f"SUM({_MISS_SQL}) AS misses, SUM({_BYPASS_SQL}) AS bypasses, "
-        f"{_SAVINGS_SQL} AS savings_usd "
+        f"{_SAVINGS_SQL} AS savings_usd, "
+        f"{_LOCAL_SAVINGS_SQL} AS local_savings_usd, "
+        f"{_UPSTREAM_SAVINGS_SQL} AS upstream_savings_usd "
         f"FROM cache_events WHERE {where} GROUP BY bucket_epoch ORDER BY bucket_epoch ASC"
     )
     buckets: list[cm.CacheTimeBucket] = []
     for row in conn.execute(sql, ((bucket_s,) * 5) + params):
         counts: dict[str, Any] = {f"{t}_hits": int(row[f"{t}_hits"] or 0) for t in _HIT_TIERS}
         hits, misses = sum(counts.values()), int(row["misses"] or 0)
+        local_sav = _real_to_decimal(row["local_savings_usd"])
+        upstream_sav = _real_to_decimal(row["upstream_savings_usd"])
         counts.update(
             bucket_start=_utc_from_epoch(row["bucket_epoch"]),
             misses=misses,
             bypasses=int(row["bypasses"] or 0),
             hit_rate=_ratio(hits, hits + misses),
-            savings_usd=_real_to_decimal(row["savings_usd"]),
+            savings_usd=local_sav + upstream_sav,
+            local_savings_usd=local_sav,
+            upstream_savings_usd=upstream_sav,
         )
         buckets.append(cm.CacheTimeBucket.model_validate(counts))
     if not buckets:
@@ -181,16 +203,25 @@ def _timeline_buckets(
 
 def _bucket_totals(buckets: list[cm.CacheTimeBucket]) -> dict[str, Any]:
     by_tier = {t: n for t in _HIT_TIERS if (n := sum(getattr(b, f"{t}_hits") for b in buckets))}
-    hits, misses = sum(by_tier.values()), sum(b.misses for b in buckets)
+    upstream_hits = by_tier.get("upstream", 0)
+    hits = sum(by_tier.values())
+    local_hits = hits - upstream_hits
+    misses = sum(b.misses for b in buckets)
     bypasses, cacheable = sum(b.bypasses for b in buckets), hits + misses
+    local_savings = sum((b.local_savings_usd for b in buckets), Decimal("0"))
+    upstream_savings = sum((b.upstream_savings_usd for b in buckets), Decimal("0"))
     return {
         "total_lookups": cacheable + bypasses,
         "total_hits": hits,
+        "local_hits": local_hits,
+        "upstream_hits": upstream_hits,
         "total_misses": misses,
         "total_bypasses": bypasses,
         "hit_rate": _ratio(hits, cacheable),
         "hits_by_tier": by_tier,
-        "estimated_savings_usd": sum((b.savings_usd for b in buckets), Decimal("0")),
+        "estimated_savings_usd": local_savings + upstream_savings,
+        "local_savings_usd": local_savings,
+        "upstream_savings_usd": upstream_savings,
         "quota_calls_avoided": hits,
     }
 
@@ -208,7 +239,11 @@ def _event_summary(
         "THEN upstream_ms END), "
         f"AVG(CASE WHEN ({_HIT_SQL} OR hit = 0) AND lookup_ms >= 0.0 AND lookup_ms < 9e999 "
         "AND model_inference_ms >= 0.0 AND model_inference_ms < 9e999 "
-        "THEN MAX(0.0, lookup_ms - model_inference_ms) END) "
+        "THEN MAX(0.0, lookup_ms - model_inference_ms) END), "
+        f"AVG(CASE WHEN {_LOCAL_HIT_SQL} AND lookup_ms >= 0.0 AND lookup_ms < 9e999 "
+        "THEN lookup_ms END), "
+        f"AVG(CASE WHEN {_UPSTREAM_HIT_SQL} AND lookup_ms >= 0.0 AND lookup_ms < 9e999 "
+        "AND upstream_ms >= 0.0 AND upstream_ms < 9e999 THEN lookup_ms + upstream_ms END) "
         f"FROM cache_events WHERE {where}"
     )
     lat = conn.execute(lat_sql, params).fetchone()
@@ -230,6 +265,8 @@ def _event_summary(
     snap.update(
         bypasses_by_reason={str(r[0]): int(r[1]) for r in conn.execute(bypass_sql, params)},
         avg_hit_latency_ms=avg_hit,
+        avg_local_hit_latency_ms=_round_ms(lat[3]),
+        avg_upstream_hit_latency_ms=_round_ms(lat[4]),
         avg_miss_latency_ms=avg_miss,
         avg_passthrough_ms=_round_ms(lat[2]),
         speedup_factor=round(avg_miss / avg_hit, 1) if avg_hit and avg_miss else None,
@@ -299,7 +336,7 @@ def _hot_queries(
     )
     return [
         cm.HotQueryStat(
-            label=str(r["label"]),
+            label=safe_cache_entry_label(str(r["provider"]), str(r["kind"]), str(r["label"])),
             kind=str(r["kind"]),
             provider=str(r["provider"]),
             category=_category(r["category"]),

@@ -26,15 +26,17 @@ interface FetchRunnerDeps {
 
 /** Wire body of one project fetch: the server routes across the project bindings. */
 export function fetchBody(projectId: string, request: FetchRequest): BackendFetchRequest {
+  const mode = request.routingMode ?? (request.providerId ? "require" : "auto");
   return {
     project_id: projectId,
     url: request.url.trim(),
     max_chars: null,
     routing: {
-      mode: request.providerId ? "require" : "auto",
+      mode,
       providers: request.providerId ? [toBackendId(request.providerId)] : [],
-      allow_fallback: true,
+      allow_fallback: request.allowFallback ?? true,
     },
+    ...(request.providerOptions !== undefined ? { providerOptions: request.providerOptions } : {}),
     ...(request.cacheMode !== undefined ? { cache_mode: request.cacheMode } : {}),
   };
 }
@@ -70,13 +72,15 @@ export function useFetchRunner({
       dispatch(fetchStarted());
       const startedAt = performance.now();
       try {
-        const wire = await apiService.fetchDoc(
+        const { body, traceId } = await apiService.fetchDoc(
           fetchBody(projectId, request),
           withTimeout(controller.signal, request.timeoutMs),
         );
         if (controller.signal.aborted) return null;
-        const response = mapFetchResponse(wire, {
+        const response = mapFetchResponse(body, {
           wallClockMs: Math.round(performance.now() - startedAt),
+          catalogNameOf,
+          traceId,
         });
         clearErrorToast();
         dispatch(fetchSucceeded(response));

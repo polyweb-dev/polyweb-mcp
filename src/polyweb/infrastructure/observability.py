@@ -94,6 +94,8 @@ _SENSITIVE_KEY_FRAGMENTS = frozenset(
         "authheader",
         "bearer",
         "cookie",
+        "creditcount",
+        "creditsremaining",
         "credential",
         "header",
         "password",
@@ -130,6 +132,15 @@ def is_sensitive_key(key: str) -> bool:
 
 
 _JSON_LEAD_CHARS = frozenset("{[ \t\r\n")
+_INLINE_SCRAPECREATORS_KEY_RE = re.compile(r"\bsc_(?:live_|mock|test_)?[A-Za-z0-9_-]{12,}\b")
+
+
+def _scrub_inline_tokens(value: str) -> str:
+    """Redact inline ScrapeCreators API tokens embedded inside free-form strings."""
+
+    if "sc_" not in value:
+        return value
+    return _INLINE_SCRAPECREATORS_KEY_RE.sub("[REDACTED]", value)
 
 
 class _ScrubbedJson(str):
@@ -146,21 +157,21 @@ def scrubbed_json_dumps(payload: object) -> str:
 def _scrub_json_text(value: str) -> str:
     """Scrub JSON containers in text; never buffer oversized JSON candidates."""
 
-    if not value or value[0] not in _JSON_LEAD_CHARS:
+    if not value:
         return value
-    if not value.lstrip().startswith(("{", "[")):
-        return value
+    if value[0] not in _JSON_LEAD_CHARS or not value.lstrip().startswith(("{", "[")):
+        return _scrub_inline_tokens(value)
     if len(value) > _MAX_JSON_TEXT_CHARS:
         return _OMITTED_JSON
     try:
         decoded = json.loads(value)
     except json.JSONDecodeError:
-        return value
+        return _scrub_inline_tokens(value)
     except (RecursionError, ValueError):
         return _OMITTED_JSON
     try:
         cleaned = _redact(decoded, json_mode=True)
-        return json.dumps(cleaned) if cleaned != decoded else value
+        return json.dumps(cleaned) if cleaned != decoded else _scrub_inline_tokens(value)
     except (RecursionError, ValueError):
         return _OMITTED_JSON
 
@@ -431,6 +442,12 @@ _REASON_TEMPLATES: Final[dict[str, str]] = {
     "budget_exhausted": "{label} budget exhausted; vendor call skipped",
     "budget_price_unknown": "{label} request has no known price under a finite budget",
     "policy_denied": "{label} request blocked by project cost policy",
+    "multi_credit_disabled": "{label} multi-credit operations are disabled by project policy",
+    "paid_transcript_disabled": "{label} paid AI transcription is disabled by project policy",
+    "upstream_cache_disabled": "{label} upstream cache reads are disabled by project policy",
+    "max_credits_per_call_exceeded": "{label} request exceeds project per-call credit cap",
+    "unbounded_paid_transcript": "{label} long AI transcription has no enforceable credit ceiling",
+    "url_multiplier_bypass_denied": "{label} rejected cost-multiplier parameters inside target URL",
     "team_pool_mapping_required": "{label} shared credentials require an explicit team pool",
     "route_suspended": "{label} route is suspended after an observed overcharge",
     "api_key_credit_limit_exceeded": "{label} API key credit limit exceeded{http}",
@@ -483,6 +500,31 @@ def provider_of_error(error: BaseException, *, fallback: str | None = None) -> s
     return next((v for v in cands if isinstance(v, str) and _PROVIDER_SLUG_RE.fullmatch(v)), None)
 
 
+_SPECIFIC_POLICY_REASONS: Final[frozenset[str]] = frozenset(
+    {
+        "multi_credit_disabled",
+        "paid_transcript_disabled",
+        "upstream_cache_disabled",
+        "max_credits_per_call_exceeded",
+        "unbounded_paid_transcript",
+        "url_multiplier_bypass_denied",
+    }
+)
+
+
+def _specific_policy_reason(error: BaseException, provider_error: object) -> str | None:
+    sources: list[object] = [getattr(error, "reasons", None)]
+    details = getattr(provider_error, "details", None)
+    if isinstance(details, dict):
+        sources.append(details.get("reasons"))
+    for raw in sources:
+        if isinstance(raw, (list, tuple)):
+            for item in raw:
+                if isinstance(item, str) and item in _SPECIFIC_POLICY_REASONS:
+                    return item
+    return None
+
+
 def error_type_of(error: BaseException) -> str:
     """Return a low-cardinality ``error.type`` for a failure.
 
@@ -499,6 +541,10 @@ def error_type_of(error: BaseException) -> str:
     provider_error = getattr(error, "error", None)
     code = getattr(provider_error, "code", None)
     if isinstance(code, str) and code:
+        if code == "policy_denied":
+            specific = _specific_policy_reason(error, provider_error)
+            if specific is not None:
+                return specific
         return code
     if isinstance(fc := getattr(getattr(error, "failure", None), "code", None), str) and fc in ok:
         return fc
@@ -922,7 +968,15 @@ class OtelObservability:
                     _ROOT_SPAN.reset(token)
 
     def annotate_root(self, attributes: Mapping[str, object]) -> None:
-        if attributes.get(TraceAttribute.PROVIDER) == ProviderName.SCRAPECREATORS.value:
+        routing_providers = attributes.get(TraceAttribute.ROUTING_PROVIDERS)
+        sc_in_routing = isinstance(routing_providers, (list, tuple)) and (
+            ProviderName.SCRAPECREATORS.value in routing_providers
+        )
+        if (
+            attributes.get(TraceAttribute.PROVIDER) == ProviderName.SCRAPECREATORS.value
+            or attributes.get(TraceAttribute.CAPTURE_PAYLOAD) is False
+            or sc_in_routing
+        ):
             suppress_payload_capture()
         root = _ROOT_SPAN.get()
         if root is not None:

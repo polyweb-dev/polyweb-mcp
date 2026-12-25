@@ -46,6 +46,8 @@ export function headlineDetail(summary: UsageSummary, providers: number, metric:
   if (metric !== "cost") parts.push(`${formatMetric(summary.costUsd, "cost")} spent`)
   if (metric === "cost" && summary.costEstimated) parts.push("partly estimated from catalog prices")
   if (metric === "cost" && summary.unpricedCalls > 0) parts.push(`${count(summary.unpricedCalls, "call")} without a known price`)
+  if (summary.retryCount > 0) parts.push(`${summary.retryCount.toLocaleString("en-US")} ${summary.retryCount === 1 ? "retry" : "retries"}`)
+  if (summary.pendingMetering.count > 0) parts.push(`${summary.pendingMetering.count.toLocaleString("en-US")} pending metering`)
   return parts.join(", ")
 }
 

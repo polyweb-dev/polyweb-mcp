@@ -338,6 +338,8 @@ class CacheTimeBucket(_CacheBaseModel):
     bypasses: int = Field(default=0, ge=0)
     hit_rate: float = Field(default=0.0, ge=0.0, le=1.0)
     savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    local_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    upstream_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
 
 
 class HotQueryStat(_CacheBaseModel):
@@ -360,10 +362,16 @@ class CacheMetricsSnapshot(_CacheBaseModel):
     total_bypasses: int = Field(default=0, ge=0)
     hit_rate: float = Field(default=0.0, ge=0.0, le=1.0)
     hits_by_tier: dict[str, int] = Field(default_factory=dict)
+    local_hits: int = Field(default=0, ge=0)
+    upstream_hits: int = Field(default=0, ge=0)
     bypasses_by_reason: dict[str, int] = Field(default_factory=dict)
     estimated_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    local_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    upstream_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
     quota_calls_avoided: int = Field(default=0, ge=0)
     avg_hit_latency_ms: float = Field(default=0.0, ge=0.0)
+    avg_local_hit_latency_ms: float = Field(default=0.0, ge=0.0)
+    avg_upstream_hit_latency_ms: float = Field(default=0.0, ge=0.0)
     avg_miss_latency_ms: float = Field(default=0.0, ge=0.0)
     avg_passthrough_ms: float = Field(default=0.0, ge=0.0)
     speedup_factor: float | None = Field(default=None, ge=0.0)

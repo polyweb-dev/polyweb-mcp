@@ -9,10 +9,14 @@ export {
 } from "./model/usageTotalsView"
 export type { UsageAmountColumn, UsageAmounts } from "./model/usageTotalsView"
 export type {
+  PendingMeteringSummary,
   ProjectUsage,
   ProjectUsageEntry,
   ProjectUsageTotal,
   UsageFigures,
+  UsageOperationRollup,
+  UsageProviderRollup,
+  UsageRollupMeta,
   UsageSummary,
   UsageTimeBucket,
   UsageUnitAmount,

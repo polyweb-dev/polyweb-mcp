@@ -43,6 +43,7 @@ from polyweb.infrastructure.secrets import ProviderName
 from polyweb.models import usage as um
 from polyweb.models.contracts import (
     ContractModel,
+    CostSource,
     FetchRequest,
     FetchResponse,
     HealthStatus,
@@ -81,6 +82,7 @@ from polyweb.persistence.fast_capacity import (
     settle_success_sync,
 )
 from polyweb.persistence.limit_repository import LimitRepository
+from polyweb.persistence.settlement import pending_metering_for_project
 from polyweb.persistence.sqlite_fast import is_unpatched_method
 from polyweb.persistence.storage import (
     LegacyUsageTotal,
@@ -367,6 +369,12 @@ def _estimated_gap_event(response: SearchResponse | FetchResponse) -> UsageEvent
         UsageOperation.SEARCH if isinstance(response, SearchResponse) else UsageOperation.FETCH
     )
     unit_kind, display_unit = _gap_unit(gap.get("currency"))
+    metadata: dict[str, Any] = {"estimated": True, "metering_gap": True}
+    if response.provider == ProviderName.SCRAPECREATORS.value and gap.get("reason") in {
+        "missing-credits-charged",
+        "malformed-credits-charged",
+    }:
+        metadata["pending_settlement"] = True
     return UsageEvent(
         provider=response.provider,
         operation=operation,
@@ -374,7 +382,7 @@ def _estimated_gap_event(response: SearchResponse | FetchResponse) -> UsageEvent
         unit_kind=unit_kind,
         display_unit=display_unit,
         observed_at=_response_instant(response),
-        metadata={"estimated": True, "metering_gap": True},
+        metadata=metadata,
     )
 
 
@@ -488,10 +496,30 @@ def _attach_response_usage[ResponseT: SearchResponse | FetchResponse](
     return response if usage is None else response.model_copy(update={"usage": usage})
 
 
-def _annotate_leg_cost(req: SearchRequest | FetchRequest | None, cost: UsageCost | None) -> None:
+def _annotate_leg_cost(
+    req: SearchRequest | FetchRequest | None,
+    cost: UsageCost | None,
+    usage: UsageEvent | None = None,
+) -> None:
+    if req and (getattr(req, "fanout", False) or req.routing.mode.value == "fanout"):
+        return
     ta = TraceAttribute
-    if cost and not (req and (getattr(req, "fanout", False) or req.routing.mode.value == "fanout")):
-        current_observability().annotate_root({ta.BILLED: cost.usd > 0, ta.COST_USD: str(cost.usd)})
+    if usage is not None and usage.metadata.get("pending_settlement") is True:
+        current_observability().annotate_root({ta.PENDING_METERING: True})
+        return
+    attrs: dict[str, object] = {}
+    if cost is not None:
+        attrs[ta.BILLED] = cost.usd > 0
+        attrs[ta.COST_USD] = str(cost.usd)
+        attrs[ta.COST_ESTIMATED] = cost.source is CostSource.ESTIMATED
+    if usage is not None:
+        attrs[ta.NATIVE_UNITS] = str(usage.units)
+        if usage.unit_kind is not None:
+            attrs[ta.UNIT_KIND] = usage.unit_kind.value
+        if cost is None and usage.unit_kind is UnitKind.CREDIT:
+            attrs[ta.BILLED] = usage.units > 0
+    if attrs:
+        current_observability().annotate_root(attrs)
 
 
 async def record_response_telemetry(
@@ -538,7 +566,7 @@ async def record_response_telemetry(
                 update={"latency_ms": latency_ms, "status": status, "metadata": metadata}
             )
             cost = _priced_usage(measured, auth_mode, limits=limits)
-            _annotate_leg_cost(request, cost)
+            _annotate_leg_cost(request, cost, measured)
             await repository.record_usage(
                 measured,
                 attribution=attribution,
@@ -1680,7 +1708,7 @@ def _build_usage_write_spec(
         )
         if measured is None:
             return None
-        _annotate_leg_cost(request, cost)
+        _annotate_leg_cost(request, cost, measured)
         return UsageWriteSpec(
             event=measured,
             attribution=attribution,
@@ -2685,10 +2713,21 @@ async def _project_usage_rows(
     since: datetime | None = None,
     until: datetime | None = None,
     provider: str | None = None,
-) -> tuple[list[UsageTotal | LegacyUsageTotal], list[UsageAnalyticsRow], list[UsageEvent]]:
+) -> tuple[
+    list[UsageTotal | LegacyUsageTotal],
+    list[UsageAnalyticsRow],
+    list[UsageEvent],
+    dict[tuple[str, UsageOperation], int],
+    dict[tuple[str, UsageOperation], um.PendingMeteringSummary],
+]:
+    retries: dict[tuple[str, UsageOperation], int] = {}
     try:
         totals, rows = await repository.project_usage_window_data(
-            project_id=project_id, since=since, until=until, provider=provider
+            project_id=project_id,
+            since=since,
+            until=until,
+            provider=provider,
+            retries=retries,
         )
         recent = await repository.recent_project_usage(
             project_id=project_id,
@@ -2697,10 +2736,18 @@ async def _project_usage_rows(
             until=until,
             provider=provider,
         )
+        async with repository.session() as session:
+            pending = await pending_metering_for_project(
+                session,
+                project_id=project_id,
+                since=since,
+                until=until,
+                provider=provider,
+            )
     except Exception as error:
         logger.warning("project usage reads could not be collected")
         raise ControlStorageUnavailable("project usage is unavailable") from error
-    return totals, rows, recent
+    return totals, rows, recent, retries, pending
 
 
 async def collect_project_usage(
@@ -2718,7 +2765,7 @@ async def collect_project_usage(
     await _require_usage_read(repository, actor, project_id)
     window_start, window_end = um.resolve_usage_window(window, now or datetime.now(UTC))
     clean_provider = provider.strip() or None if provider is not None else None
-    totals, analytics_rows, recent = await _project_usage_rows(
+    totals, analytics_rows, recent, retries, pending = await _project_usage_rows(
         repository,
         project_id=project_id,
         recent_limit=recent_limit,
@@ -2727,7 +2774,12 @@ async def collect_project_usage(
         provider=clean_provider,
     )
     rollups = build_usage_analytics(
-        analytics_rows, window=window, window_start=window_start, window_end=window_end
+        analytics_rows,
+        window=window,
+        window_start=window_start,
+        window_end=window_end,
+        retry_counts=retries,
+        pending_metering=pending,
     )
     return ProjectUsageResponse(
         project_id=project_id,

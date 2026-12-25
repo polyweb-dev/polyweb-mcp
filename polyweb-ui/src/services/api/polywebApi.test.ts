@@ -127,9 +127,16 @@ describe("PolywebApiService (live HTTP)", () => {
     }
   )
 
-  it("fetchDoc() POSTs the exact BackendFetchRequest to relative /fetch", async () => {
+  it("fetchDoc() POSTs the exact BackendFetchRequest to relative /fetch and returns X-Trace-Id", async () => {
     const wire = fetchResponseFixture()
-    const stub = installFetchStub(() => ok(wire))
+    const traceId = "b".repeat(32)
+    const stub = installFetchStub(
+      () =>
+        new Response(JSON.stringify(wire), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "X-Trace-Id": traceId },
+        })
+    )
 
     const body = {
       url: "https://example.com/doc",
@@ -142,7 +149,7 @@ describe("PolywebApiService (live HTTP)", () => {
     expect(stub.requests[0].url).toBe("/fetch")
     expect(stub.requests[0].method).toBe("POST")
     expect(stub.requests[0].body).toEqual(body)
-    expect(result).toEqual(wire)
+    expect(result).toEqual({ body: wire, traceId })
   })
 
   it("listProviders() GETs relative /api/v1/providers with no body", async () => {

@@ -17,6 +17,13 @@ const PROVIDER_KEYS_PATH = "/account/keys"
  */
 export function errorFixLinks(error: string, projectId: string): FixLink[] {
   const providers = { label: "Review providers", to: `/p/${projectId}/providers` }
+  const settings = { label: "Project settings", to: `/p/${projectId}/settings?tab=scrapecreators` }
+  if (/team pool/i.test(error)) {
+    return [{ label: "Provider keys", to: PROVIDER_KEYS_PATH }]
+  }
+  if (/Project Settings|multi-credit|paid AI transcription|upstream freshness cache|per-call cap|policy_denied/i.test(error)) {
+    return [settings]
+  }
   if (/quota|credits?\b|insufficient|balance|exhausted|spend cap|\b402\b/i.test(error)) {
     return [{ label: "Check balances", to: QUOTAS_PATH }, { label: "Provider keys", to: PROVIDER_KEYS_PATH }]
   }
@@ -44,5 +51,6 @@ export function canOpenFixLink(
   const system = SYSTEM_LINK_PERMISSIONS[link.to]
   if (system !== undefined) return system.some((permission) => hasPermission(access.system, permission))
   if (link.to.endsWith("/providers")) return hasPermission(access.project, PROJECT_PERMISSIONS.providersRead)
+  if (link.to.includes("/settings")) return hasPermission(access.project, PROJECT_PERMISSIONS.settingsWrite)
   return true
 }

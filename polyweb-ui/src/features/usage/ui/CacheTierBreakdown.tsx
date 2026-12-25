@@ -2,7 +2,7 @@ import { cn } from "cn"
 import { formatBackendLabel, formatPercent, formatRetrievalModeLabel, type CacheMetricsSnapshot } from "@/domains/cache"
 import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
 
-const HIT_TIERS = ["exact", "hybrid", "semantic", "bm25", "url"] as const
+const HIT_TIERS = ["exact", "hybrid", "semantic", "bm25", "url", "upstream"] as const
 
 /** Compact ranked retrieval tier and query reuse list paired beside the hero timeline. */
 export function CacheTierBreakdown({ metrics }: { metrics: CacheMetricsSnapshot }) {
@@ -11,9 +11,12 @@ export function CacheTierBreakdown({ metrics }: { metrics: CacheMetricsSnapshot 
     { key: "miss", count: metrics.totalMisses, isHit: false },
   ].filter((row) => row.count > 0).sort((a, b) => b.count - a.count)
   const total = Math.max(1, ranked.reduce((sum, row) => sum + row.count, 0))
+  const upstreamHits = metrics.upstreamHits ?? (metrics.hitsByTier.upstream ?? 0)
+  const localHits = metrics.localHits ?? Math.max(0, metrics.totalHits - upstreamHits)
   const reuseRows: ReadonlyArray<readonly [string, string]> = [
     ["Repeat-query share", formatPercent(metrics.headHitShare, 0)],
     ["Single-hit tail", formatPercent(metrics.oneHitTailRatio, 0)],
+    ...(upstreamHits > 0 ? [["Local vs upstream hits", `${localHits.toLocaleString("en-US")} / ${upstreamHits.toLocaleString("en-US")}`] as const] : []),
     ...(metrics.totalBypasses > 0 ? [["Bypassed", metrics.totalBypasses.toLocaleString("en-US")] as const] : []),
   ]
 
