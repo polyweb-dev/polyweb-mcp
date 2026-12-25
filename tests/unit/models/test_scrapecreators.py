@@ -39,6 +39,7 @@ from polyweb.models.scrapecreators import (
 )
 from polyweb.models.scrapecreators.descriptor import FamilyBuilder, PricingSpec
 from polyweb.models.scrapecreators.inventory import _build_indexes
+from polyweb.services.provider_options_catalog import describe_provider_options
 
 
 def _synthetic_openapi_from_inventory() -> dict[str, Any]:
@@ -784,15 +785,21 @@ def test_rest_and_mcp_schema_parity_compactness_and_existing_provider_invariance
     sc_schema_names = [name for name in schemas if "ScrapeCreators" in name]
     assert sc_schema_names == ["ScrapeCreatorsFetchOptions", "ScrapeCreatorsSearchOptions"]
 
-    # REST vs MCP parity for Search/Fetch providerOptions.scrapecreators.
+    # MCP advertises compact options and exposes full strict fields via discovery.
     for tool_name, rest_opt_schema in (
         ("search", schemas["ScrapeCreatorsSearchOptions"]),
         ("fetch", schemas["ScrapeCreatorsFetchOptions"]),
     ):
         mcp_schema = mcp_tools[tool_name]
         assert "$ref" not in json.dumps(mcp_schema)
-        mcp_po = mcp_schema["properties"]["request"]["properties"]["providerOptions"]["anyOf"][0]
-        mcp_sc = mcp_po["properties"]["scrapecreators"]["anyOf"][0]
+        mcp_po = mcp_schema["properties"]["request"]["properties"]["providerOptions"]
+        assert mcp_po["type"] == "object"
+        assert "properties" not in mcp_po
+        assert "scrapecreators" in mcp_po["description"]
+        assert "describe_provider_options" in mcp_po["description"]
+        mcp_sc = describe_provider_options(tool_name, provider="scrapecreators", surface="mcp")[
+            "schema"
+        ]
         assert mcp_sc["additionalProperties"] is False
         assert rest_opt_schema["additionalProperties"] is False
         assert set(mcp_sc["properties"]) == set(rest_opt_schema["properties"])
