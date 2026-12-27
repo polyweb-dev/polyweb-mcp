@@ -34,7 +34,7 @@ export function ProviderOrderRows(props: {
     <div className="fs-panel relative min-w-0 overflow-x-auto" onDragLeave={drag.leaveList}>
       <table aria-label={`${operation === "search" ? "Search" : "Fetch"} provider order`} className="fs-table table-fixed min-w-[1080px]">
         <colgroup>
-          <col className="w-[144px]" /><col className="w-[240px]" /><col />
+          <col className="w-[144px]" /><col className="w-[272px]" /><col />
           <col className="w-[144px]" /><col className="w-[144px]" />
           {showOperation && <col className="w-[96px]" />}<col className="w-[44px]" />
         </colgroup>

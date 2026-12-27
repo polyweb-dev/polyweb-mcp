@@ -37,10 +37,10 @@ from polyweb.services.settlement import UntrustworthyEvidenceError, validate_rec
 FIXED_AT = datetime(2026, 6, 15, 12, 0, 0, tzinfo=UTC)
 
 
-def test_scrapecreators_remains_disabled_by_default() -> None:
+def test_scrapecreators_defaults_globally_enabled() -> None:
     cfg = get_provider_configs()[ProviderName.SCRAPECREATORS]
-    assert cfg.enabled is False
-    assert cfg.enable_mask == 6
+    assert cfg.enabled is True
+    assert cfg.enable_mask == 7
 
 
 def test_execution_settings_validate_scrapecreators_controls() -> None:

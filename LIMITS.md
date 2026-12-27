@@ -412,7 +412,7 @@ you:
 
 ---
 
-## 8b. ScrapeCreators (`api.scrapecreators.com`, `x-api-key`, prepaid credits — staged default-off)
+## 8b. ScrapeCreators (`api.scrapecreators.com`, `x-api-key`, prepaid credits)
 
 ### Concurrency & rate limits (no RPM cap; soft concurrency ceiling)
 - **No per-minute rate limit** published; vendor enforces a soft concurrency ceiling of **≤ 500 concurrent requests** per team.
@@ -445,7 +445,7 @@ you:
   - Durable per-attempt settlement (`dispatch_settlements`) settles `credits_charged` exactly once inside its originating window, retains uncertain post-send/billing-gap reservations as `pending` across restarts until reconciled with trustworthy evidence (`vendor_receipt` or `vendor_refund_confirmed`, rejecting balance/count heuristics), and automatically suspends a route (`provider_route_suspensions`) if observed `credits_charged` exceeds the pre-dispatch ceiling.
 
 ### Keyless vs keyed
-- **Keyed only** (`x-api-key` required; no keyless tier). Installation ships disabled by default (`enable_mask=6`).
+- **Keyed only** (`x-api-key` required; no keyless tier). Globally enabled by default (`enable_mask=7`; can be globally disabled via `enable_mask=6`).
 
 ### Sources
 - https://docs.scrapecreators.com/openapi.json (pinned 2026-12-20, SHA-256 `15a3d0c99b0573b8dcf04fa7c2b149f7fdf1a6fb5491902643192d3302469e53`)
@@ -474,7 +474,7 @@ scrapecreators:
 | Tavily | 100 dev / 1k prod RPM | same bucket (extract) | credits | 1k/mo | 1–2 credits/req ($0.008/cr) | 1–2/5 URLs | **yes** (search+extract, `X-Tavily-Access-Mode`) | stop-till-reset (free) / PAYGO (paid) |
 | Parallel | 600/min | 600/min separate | USD per request | $5/mo (~5k Turbo) + signup ~$80 | $1 Turbo / $5 Basic+Adv | $1/1k URLs | **yes** (Search MCP fast-mode) | bill card (no cap doc'd) |
 | You.com | 10 rps | 10 rps (`/contents`) | USD per call/page | $100 once + 100/day search | $5 | $1/1k live pages | daily-quota MCP profile only | 429 + analytics |
-| ScrapeCreators | ≤ 499 conc. (default 16) | same authority pool | prepaid non-expiring credits | 100 one-time signup (no recurring refill) | $1.88 Freelance / $0.994 Business (1 cr std; up to 25 cr multipliers) | $1.88 Freelance / $0.994 Business (1 cr std; 10/15/26 cr multipliers) | **no** (key required; default-off `enable_mask=6`) | 402 per-key vs team + 429 cooldown |
+| ScrapeCreators | ≤ 499 conc. (default 16) | same authority pool | prepaid non-expiring credits | 100 one-time signup (no recurring refill) | $1.88 Freelance / $0.994 Business (1 cr std; up to 25 cr multipliers) | $1.88 Freelance / $0.994 Business (1 cr std; 10/15/26 cr multipliers) | **no** (key required; `enable_mask=7` default) | 402 per-key vs team + 429 cooldown |
 
 Key design consequences:
 1. **Rate and budget need separate knobs.** Free/keyless-only dimensions: Keenable keyless (rate-only, `budget: null`), Tinyfish search/fetch (`budget: null`, rate-only), Tavily keyless (rate-only, unpublished cap), Parallel Search MCP keyless (rate-only fast-mode), You.com 100/day (rate/daily-quota, no spend).

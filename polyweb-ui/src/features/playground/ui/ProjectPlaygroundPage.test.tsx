@@ -399,3 +399,27 @@ describe("ProjectPlaygroundPage View details", () => {
     expect(traceReads(fetchStub)).toHaveLength(0)
   })
 })
+
+describe("ProjectPlaygroundPage system-disabled pooled provider notice", () => {
+  it("explains when a pooled provider is globally disabled and omits it from the picker", async () => {
+    stub((req) => {
+      if (req.method === "GET" && req.url.endsWith("/routing/order")) {
+        return ok(orderFixture(["scrapecreators", "brave"], ["scrapecreators"]))
+      }
+      if (req.url === projectProvidersUrl()) {
+        return ok(
+          projectProvidersFixture(PLAYGROUND_PROJECT_ID, [
+            { ...projectProviderType("scrapecreators", []), kill_switch: true, system_enabled_operations: [] },
+            projectProviderType("brave", ["search"]),
+          ])
+        )
+      }
+      return null
+    })
+    render(<PlaygroundHarness />)
+
+    const notice = await screen.findByTestId("playground-system-disabled-notice")
+    expect(notice).toHaveTextContent("ScrapeCreators is turned off in Provider catalog and hidden from the provider picker.")
+    await expectPicker("playground-search-provider", ["Auto", "All providers", "Brave Search"])
+  })
+})

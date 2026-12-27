@@ -15,7 +15,7 @@ from polyweb.adapters._scrapecreators_fetch_dispatch import (
     build_scrapecreators_fetch_request,
     override_scrapecreators_cache_max_age,
 )
-from polyweb.configuration.provider_config import PROVIDER_DEFAULT_ENABLE_MASKS
+from polyweb.configuration.provider_config import default_enable_mask
 from polyweb.models.cache import (
     CacheEventRecord,
     CacheHitTier,
@@ -109,9 +109,9 @@ def _sc_search(
     )
 
 
-def test_scrapecreators_dispatch_remains_disabled_by_default() -> None:
-    """Global bit remains OFF (enable_mask=6) until staged release gates pass."""
-    assert PROVIDER_DEFAULT_ENABLE_MASKS[ProviderName.SCRAPECREATORS] == 6
+def test_scrapecreators_defaults_globally_enabled() -> None:
+    """ScrapeCreators defaults to ALL_BITS (7); keyed-only so 0 traffic until bound."""
+    assert default_enable_mask(ProviderName.SCRAPECREATORS) == 7
 
 
 # ------------------------------------------- Parent Freshness Algorithm & 34-Route Support Matrix

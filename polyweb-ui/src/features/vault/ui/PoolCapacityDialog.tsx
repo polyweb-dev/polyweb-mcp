@@ -16,8 +16,10 @@ import { Select } from "@/shared/ui/select"
 import { TextField } from "@/shared/ui/TextField"
 import { Switch } from "@/shared/ui/Switch"
 import { capacitySubmitLabel } from "../model/capacityKeys"
+import { useCatalogDisabledProviders } from "../model/useCatalogDisabledProviders"
 import { PoolBudgetFields } from "./PoolBudgetFields"
 import { projectPlaceholder } from "./projectPicker"
+import { SystemDisabledWarning } from "./SystemDisabledWarning"
 
 const operations: readonly PoolOperation[] = ["search", "fetch"]
 const operationName = (operation: PoolOperation) => operation === "search" ? "Search" : "Fetch"
@@ -366,6 +368,7 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<PoolOperation | null>(null)
+  const { disabledProviders, canEditSystem } = useCatalogDisabledProviders()
   const project = eligible.find((entry) => entry.id === projectId)
   const name = poolName(label, project)
   const operationRates: Record<PoolOperation, string> = { search: searchRate, fetch: fetchRate }
@@ -404,6 +407,9 @@ export function PoolCapacityDialog({ item, pool, projects, project: fixedProject
     <>
       <Modal isOpen onClose={onClose} title={<ProviderDialogTitle providerId={providerIdentity(item.provider_type).id} title={poolDialogTitle(titleMode(pool, fixedProject), providerTypeName(item.provider_type))} />} maxWidth="lg">
         <form onSubmit={submit} className="space-y-4">
+          {!pool && disabledProviders.has(item.provider_type) && (
+            <SystemDisabledWarning provider={item.provider_type} canEditSystem={canEditSystem} />
+          )}
           {poolProject(pool, projects, fixedProject)}
           {renderProjectFields({ pool, fixedProject, eligible, projectId, keyLabel: item.label, keyFields: newKey?.fields,
             onProjectChange: (value) => { setProjectId(value); setLabel("") } })}

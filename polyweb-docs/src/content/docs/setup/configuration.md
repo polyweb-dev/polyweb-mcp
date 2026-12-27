@@ -134,7 +134,7 @@ Docker forces `POLYWEB_DB` and `POLYWEB_ENCRYPTION_KEY_FILE`, so changing them i
 
 Traces contain query text and fetched content, and they stay in the database until you delete them.
 
-An override looks like this. Valid provider names are `exa`, `firecrawl`, `tavily`, `parallel`, `scrapecreators`, `serper`, `you`, `brave`, `keenable`, and `tinyfish`. A lower `priority` is preferred. ScrapeCreators ships disabled by default (`enable_mask=6`) for staged release.
+An override looks like this. Valid provider names are `exa`, `firecrawl`, `tavily`, `parallel`, `scrapecreators`, `serper`, `you`, `brave`, `keenable`, and `tinyfish`. A lower `priority` is preferred.
 
 ```dotenv
 POLYWEB_PROVIDER_CONFIG_OVERRIDES={"exa": {"priority": 10, "reset_schedule": "monthly"}, "tavily": {"enabled": false}}

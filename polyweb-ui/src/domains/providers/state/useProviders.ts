@@ -8,3 +8,7 @@ export function useProviders(): ProvidersValue {
   if (!value) throw new Error("useProviders must be used within a ProvidersProvider");
   return value;
 }
+
+export function useProvidersOptional(): ProvidersValue | undefined {
+  return useContext(ProvidersContext);
+}

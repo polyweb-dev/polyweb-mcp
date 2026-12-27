@@ -87,7 +87,7 @@ export function providerStatus(
     serper: 9,
     scrapecreators: 10,
   }
-  const defaultEnableMask = backendId === "scrapecreators" ? 6 : 7
+  const defaultEnableMask = 7
   const defaultSupportMask = CANONICAL_SUPPORT_MASKS[backendId] ?? 7
   const enableMask = overrides.enable_mask ?? defaultEnableMask
   const supportMask = overrides.support_mask ?? defaultSupportMask

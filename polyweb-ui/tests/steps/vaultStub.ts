@@ -157,12 +157,27 @@ function projectPool(pool: Pool, bridge: Bridge): Body {
   }
 }
 
+const STUB_PROVIDER_NAMES: Readonly<Record<string, string>> = {
+  brave: "Brave Search",
+  exa: "Exa",
+  firecrawl: "Firecrawl",
+  keenable: "Keenable",
+  parallel: "Parallel",
+  scrapecreators: "ScrapeCreators",
+  serper: "Serper",
+  tavily: "Tavily",
+  tinyfish: "Tinyfish",
+  you: "You.com",
+}
+
 function orderFor(project: string, operation: Operation): Body {
   const selected = pools.filter((pool) => pool.project_id === project && pool.operations.includes(operation))
   const rows = [
     ...selected.map((pool) => ({
-      provider: pool.provider_type, name: pool.provider_type === "brave" ? "Brave Search" : pool.provider_type,
-      call_cost_usd: "0.005", keyless: false,
+      provider: pool.provider_type,
+      name: STUB_PROVIDER_NAMES[pool.provider_type] ?? pool.provider_type,
+      call_cost_usd: "0.005",
+      keyless: false,
     })),
     { provider: "keenable", name: "Keenable", call_cost_usd: "0", keyless: true },
   ]

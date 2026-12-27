@@ -16,8 +16,10 @@ import { Switch } from "@/shared/ui/Switch"
 import { BalanceNotSaved } from "./BalanceNotSaved"
 import { BalanceOption } from "./BalanceOption"
 import { createBalanceKey, initialAuthMode, keyStepRules } from "../model/capacityKeys"
+import { useCatalogDisabledProviders } from "../model/useCatalogDisabledProviders"
 import { KeyFormFields } from "./KeyFormFields"
 import { keySaveError } from "./keySaveError"
+import { SystemDisabledWarning } from "./SystemDisabledWarning"
 import { VaultOAuthDialog } from "./VaultOAuthDialog"
 
 type Mode = "add" | "settings" | "rotate"
@@ -134,6 +136,11 @@ function renderProviderField(mode: Mode, provider: string, onSelect: (value: str
   )
 }
 
+function renderDisabledWarning(mode: Mode, provider: string, disabledProviders: ReadonlySet<string>, canEditSystem: boolean) {
+  if (mode !== "add" || !disabledProviders.has(provider)) return null
+  return <SystemDisabledWarning provider={provider} canEditSystem={canEditSystem} />
+}
+
 function renderAdvancedFields({
   mode, capacity, setCapacity, windowSeconds, setWindowSeconds,
   overcommit, setOvercommit, contention, setContention, submitted,
@@ -190,6 +197,7 @@ export function KeyDialog({ mode, item, provider: preset, onClose, onSaved }: {
   const [connectBalance, setConnectBalance] = useState(true)
   const [balanceKey, setBalanceKey] = useState<VaultKey>()
   const [balanceFailed, setBalanceFailed] = useState(false)
+  const { disabledProviders, canEditSystem } = useCatalogDisabledProviders()
   const authMode = keyStepRules(provider, auth).authMode
   const withBalance = offersBalance(mode, provider) && connectBalance
 
@@ -228,6 +236,7 @@ export function KeyDialog({ mode, item, provider: preset, onClose, onSaved }: {
       <form noValidate onSubmit={(event) => void save(event)} className="space-y-4">
         {mode === "rotate" && <p>Enter the new API key. Each project that uses this key switches to it at once</p>}
         {renderProviderField(mode, provider, selectProvider)}
+        {renderDisabledWarning(mode, provider, disabledProviders, canEditSystem)}
         <KeyFormFields idPrefix="vault" label={label} setLabel={setLabel} secret={secret} setSecret={setSecret}
           submitted={submitted} showLabel={mode !== "rotate"} showSecret={needsSecret(mode, authMode)}>
           {offersAuthChoice(mode, provider) && (

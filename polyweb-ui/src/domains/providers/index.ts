@@ -1,4 +1,5 @@
 export { toBackendId, toUiId } from "./api/idMapping";
+export { useProvidersOptional } from "./state/useProviders";
 export { PROVIDER_CATALOG, catalogNameOf, catalogEntryForId } from "./model/catalog";
 export type { StaticProviderMeta } from "./model/catalog";
 export { providerIdentity } from "./model/providerIdentity";

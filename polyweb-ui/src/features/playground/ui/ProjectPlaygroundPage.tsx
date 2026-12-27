@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react"
-import { PROJECT_PERMISSIONS, hasPermission, useProjectScope } from "@/domains/projects"
+import { PROJECT_PERMISSIONS, SYSTEM_PERMISSIONS, hasPermission, useProjectScope, useProjectsOptional } from "@/domains/projects"
 import { getProjectProviderView } from "@/domains/providers"
 import type { ProjectProvider } from "@/domains/providers"
 import { getProjectOrder } from "@/domains/routing"
@@ -34,6 +34,7 @@ interface ProjectPlaygroundPageProps {
  */
 export function ProjectPlaygroundPage({ accountId, renderTraceDetails }: ProjectPlaygroundPageProps) {
   const { projectId, accessState } = useProjectScope()
+  const { systemAccess } = useProjectsOptional()
   const access = accessState.status === "ready" ? accessState.data : null
   const canReadProviders = hasPermission(access, PROJECT_PERMISSIONS.providersRead)
   const canReadSettings = hasPermission(access, PROJECT_PERMISSIONS.settingsRead)
@@ -61,6 +62,7 @@ export function ProjectPlaygroundPage({ accountId, renderTraceDetails }: Project
       projectId,
       providers: view.status === "ready" && canReadProviders ? view.data.providers : NO_PROVIDERS,
       orderedProviders: view.status === "ready" && canReadProviders ? view.data.byOperation : undefined,
+      systemDisabledProviders: view.status === "ready" && canReadProviders ? view.data.systemDisabledByOperation : undefined,
       providersLoading: canReadProviders && view.status === "loading",
       providersReady: canReadProviders && view.status === "ready",
       providersError: canReadProviders && view.status === "error",
@@ -70,9 +72,10 @@ export function ProjectPlaygroundPage({ accountId, renderTraceDetails }: Project
       canSearch: hasPermission(access, PROJECT_PERMISSIONS.searchExecute),
       canFetch: hasPermission(access, PROJECT_PERMISSIONS.fetchExecute),
       canManageSettings: hasPermission(access, PROJECT_PERMISSIONS.settingsWrite),
+      canEditSystem: hasPermission(systemAccess, SYSTEM_PERMISSIONS.settingsWrite),
       scrapecreatorsPolicy,
     }),
-    [view, canReadProviders, access, projectId, scrapecreatorsPolicy]
+    [view, canReadProviders, access, systemAccess, projectId, scrapecreatorsPolicy]
   )
 
   return (

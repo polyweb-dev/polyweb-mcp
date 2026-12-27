@@ -274,12 +274,11 @@ async def test_get_providers_enumerates_canonical_status_contract(
         assert isinstance(item["support_mask"], int)
         assert 0 <= item["enable_mask"] <= 7
         assert 0 <= item["support_mask"] <= 7
-        expected_enable = 6 if item["provider_id"] == "scrapecreators" else 7
-        assert item["enable_mask"] == expected_enable
+        assert item["enable_mask"] == 7
         expected_support = 3 if item["provider_id"] == "brave" else 7
         assert item["support_mask"] == expected_support
         assert item["enabled"] is bool(item["enable_mask"] & item["support_mask"] & 1)
-        assert item["enabled"] is (item["provider_id"] != "scrapecreators")
+        assert item["enabled"] is True
         assert "priority" not in item
         assert isinstance(item["call_cost_usd"], dict)
         keyless_prices = item["keyless_call_cost_usd"]

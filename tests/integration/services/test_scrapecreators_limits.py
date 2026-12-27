@@ -113,10 +113,10 @@ async def test_prepaid_catalog_zero_vs_unknown_and_no_monthly_auto_refill(
     service = _sc_service(repository, clock=lambda: now)
     await service.initialize()
 
-    # Dispatch remains OFF by default (enable_mask=6)
+    # Default installation enablement is ON (enable_mask=7)
     default_cfg = get_provider_configs()[ProviderName.SCRAPECREATORS]
-    assert default_cfg.enabled is False
-    assert default_cfg.enable_mask == 6
+    assert default_cfg.enabled is True
+    assert default_cfg.enable_mask == 7
 
     # Before any balance observation: unknown (None), NOT 0 and NOT an assumed free balance
     view = await service.provider_view("scrapecreators")

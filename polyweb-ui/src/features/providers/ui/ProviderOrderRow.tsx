@@ -1,4 +1,6 @@
 import type { DragEvent, ReactNode } from "react"
+import { Link } from "react-router"
+import { cn } from "cn"
 import { providerCallCost, providerIdentity } from "@/domains/providers"
 import type { ProviderTypeView } from "@/domains/providers"
 import type { OrderOperation, OrderProvider } from "@/domains/routing"
@@ -37,20 +39,26 @@ export interface ProviderOrderRowProps {
   onDrop: (event: DragEvent) => void
 }
 
+function systemOffNote(canEditSystem: boolean | undefined) {
+  return <>Off in system.{canEditSystem && <Link className="block w-fit whitespace-nowrap text-[var(--signal)] underline" to="/system/providers">Turn on in System Providers</Link>}</>
+}
+
 /** Why this provider is not serving the operation, under its name. */
 function providerNote(props: ProviderOrderRowProps, enabled: boolean, opLabel: string) {
   const { provider, operation, canEditSystem } = props
+  const systemOff = Boolean(provider && (provider.killSwitch || !provider.systemEnabledOperations.includes(operation)))
   if (props.inOrder === false) {
     return <span className="block text-[12px] text-[var(--muted)]">
-      {props.poolOperations
-        ? <>Not in the {opLabel} order. Turn it on to add it to the end</>
-        : <>This project does not allow {opLabel} for it</>}
+      {systemOff
+        ? <>Not in the {opLabel} order. {systemOffNote(canEditSystem)}</>
+        : props.poolOperations
+          ? <>Not in the {opLabel} order. Turn it on to add it to the end</>
+          : <>This project does not allow {opLabel} for it</>}
     </span>
   }
   if (enabled) return null
-  const systemOff = provider && (provider.killSwitch || !provider.systemEnabledOperations.includes(operation))
   return <span className="block text-[12px] text-[var(--muted)]">
-    Off for {opLabel}. {systemOff ? <>Off in system. {canEditSystem && <a className="text-[var(--signal)] underline" href="/system/providers">Turn on in System Providers</a>}</>
+    Off for {opLabel}. {systemOff ? systemOffNote(canEditSystem)
       : provider ? "Not available for this project" : "Provider status is not available"}
   </span>
 }
@@ -70,11 +78,11 @@ function providerCell(props: ProviderOrderRowProps, enabled: boolean, disabled: 
   const { item, provider } = props
   return (
     <td>
-      <span className="flex items-center gap-2">
+      <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <ProviderBadge
           providerId={providerIdentity(item.provider).id}
           name={providerIdentity(item.provider).name}
-          className={disabled ? "text-[var(--muted)]" : undefined}
+          className={cn("shrink-0 whitespace-nowrap", disabled && "text-[var(--muted)]")}
           logoClassName={disabled ? "size-4 opacity-60" : "size-4"}
         />
         {item.keyless && <Tag>No key needed</Tag>}

@@ -5,7 +5,7 @@ description: Full 214-operation inventory, filters, cursors, credit schedules, d
 
 ScrapeCreators integrates into Polyweb through the existing `search` (`POST /search`, MCP `search`) and `fetch` (`POST /fetch`, MCP `fetch`) contracts—no new MCP tools, no new access bitmasks, and no hidden multi-call fanout.
 
-ScrapeCreators ships **globally disabled by default** (`enable_mask=6`, `SEARCH_BIT | FETCH_BIT` with `GLOBAL_BIT` off) so existing installations see zero routing or billing changes until an administrator verifies vault credentials, explicit team mappings, and project cost ceilings.
+ScrapeCreators is **globally enabled by default** (`enable_mask=7`, `ALL_BITS`, matching all nine other providers). Because ScrapeCreators has no keyless tier, existing installations still route zero traffic to it until an administrator adds a vault key and assigns a project pool. Administrators can globally disable it at any time (`enable_mask=6`) via **Settings → Administration → Provider catalog** or `PATCH /api/v1/providers/scrapecreators {"enabled": false}`.
 
 ## Pinned OpenAPI inventory summary
 
@@ -221,7 +221,7 @@ Only when `cache_mode="auto"`, `download_media=false`, `scrapecreators_upstream_
 
 ## Deployment settings, dev stack, and CI
 
-- **Default-off enablement:** `default_enable_mask(ProviderName.SCRAPECREATORS) == 6` (`SEARCH_BIT | FETCH_BIT`, global OFF). Never flip to enabled until vault keys, team mapping, and project ceilings are verified.
+- **Default enablement & kill switch:** `default_enable_mask(ProviderName.SCRAPECREATORS) == 7` (`ALL_BITS`, globally enabled by default; requires a vault key and assigned project pool before routing any traffic). Flip `{"enabled": false}` (`enable_mask=6`) at any time to halt all ScrapeCreators calls fail-closed.
 - **Concurrency:** `POLYWEB_SCRAPECREATORS_MAX_CONCURRENCY` (default `16`, authority ceiling `499`) enforces one authority-wide slot pool across Search, Fetch, health probes, balance syncs, and retries. Queue cancellation releases slots immediately.
 - **Dev stack safety:** `docker/dev/compose.yaml` blanks `POLYWEB_SCRAPECREATORS_API_KEY` and routes `api.scrapecreators.com` to `polyweb-provider-mock` (`scripts/linux/stack.sh dev up`). Never run automated proofs against `npd`/`pd` or real paid keys.
 - **Woodpecker CI workflows:** Full release verification runs `api-unit`, `api-integration`, `api-bdd`, `api-latency`, `provider-mock`, `formal-tla`, `ui-quality`, `ui-bdd`, `ui-bombadil` (Wave 1), followed by `code-quality-crap` (Wave 2).
@@ -230,12 +230,12 @@ Only when `cache_mode="auto"`, `download_media=false`, `scrapecreators_upstream_
 
 Advance one stage at a time and expand each risk axis independently:
 
-1. **Stage 0 — Install disabled (default):** Deploy with `enable_mask=6` (global OFF). Confirm existing providers route normally with zero regression and ScrapeCreators requests return `503` with `0` upstream calls.
+1. **Stage 0 — Install ready (no key/pool assigned, or optionally disabled with `enable_mask=6`):** Without a ScrapeCreators vault key and project pool (or while globally disabled with `enable_mask=6`), existing providers route normally with zero regression and ScrapeCreators requests return `503` with `0` upstream calls.
 2. **Stage 1 — Dev mock proof:** Verify REST, standalone local MCP, forwarded MCP, and desktop Playground/Quotas/Usage/Activity flows on the isolated `dev` stack against `polyweb-provider-mock` with fake keys (never paid calls).
 3. **Stage 2 — Pilot project with deterministic pins & 1-credit ceiling:**
    - Add ScrapeCreators key(s) in **Provider keys**, link shared keys to an explicit account-scoped team (`POST /api/v1/account/vault/teams`), and run **Refresh** (`GET /v1/account/credit-balance`) to confirm starting credits.
    - Keep pilot project at defaults (`scrapecreators_max_credits_per_call=1`, `scrapecreators_multi_credit_enabled=false`, `scrapecreators_upstream_cache_enabled=false`).
-   - Enable ScrapeCreators globally in **Settings → Administration → Provider catalog** (`PATCH /api/v1/providers/scrapecreators {"enabled": true}`, `enable_mask=7`) and bind only the pilot project.
+   - Verify ScrapeCreators is globally enabled in **Settings → Administration → Provider catalog** (`enable_mask=7`, the default) and bind only the pilot project.
    - Run pinned `routing: {"mode": "require", "providers": ["scrapecreators"], "allow_fallback": false}` 1-credit Search/Fetch calls.
    - **Reconciliation gate:** Confirm `0` unexplained credit debit (`initial - charged == remaining`), `0` duplicate settlements in `dispatch_settlements`, `0` secret/payload leakage in `trace_spans` or `get_result`, and `0` routing regressions on other providers.
 4. **Stage 3 — Independently expand eligible routes:** Only when needed for a project, raise `scrapecreators_multi_credit_enabled=true` and `scrapecreators_max_credits_per_call` (e.g., `10`, `15`, `25`, or `26`) in **Project → General → Settings** and re-verify settlement reconciliation.

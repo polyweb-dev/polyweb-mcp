@@ -55,9 +55,8 @@ def test_default_registry_covers_every_provider() -> None:
     registry = get_provider_configs()
 
     assert set(registry) == set(ProviderName)
-    for name, record in registry.items():
-        expected_enabled = name is not ProviderName.SCRAPECREATORS
-        assert record.enabled is expected_enabled
+    for record in registry.values():
+        assert record.enabled is True
         assert record.priority > 0
         assert set(record.free_tier_estimates) == set(UsageOperation)
         for units in record.free_tier_estimates.values():
@@ -137,8 +136,8 @@ def test_default_registry_usable_without_override(monkeypatch) -> None:
     assert ProviderConfigSettings().provider_config_overrides == {}
     registry = get_provider_configs()
     assert all(record.priority == 100 for record in registry.values())
-    for name, record in registry.items():
-        assert record.enabled is (name is not ProviderName.SCRAPECREATORS)
+    for record in registry.values():
+        assert record.enabled is True
 
 
 @pytest.mark.parametrize(
@@ -562,10 +561,10 @@ def test_default_masks_match_system_support_map() -> None:
         expected_enable = default_enable_mask(name)
         assert record.enable_mask == expected_enable
         assert record.support_mask == PROVIDER_SUPPORT_MASKS[name]
-        assert record.enabled is (name is not ProviderName.SCRAPECREATORS)
-    assert registry[ProviderName.SCRAPECREATORS].enable_mask == 6
-    assert registry[ProviderName.SCRAPECREATORS].allows(UsageOperation.SEARCH) is False
-    assert registry[ProviderName.SCRAPECREATORS].allows(UsageOperation.FETCH) is False
+        assert record.enabled is True
+    assert registry[ProviderName.SCRAPECREATORS].enable_mask == 7
+    assert registry[ProviderName.SCRAPECREATORS].allows(UsageOperation.SEARCH) is True
+    assert registry[ProviderName.SCRAPECREATORS].allows(UsageOperation.FETCH) is True
 
 
 def test_support_map_matches_adapter_capabilities() -> None:

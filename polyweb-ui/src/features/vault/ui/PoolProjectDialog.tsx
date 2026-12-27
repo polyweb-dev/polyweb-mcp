@@ -10,6 +10,8 @@ import { ProviderDialogTitle } from "@/shared/ui/ProviderDialogTitle"
 import { Select } from "@/shared/ui/select"
 import { TextField } from "@/shared/ui/TextField"
 import { projectPlaceholder } from "./projectPicker"
+import { useCatalogDisabledProviders } from "../model/useCatalogDisabledProviders"
+import { SystemDisabledWarning } from "./SystemDisabledWarning"
 
 /** Dialog title, project field label, and submit label of each mode. */
 const MODE_TEXT = {
@@ -36,6 +38,7 @@ export function PoolProjectDialog({ mode, item, pool, projects, onClose, onSaved
   const name = label || eligible.find((project) => project.id === projectId)?.name || ""
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const { disabledProviders, canEditSystem } = useCatalogDisabledProviders()
   async function save() {
     setPending(true)
     setError(null)
@@ -51,6 +54,9 @@ export function PoolProjectDialog({ mode, item, pool, projects, onClose, onSaved
   }
   return <Modal isOpen onClose={onClose} title={<ProviderDialogTitle providerId={providerIdentity(item.provider_type).id} title={text.title} />} maxWidth="md">
     <div className="space-y-4">
+      {disabledProviders.has(item.provider_type) && (
+        <SystemDisabledWarning provider={item.provider_type} canEditSystem={canEditSystem} />
+      )}
       <Field id="pool-target" label={text.projectLabel} hint="Only projects where you are the provider owner">
         <Select id="pool-target" value={projectId} onValueChange={(value) => { setProjectId(value); setLabel("") }}
           options={eligible.map((project) => ({ value: project.id, label: project.name }))} placeholder={projectPlaceholder(eligible.length)} />

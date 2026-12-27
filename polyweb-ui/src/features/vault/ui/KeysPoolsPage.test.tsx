@@ -748,4 +748,38 @@ describe("ScrapeCreators team mapping in KeysPoolsPage", () => {
     await user.click(screen.getByRole("button", { name: "Actions for SC Primary" }))
     expect(await screen.findByRole("button", { name: "Team mapping" })).toBeInTheDocument()
   })
+
+  it("shows Disabled by system tag on key rows and non-blocking warnings in Add/Share dialogs when globally off", async () => {
+    const { ProvidersContext } = await import("@/domains/providers/state/context")
+    api.listVaultKeys.mockResolvedValue([scKey])
+    api.listVaultProjects.mockResolvedValue([{ id: "proj-1", name: "Research", available_providers: ["scrapecreators"] }])
+    const user = userEvent.setup()
+    const catalog = {
+      providers: [{
+        id: "scrapecreators", name: "ScrapeCreators", description: "", baseUrl: "", authHeaderName: "",
+        capabilities: ["search", "fetch"], apiKey: "", enabled: false, enableMask: 6, supportMask: 7,
+        globalEnabled: false, searchEnabled: true, fetchEnabled: true, searchRate: "", fetchRate: "",
+        healthStatus: "healthy", latencyP95Ms: null, circuitBreaker: "closed", keySource: "configured",
+        quota: null,
+      }],
+      providersLoading: false, providersError: null, canReadControls: true, canEditControls: true,
+      refreshProviders: vi.fn(), ensureProvidersLoaded: vi.fn().mockResolvedValue(undefined),
+      toggleProvider: vi.fn(), toggleProviderSearch: vi.fn(), toggleProviderFetch: vi.fn(),
+      setCircuitBreaker: vi.fn(), testProviderConnection: vi.fn(),
+    } as never
+    renderPage(
+      <ProvidersContext.Provider value={catalog}>
+        <KeysPoolsPage canManageTeams />
+      </ProvidersContext.Provider>,
+    )
+    const row = (await screen.findByText("SC Primary")).closest("tr") as HTMLElement
+    expect(within(row).getByText("Disabled by system")).toBeInTheDocument()
+
+    await user.click(screen.getByRole("button", { name: "Actions for SC Primary" }))
+    await user.click(screen.getByRole("button", { name: "Share with a project" }))
+    const shareDialog = await screen.findByRole("dialog", { name: "Share ScrapeCreators key with a project" })
+    expect(within(shareDialog).getByText(/ScrapeCreators is disabled in Provider catalog/)).toBeInTheDocument()
+    expect(within(shareDialog).getByRole("link", { name: "Turn on in System Providers" })).toHaveAttribute("href", "/system/providers")
+    expect(within(shareDialog).getByRole("button", { name: "Share key" })).toBeEnabled()
+  })
 })

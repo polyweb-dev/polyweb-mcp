@@ -57,9 +57,9 @@ describe("useProviderStatus database authority", () => {
     expect(exa.enableMask).toBe(7)
     expect(exa.supportMask).toBe(7)
     const scrapecreators = providers.find((p) => p.id === "scrapecreators")!
-    expect(scrapecreators.enableMask).toBe(6)
+    expect(scrapecreators.enableMask).toBe(7)
     expect(scrapecreators.supportMask).toBe(7)
-    expect(scrapecreators.globalEnabled).toBe(false)
+    expect(scrapecreators.globalEnabled).toBe(true)
     expect(scrapecreators.searchEnabled).toBe(true)
     expect(scrapecreators.fetchEnabled).toBe(true)
   })
@@ -123,6 +123,7 @@ describe("useProviderStatus database authority", () => {
     const brave = harness.getState().find((p) => p.id === "brave")!
     expect(brave.enableMask).toBe(6)
     expect(brave.globalEnabled).toBe(false)
+    expect(harness.showToast).toHaveBeenCalledWith("Disabled Brave Search", "success")
     // Global OFF preserves the raw tool choices.
     expect(brave.searchEnabled).toBe(true)
     expect(brave.fetchEnabled).toBe(true)

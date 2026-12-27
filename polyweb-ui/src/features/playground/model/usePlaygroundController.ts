@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import type { FormEvent } from "react"
 import { providersForOperation } from "@/domains/providers"
-import type { ProjectProvider } from "@/domains/providers"
+import type { ProjectProvider, ProviderIdentity } from "@/domains/providers"
 import type { FetchResponse, SearchResponse, SearchResult } from "@/domains/execution"
 import { useProjectExecution } from "@/domains/execution/state/useProjectExecution"
 import type { CacheMode } from "@/shared/lib/cacheProvenance"
@@ -58,6 +58,7 @@ export interface PlaygroundScope {
   /** Project provider view; empty without `providers.read`. */
   providers: readonly ProjectProvider[]
   orderedProviders?: Record<PlaygroundMode, ProjectProvider[]>
+  systemDisabledProviders?: Record<PlaygroundMode, ProviderIdentity[]>
   providersLoading: boolean
   /** The provider view read settled successfully at least once. */
   providersReady: boolean
@@ -67,6 +68,7 @@ export interface PlaygroundScope {
   canSearch: boolean
   canFetch: boolean
   canManageSettings?: boolean
+  canEditSystem?: boolean
   scrapecreatorsPolicy?: ScrapeCreatorsPolicy
 }
 
@@ -79,6 +81,8 @@ export interface PlaygroundController {
   cacheMode: CacheMode
   projectId: string
   eligibleProviders: ProjectProvider[]
+  /** Pooled providers hidden from the active picker because they are disabled in Provider catalog. */
+  systemDisabledProviders: readonly ProviderIdentity[]
   /** Ready view with no provider that can run the active mode. */
   noProviderForMode: boolean
   providersError: boolean
@@ -86,6 +90,7 @@ export interface PlaygroundController {
   canSearch: boolean
   canFetch: boolean
   canManageSettings: boolean
+  canEditSystem: boolean
   hasSearchContent: boolean
   hasFetchContent: boolean
   activeSearch: SearchResponse | null
@@ -269,10 +274,12 @@ export function usePlaygroundController(scope: PlaygroundScope): PlaygroundContr
   return {
     ...fields,
     projectId: scope.projectId, eligibleProviders, selectedProviderId,
+    systemDisabledProviders: scope.systemDisabledProviders?.[fields.mode] ?? [],
     noProviderForMode: scope.providersReady && eligibleProviders.length === 0,
     providersError: scope.providersError, retryProviders: scope.retryProviders,
     canSearch: scope.canSearch, canFetch: scope.canFetch,
     canManageSettings: scope.canManageSettings ?? false,
+    canEditSystem: scope.canEditSystem ?? false,
     selectedResultForPreview: preview.selectedResultForPreview, copied: preview.copied,
     scDraft: sc.scDraft, scPolicy, scCost: sc.scCost, scSubmitBlocked: sc.scSubmitBlocked,
     setQuery: (value) => dispatch(setQueryAction(value)),

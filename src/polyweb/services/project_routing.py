@@ -22,6 +22,7 @@ from polyweb.models.project_routing import (
     StoredProjectOrder,
 )
 from polyweb.models.projects import DEFAULT_INSTALLATION_ACCOUNT_ID, PermissionAction
+from polyweb.models.provider_names import provider_display_name
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.bindings import ProjectBindingRow
 from polyweb.persistence.credentials import ProviderCredentialRow
@@ -39,13 +40,11 @@ from polyweb.services.control_access import (
     run_control_write,
 )
 from polyweb.services.control_errors import ResourceConflict
-from polyweb.services.pool_materializer import provider_enabled
 from polyweb.services.provider_bindings import provider_capability
 from polyweb.services.routing_order import call_cost_usd, merge_order, order_for
 
 NAMESPACE = "provider_order"
 _SEED_FLAG = "routing.orders_seeded"
-_NAMES = {"you": "You.com", "exa": "Exa"}
 
 
 class ProjectPoolOperations:
@@ -61,11 +60,7 @@ class ProjectPoolOperations:
             )
         for provider in await _keyless_members(session, project_id):
             operations[provider] = {CredentialOperation.SEARCH, CredentialOperation.FETCH}
-        return {
-            provider: frozenset(ops)
-            for provider, ops in operations.items()
-            if await provider_enabled(session, provider)
-        }
+        return {provider: frozenset(ops) for provider, ops in operations.items()}
 
 
 async def _keyless_members(session: AsyncSession, project_id: UUID) -> set[str]:
@@ -200,7 +195,7 @@ def _response(
             providers=[
                 OrderItem(
                     provider=provider,
-                    name=_NAMES.get(provider, provider.capitalize()),
+                    name=provider_display_name(provider),
                     call_cost_usd=call_cost_usd(provider, operation, keyless=provider in keyless),
                     keyless=provider in keyless,
                 )

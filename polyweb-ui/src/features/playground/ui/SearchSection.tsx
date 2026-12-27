@@ -5,6 +5,7 @@ import { ErrorFixLinks } from "./ErrorFixLinks"
 import { FetchErrorBanner } from "./FetchErrorBanner"
 import { isNoProviderConfigured } from "./noProviderConfigured"
 import { ProviderSetupNotice } from "./ProviderSetupNotice"
+import { SystemDisabledProvidersNotice } from "./SystemDisabledProvidersNotice"
 import { pinnedProviderName } from "./setupGuidance"
 import { SearchComposer } from "./SearchComposer"
 import { SearchResults } from "./SearchResults"
@@ -26,7 +27,10 @@ export function SearchSection({ controller, renderTraceDetails }: SearchSectionP
         <SearchComposer controller={controller} />
       </div>
 
-      {controller.noProviderForMode && <ProviderSetupNotice projectId={controller.projectId} providerName={pinnedProviderName(controller)} />}
+      <SystemDisabledProvidersNotice providers={controller.systemDisabledProviders} canEditSystem={controller.canEditSystem} />
+      {controller.noProviderForMode && controller.systemDisabledProviders.length === 0 && (
+        <ProviderSetupNotice projectId={controller.projectId} providerName={pinnedProviderName(controller)} />
+      )}
 
       {controller.searchError !== null &&
         (isNoProviderConfigured(controller.searchError) ? (

@@ -115,7 +115,7 @@ encrypted vault (never in `.env`), so usage runs directly on your accounts under
 each provider's terms:
 
 **Brave** (search only), **Exa**, **Firecrawl**, **Keenable** (keyless tier or
-key), **Parallel**, **ScrapeCreators** (staged disabled by default, `enable_mask=6`),
+key), **Parallel**, **ScrapeCreators**,
 **Serper.dev**, **Tavily** (keyless tier or key), **Tinyfish**, and **You.com**.
 
 Details: [Provider overview](polyweb-docs/src/content/docs/providers/overview.mdx),
