@@ -48,12 +48,17 @@ describe("ProviderLogo", () => {
     expect(fallback.textContent).toBe("C")
   })
 
-  it("renders a clean text fallback for scrapecreators without a broken image", () => {
-    render(<ProviderLogo providerId="scrapecreators" name="ScrapeCreators" />)
-    const fallback = screen.getByTestId("provider-logo-fallback")
-    expect(fallback).toBeInTheDocument()
-    expect(fallback.textContent).toBe("S")
-    expect(screen.queryByRole("img")).toBeNull()
+  it("renders the correct webp logo for scrapecreators by providerId and name", () => {
+    const { rerender } = render(<ProviderLogo providerId="scrapecreators" />)
+    const byId = screen.getByTestId("provider-logo-scrapecreators")
+    expect(byId).toBeInTheDocument()
+    expect(byId.tagName.toLowerCase()).toBe("img")
+    expect(byId).toHaveAttribute("aria-hidden", "true")
+    expect(byId.getAttribute("src")).toContain("scrapecreators.webp")
+    rerender(<ProviderLogo name="ScrapeCreators" />)
+    expect(screen.getByTestId("provider-logo-scrapecreators")).toBeInTheDocument()
+    rerender(<ProviderLogo name="Scrape Creators" />)
+    expect(screen.getByTestId("provider-logo-scrape creators")).toBeInTheDocument()
   })
 
   it("returns null when no providerId or name is provided", () => {

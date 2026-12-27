@@ -155,7 +155,7 @@ function Hero() {
       </div>
       <div className="hero-providers">
         <p>
-          Routes across nine providers <span className="soon">· more coming soon</span>
+          Routes across ten providers <span className="soon">· more coming soon</span>
         </p>
         <div
           className="marquee"
