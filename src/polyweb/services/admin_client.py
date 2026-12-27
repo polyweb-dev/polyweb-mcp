@@ -10,7 +10,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, SecretStr, ValidationError
 
+from polyweb.models import cache as cm
+from polyweb.models import cache_admin as ca
 from polyweb.models.client import ClientErrorCode, ClientErrorPayload
+from polyweb.models.usage import MAX_METRICS_WINDOW_HOURS, UsageWindow
 from polyweb.services.api_client import PolywebApiClient, PolywebClientError
 
 if TYPE_CHECKING:
@@ -80,6 +83,15 @@ def trace_id_segment(value: str) -> str:
     if not isinstance(value, str) or not _TRACE_ID_RE.fullmatch(value):
         raise ValueError("trace_id must be a 32-character lowercase hex string")
     return value
+
+
+def format_validation_error(exc: ValidationError, *, max_len: int = 280) -> str:
+    parts: list[str] = []
+    for err in exc.errors(include_url=False, include_context=False, include_input=False)[:5]:
+        loc = ".".join(str(p) for p in err.get("loc", ()) if isinstance(p, (str, int)))
+        msg = str(err.get("msg", "invalid value")).removeprefix("Value error, ").strip()
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    return "; ".join(p for p in parts if p)[:max_len]
 
 
 def _invalid(detail: str) -> PolywebClientError:
@@ -181,6 +193,45 @@ class AdminResource:
         await self._raw(method, path, allow_empty=True)
 
 
+class AdminCacheClient(AdminResource):
+    def _url(self, pid: UUID | str | None, sfx: str, base: str = "/api/v1/system/cache") -> str:
+        if pid is None:
+            return f"{base}{sfx}"
+        return f"/api/v1/projects/{uuid_segment(pid, label='project_id')}/cache{sfx}"
+
+    async def metrics(
+        self,
+        pid: UUID | str | None = None,
+        *,
+        window_hours: int = 24,
+        window: UsageWindow | str | None = None,
+    ) -> cm.CacheMetricsSnapshot:
+        if isinstance(window_hours, bool) or not 1 <= window_hours <= MAX_METRICS_WINDOW_HOURS:
+            raise ValueError(f"window_hours must be 1..{MAX_METRICS_WINDOW_HOURS}")
+        p: dict[str, Any] = {"window_hours": window_hours}
+        if window is not None:
+            p["window"] = UsageWindow(window).value
+        u = self._url(pid, "/metrics")
+        return await self._model("GET", u, cm.CacheMetricsSnapshot, params=p)
+
+    async def list_project_entries(self, pid: UUID | str, **opts: Any) -> ca.CacheEntryListResponse:
+        p = {
+            k: (cm.CacheVolatilityTier(v).value if k == "category" else v)
+            for k, v in opts.items()
+            if v not in (None, False)
+        }
+        u = self._url(pid, "/entries")
+        return await self._model("GET", u, ca.CacheEntryListResponse, params=p)
+
+    async def purge(
+        self, pid: UUID | str | None = None, *, filters: ca.CacheInvalidateRequest | None = None
+    ) -> cm.CacheCleanupResult:
+        raw = filters.model_dump(mode="json", exclude_none=True) if filters else {}
+        p = {k: v for k, v in raw.items() if v is not False} or None
+        u = self._url(pid, "", "/api/v1/account/cache")
+        return await self._model("DELETE", u, cm.CacheCleanupResult, params=p)
+
+
 class AdminApiClient:
     """Typed Control-Plane API client facade for admin CLI and Admin MCP."""
 
@@ -191,6 +242,7 @@ class AdminApiClient:
         self.api: PolywebApiClient = api
         self.projects: AdminProjectsClient = AdminProjectsClient(api)
         self.vault: AdminVaultClient = AdminVaultClient(api)
+        self.cache: AdminCacheClient = AdminCacheClient(api)
         self._system: AdminSystemClient | None = None
         self._models: AdminModelsClient | None = None
 

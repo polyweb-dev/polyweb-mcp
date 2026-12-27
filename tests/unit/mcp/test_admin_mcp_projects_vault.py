@@ -34,6 +34,8 @@ _SPEC_RAW = (
     "list_vault_keys:v:R create_vault_key:v:S update_vault_key:v:Wi rotate_vault_key:v:SD "
     "delete_vault_key:v:D start_vault_key_oauth:v:Wo poll_vault_key_oauth:v:Wo "
     "get_vault_key_oauth_status:v:R disconnect_vault_key_oauth:v:Do list_vault_projects:v:R "
+    "list_vault_teams:v:R create_vault_team:v:W assign_vault_key_team:v:Wi "
+    "clear_vault_key_team:v:Wi "
     "list_key_pools:l:R create_key_pool:l:W get_key_pool:l:R update_key_pool:l:Wi "
     "delete_key_pool:l:D assign_key_pool:l:Wi unassign_key_pool:l:D copy_key_pool:l:W "
     "list_project_pools:b:R list_project_credentials:b:R get_project_providers:b:R "
@@ -99,7 +101,7 @@ async def test_registration_policy_schemas_and_annotations():
     s_all = create_admin_server(AdminMcpConfig(policy=p_sw, tool_registrars=regs))
     tools = {t.name: t for t in await s_all.list_tools()}
     mgr = {t.name: t for t in s_all._tool_manager.list_tools()}
-    assert len(_SPEC) == 40 and set(tools) == _CORE | {n for n, _, _ in _SPEC}
+    assert len(_SPEC) == 44 and set(tools) == _CORE | {n for n, _, _ in _SPEC}
     for n, t in tools.items():
         raw, out_raw, d = json.dumps(t.inputSchema), json.dumps(t.outputSchema), t.description
         assert '"$ref"' not in raw and '"$defs"' not in raw and mgr[n].context_kwarg == "ctx"
@@ -166,7 +168,14 @@ async def _check_prehandler_and_strict_confirm(s, pj, ky, pl, cf, seen):
     )
     for name, args in bad_inputs:
         ep = await _err(s, name, secret=_SEC, **args)
-        assert ep["code"] == "validation_error" and ep["detail"] == "invalid input parameters"
+        assert ep["code"] == "validation_error" and ep["detail"].startswith(
+            "invalid input parameters"
+        )
+    ep_extra = await _err(s, "list_vault_teams", secret=_SEC, bogus_arg=_SEC)
+    assert (
+        ep_extra["code"] == "validation_error"
+        and "unexpected argument(s): bogus_arg" in ep_extra["detail"]
+    )
     for bad_c in (1, 0, "true", "yes", "on", None):
         for name, base in (
             ("archive_project", pj),
@@ -175,7 +184,7 @@ async def _check_prehandler_and_strict_confirm(s, pj, ky, pl, cf, seen):
             ("rotate_vault_key", ky | {"body": {"expected_generation": 1, "secret": _SEC}}),
         ):
             ep = await _err(s, name, secret=_SEC, **(base | {"confirm": bad_c}))
-            assert ep["code"] == "validation_error" and ep["detail"] == "invalid input parameters"
+            assert ep["code"] == "validation_error" and "confirm" in ep["detail"]
     assert len(seen) == n_pre
 
 
@@ -208,7 +217,15 @@ async def test_all_40_tools_confirm_and_paired_guards(tmp_path):
     rt |= {f"{bv}/keys": vk, bk: vk, f"{bk}/rotate": vk | {"generation": 2}, f"{bk}/pools": kpr}
     rt |= {f"{bk}/oauth/poll": {"credential_id": k, "status": "pending"}, bl: kpr}
     rt |= {f"{bk}/oauth": {"credential_id": k, "status": "disconnected"}, f"{bl}/assign": kpr}
+    tm = {
+        "id": lp,
+        "provider_type": "scrapecreators",
+        "pool_key": "team:a",
+        "label": "Team A",
+        "credential_ids": [k],
+    }
     rt |= {f"{bv}/projects": [{"id": p, "name": "A", "available_providers": ["exa"]}]}
+    rt |= {f"{bv}/teams": tm, f"{bk}/team": vk | {"team_pool_id": lp, "team_pool_label": "Team A"}}
     rt |= {f"{bl}/unassign": kpr | {"project_id": None}, f"{bl}/copy": kpr | {"label": "c"}}
     rt |= {f"{bp}/credentials": [pc], f"{bp}/routing/order": od, f"{bp}/routing/order/search": od}
     rt |= {f"{bp}/providers": pj | {"providers": [], "allocations": []}, f"{bk}/oauth/device": ov}
@@ -226,12 +243,17 @@ async def test_all_40_tools_confirm_and_paired_guards(tmp_path):
             return httpx.Response(200, json={"user_id": u})
         if m == "DELETE":
             d = {"deleted_pools": [{"id": lp, "project_id": p}]}
+            if path == f"{bk}/team":
+                return httpx.Response(200, json=vk)
             return httpx.Response(200, json=d) if path == bk else httpx.Response(204)
         if path in {"/projects", "/system/projects"}:
             return httpx.Response(200, json=[pr] if m == "GET" else pr)
         if m == "POST" and path in {f"{bp}/api-keys", f"{bp}/api-keys/{k}/rotate"}:
             return httpx.Response(200, json=iss)
-        val, ls = rt[path], {f"{bp}/members", f"{bp}/api-keys", f"{bv}/keys", f"{bk}/pools"}
+        val, ls = (
+            rt[path],
+            {f"{bp}/members", f"{bp}/api-keys", f"{bv}/keys", f"{bv}/teams", f"{bk}/pools"},
+        )
         return httpx.Response(200, json=[val] if m == "GET" and path in ls else val)
 
     st, env = FileCredentialStore(tmp_path / "cfg"), {"POLYWEB_ADMIN_TOKEN": _JWT}
@@ -272,6 +294,10 @@ async def test_all_40_tools_confirm_and_paired_guards(tmp_path):
         ("get_vault_key_oauth_status", ky, ("status",), "disconnected"),
         ("disconnect_vault_key_oauth", ky | cf, (), {"disconnected": True, **ky}),
         ("list_vault_projects", {}, ("items", 0, "id"), p),
+        ("list_vault_teams", {}, ("items", 0, "id"), lp),
+        ("create_vault_team", {"body": {"label": "Team A"}}, ("id",), lp),
+        ("assign_vault_key_team", ky | {"team_pool_id": lp}, ("team_pool_id",), lp),
+        ("clear_vault_key_team", ky, ("team_pool_id",), None),
         ("list_key_pools", ky, ("items", 0, "id"), lp),
         ("create_key_pool", ky | {"body": {"label": "p1"}}, ("id",), lp),
         ("get_key_pool", pl, ("id",), lp),

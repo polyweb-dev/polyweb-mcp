@@ -2135,6 +2135,23 @@ class SQLiteRepository:
             row = await session.scalar(statement)
         return self._health_from_row(row) if row is not None else None
 
+    async def has_active_vault_secret(self, provider: str) -> bool:
+        sql = (
+            "SELECT 1 FROM provider_credentials c LEFT JOIN credential_oauth_grants g"
+            " ON g.credential_id=c.id WHERE c.provider_type=:p AND c.status='active' AND"
+            " (c.auth_mode='api_key' OR (c.auth_mode='oauth' AND g.status='connected')) LIMIT 1"
+        )
+        async with self._session_factory() as s:
+            return (await s.execute(text(sql), {"p": provider})).first() is not None
+
+    async def latest_active_credential_health(self, provider: str) -> ProviderHealth | None:
+        h = ProviderHealthRow
+        c = text("credential_id IN (SELECT id FROM provider_credentials WHERE status = 'active')")
+        q = select(h).where(h.provider == provider, c).order_by(h.checked_at.desc(), h.id.desc())
+        async with self._session_factory() as s:
+            row = await s.scalar(q.limit(1))
+        return self._health_from_row(row) if row is not None else None
+
     async def latest_live_credential_health(self, provider: str) -> ProviderHealth | None:
         """Return the newest observation recorded through a live bound credential.
 

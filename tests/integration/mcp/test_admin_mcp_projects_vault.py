@@ -45,7 +45,7 @@ async def test_admin_mcp_projects_vault_e2e(tmp_path, auth_secret, monkeypatch):
 
         async with _mcp_session(app, mcp, adm_h) as s:
             await s.initialize()
-            assert len((await s.list_tools()).tools) == 94
+            assert len((await s.list_tools()).tools) == 101
             pid = (await _go(s, "create_project", {"body": {"name": "McpAlpha"}}))["id"]
             assert pid in [p["id"] for p in (await _go(s, "list_projects", {}))["items"]]
             vkb = {"provider_type": "exa", "label": "e1", "secret": sec}
@@ -67,6 +67,25 @@ async def test_admin_mcp_projects_vault_e2e(tmp_path, auth_secret, monkeypatch):
             assert ro["search"]["strategy"] == "free_first" and iss["key"].startswith("fs_live_")
             c0 = await _go(s, "revoke_project_api_key", rv | {"confirm": False}, err=True)
             c1 = await _go(s, "revoke_project_api_key", rv | {"confirm": True})
+            sc_k = await _go(
+                s,
+                "create_vault_key",
+                {
+                    "body": {
+                        "provider_type": "scrapecreators",
+                        "label": "sc1",
+                        "secret": "sc_mock_e2e_123456",
+                    }
+                },
+            )
+            tm = await _go(s, "create_vault_team", {"body": {"label": "SC Team"}})
+            assert tm["id"] in [x["id"] for x in (await _go(s, "list_vault_teams", {}))["items"]]
+            asg_tm = await _go(
+                s, "assign_vault_key_team", {"key_id": sc_k["id"], "team_pool_id": tm["id"]}
+            )
+            clr_tm = await _go(s, "clear_vault_key_team", {"key_id": sc_k["id"]})
+            assert asg_tm["team_pool_id"] == tm["id"] and clr_tm["team_pool_id"] is None
+            await _go(s, "delete_vault_key", {"key_id": sc_k["id"], "confirm": True})
             dp = await _go(s, "delete_key_pool", {"pool_id": lid, "confirm": True})
             dk = await _go(s, "delete_vault_key", {"key_id": kid, "confirm": True})
             ar = await _go(s, "archive_project", {"project_id": pid, "confirm": True})

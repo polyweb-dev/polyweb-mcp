@@ -49,6 +49,9 @@ _CACHE_ANN = {
     "update_project_cache_models": (False, False, True, False),
     "set_project_cache_model_secret": (False, False, False, False),
     "test_project_cache_model_connection": (False, False, False, True),
+    "get_cache_metrics": (True, False, True, False),
+    "list_project_cache_entries": (True, False, True, False),
+    "purge_cache": (False, True, False, False),
 }
 
 
@@ -59,14 +62,19 @@ async def test_admin_mcp_cache_policy_and_schema_normalization() -> None:
 
     t_def = {t.name for t in await _mk().list_tools()}
     t_ro = {t.name for t in await _mk(read_only=True, allow_secret_writes=True).list_tools()}
+    t_nd = {
+        t.name for t in await _mk(allow_destructive=False, allow_secret_writes=True).list_tools()
+    }
     s_all = _mk(allow_secret_writes=True)
     tools = {t.name: t for t in await s_all.list_tools()}
     assert "set_system_cache_secret" not in t_def and "set_project_cache_model_secret" not in t_def
-    assert len(t_def) == 7
+    assert len(t_def) == 10 and "purge_cache" not in t_nd and "purge_cache" not in t_ro
     assert t_ro == {
         "get_system_cache_config",
         "classify_system_cache_query",
         "get_project_cache_models",
+        "get_cache_metrics",
+        "list_project_cache_entries",
     }
     assert set(tools) == set(_CACHE_ANN)
     hs = ("readOnly", "destructive", "idempotent", "openWorld")
@@ -202,6 +210,14 @@ async def test_admin_mcp_project_cache_models_and_top_level_smuggling(tmp_path: 
         seen.append((req.method, req.url.path, json.loads(req.content) if req.content else None))
         if req.url.path.endswith("/test-connection"):
             return httpx.Response(200, json=_PROBE | {"target": "rerank"})
+        if req.url.path.endswith("/metrics"):
+            return httpx.Response(
+                200, json={"total_lookups": 3, "total_hits": 2, "generated_at": _T}
+            )
+        if req.url.path.endswith("/entries"):
+            return httpx.Response(200, json={"items": [], "total": 0})
+        if req.method == "DELETE":
+            return httpx.Response(200, json={"purged_removed": 2, "ran_at": _T})
         return httpx.Response(200, json=pm_resp)
 
     st = FileCredentialStore(tmp_path / "cfg")
@@ -278,3 +294,21 @@ async def test_admin_mcp_project_cache_models_and_top_level_smuggling(tmp_path: 
     assert "sk-proj-mcp-secret" not in json.dumps(res_sec)
     assert seen[-1][:2] == ("PUT", f"/api/v1/projects/{pid}/cache/models")
     assert isinstance(seen[-1][2], dict) and seen[-1][2]["rerank_api_key"] == "sk-proj-mcp-secret"
+
+    assert (await _call(srv, "get_cache_metrics"))["total_hits"] == 2
+    assert seen[-1][:2] == ("GET", "/api/v1/system/cache/metrics")
+    assert (await _call(srv, "get_cache_metrics", project_id=pid))["total_lookups"] == 3
+    assert seen[-1][:2] == ("GET", f"/api/v1/projects/{pid}/cache/metrics")
+    assert (await _call(srv, "list_project_cache_entries", project_id=pid, filters={"limit": 10}))[
+        "total"
+    ] == 0
+    assert seen[-1][:2] == ("GET", f"/api/v1/projects/{pid}/cache/entries")
+    assert (await _err(srv, "purge_cache", confirm=False))["code"] == "confirmation_required"
+    assert (await _call(srv, "purge_cache", confirm=True))["purged_removed"] == 2
+    assert seen[-1][:2] == ("DELETE", "/api/v1/account/cache")
+    assert (
+        await _call(
+            srv, "purge_cache", project_id=pid, filters={"expired_only": True}, confirm=True
+        )
+    )["purged_removed"] == 2
+    assert seen[-1][:2] == ("DELETE", f"/api/v1/projects/{pid}/cache")

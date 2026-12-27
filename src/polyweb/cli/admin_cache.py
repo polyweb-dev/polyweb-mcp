@@ -7,13 +7,17 @@ from typing import Any, Final
 from polyweb.cli import _admin_secrets as sec
 from polyweb.cli import _io
 from polyweb.cli import admin as cli
+from polyweb.models import cache as cm
 from polyweb.models import cache_admin as ca
+from polyweb.models.usage import UsageWindow
 from polyweb.services.admin_client import uuid_segment
 
 _SLOTS: Final = ("qdrant", "embedding", "rerank", "classifier")
 _PROJ_SLOTS: Final = ("rerank", "classifier")
 _SECRET_FIELDS: Final = frozenset(f"{s}_api_key" for s in _SLOTS)
 _TARGETS: Final = tuple(t.value for t in ca.CacheTestTarget)
+_EK = ("category", "kind", "query_filter", "pinned_only", "include_expired", "limit", "offset")
+_FK = ("category", "tier", "url_prefix", "include_pinned", "expired_only")
 _BODY_SEC_ERR: Final = "do not pass *_api_key in --body; use --secret-stdin/--secret-env"
 
 
@@ -121,8 +125,36 @@ async def _cmd_test_connection(ctx: cli.AdminCliContext, *, project: bool = Fals
     return ctx.emit(res, _probe_text(res))
 
 
+async def _cmd_cache_ops(ctx: cli.AdminCliContext) -> int:
+    cmd, ns = ctx.ns.subcmd, ctx.ns
+    pid = uuid_segment(ns.project, label="project_id") if getattr(ns, "project", None) else None
+    if cmd == "metrics":
+        wh, win = ns.window_hours, ns.window
+        m = await ctx.call(lambda a: a.cache.metrics(pid, window_hours=wh, window=win))
+        a = f"lookups={m.total_lookups}  hits={m.total_hits} ({m.hit_rate * 100:.1f}%)"
+        b = f"entries={m.storage_entries}  bytes={m.storage_bytes}  save=${m.estimated_savings_usd}"
+        return ctx.emit(m, f"{a}  misses={m.total_misses}  bypasses={m.total_bypasses}\n{b}")
+    if cmd == "entries":
+        epid = uuid_segment(ns.project_id, label="project_id")
+        kw = {k: getattr(ns, k) for k in _EK}
+        r = await ctx.call(lambda a: a.cache.list_project_entries(epid, **kw))
+        it = [
+            f"{e.entry_id}  {e.kind}  {e.category.value}  hits={e.hit_count}  {e.label}"
+            for e in r.items
+        ]
+        return ctx.emit(r, "\n".join([f"total: {r.total}", *it]) if it else "no entries")
+    raw = {k: v for k in _FK if (v := getattr(ns, k)) is not None}
+    flt = ca.CacheInvalidateRequest.model_validate(raw)
+    ctx.confirm(f"Purge cache for {'project ' + pid if pid else 'account'}?")
+    r = await ctx.call(lambda a: a.cache.purge(pid, filters=flt))
+    a = f"purged={r.purged_removed}  expired={r.expired_removed}  evicted={r.evicted_removed}"
+    return ctx.emit(r, f"{a}  freed_bytes={r.freed_bytes}  remaining={r.remaining_entries}")
+
+
 async def _cmd_cache(ctx: cli.AdminCliContext) -> int:
     cmd, ns = ctx.ns.subcmd, ctx.ns
+    if cmd in ("metrics", "entries", "purge"):
+        return await _cmd_cache_ops(ctx)
     if cmd == "config-get":
         return ctx.emit(
             r := await ctx.call(lambda a: a.system.get_system_cache_config()), _config_text(r)
@@ -170,3 +202,23 @@ def register(sub: Any) -> None:
     p_cl = cli.add_cmd(cs, "classify", "query", help="Classify query volatility and cacheability")
     p_cl.add_argument("--backend", choices=("heuristic", "systemone_http", "gemini"), default=None)
     p_cl.add_argument("--operation", choices=("search", "fetch"), default="search")
+    cats = tuple(c.value for c in cm.CacheVolatilityTier)
+    pm = cli.add_cmd(cs, "metrics", help="Show cache metrics")
+    pm.add_argument("--window-hours", type=_io.positive_int, default=24)
+    pm.add_argument("--window", choices=tuple(w.value for w in UsageWindow))
+    pe = cli.add_cmd(cs, "entries", "project_id", help="List project cache entries")
+    pe.add_argument("--kind", choices=("exact", "document", "all"))
+    pe.add_argument("--query-filter")
+    pe.add_argument("--limit", type=_io.positive_int, default=50)
+    pe.add_argument("--offset", type=int, default=0)
+    pp = cli.add_cmd(cs, "purge", help="Purge cache entries")
+    pp.add_argument("--tier", choices=tuple(t.value for t in ca.CachePurgeTier))
+    pp.add_argument("--url-prefix")
+    for p in (pm, pp):
+        p.add_argument("--project")
+    for p in (pe, pp):
+        p.add_argument("--category", choices=cats)
+    for f in ("--pinned-only", "--include-expired"):
+        pe.add_argument(f, action="store_true")
+    for f in ("--include-pinned", "--expired-only"):
+        pp.add_argument(f, action="store_true")

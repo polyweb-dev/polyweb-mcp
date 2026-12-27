@@ -14,6 +14,7 @@ from polyweb.models.users import UserPrincipal
 from polyweb.persistence.credentials import CredentialRepository
 from polyweb.routers.auth import current_principal
 from polyweb.routers.control_errors import control_repository
+from polyweb.services.api_client import redact_secrets
 from polyweb.services.authorization import AuthorizationDenied
 from polyweb.services.credentials import (
     CredentialConflict,
@@ -70,8 +71,9 @@ def _register_error_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(CredentialValidationError)
-    async def _credential_invalid(_: Request, __: CredentialValidationError) -> Response:
-        return Response(status_code=status.HTTP_400_BAD_REQUEST)
+    async def _credential_invalid(_: Request, exc: CredentialValidationError) -> Response:
+        detail = " ".join(redact_secrets(str(exc)).splitlines()).strip()[:300]
+        return JSONResponse(status_code=400, content={"detail": detail or "invalid credential"})
 
     @app.exception_handler(CredentialStorageUnavailable)
     async def _credential_unavailable(_: Request, __: CredentialStorageUnavailable) -> Response:

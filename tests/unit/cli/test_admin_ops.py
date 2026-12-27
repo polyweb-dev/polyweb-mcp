@@ -31,7 +31,8 @@ _FX = """{"$V/providers":[{"provider_id":"exa","enabled":true,"enable_mask":7,"s
 "billing_start":"2026-12-01","billing_end":"2027-01-01","allowance":"50","current_usage":"10",
 "note":"ops","remaining":"40","remaining_percent":"80","updated_at":"$T"},"$E/limits":{$X,
 "active_auth_mode":"keyed","generated_at":"$T","auths":[{$AM,"transport_available":true,"grants":{
-$X,$AM,"search_granted_usd":"10"},"usd_views":[{"state":"finite","operation":"search",
+$X,$AM,"search_granted_usd":"10"},"aggregate_pool":{$X,"pool_id":"p",$AM,"native_unit":"CREDIT",
+"remaining":"85","allowance":"100"},"usd_views":[{"state":"finite","operation":"search",
 "remaining_usd":"9"}]},{"auth_mode":"keyless"}]},"$E/limits/history":{"next_cursor":"cur-h",
 "events":[{$X,"event_id":"e1",$AM,"operation":"search","observed_at":"$T","source":"local",
 "reason":"grant"},{$X,"event_id":"e2",$AM,"observed_at":"$T","source":"local","reason":"grant"}]},
@@ -50,8 +51,9 @@ true,"reason":"cadence","error_code":"warn"},"$V/routing/config":{"fallback_poli
 "search","started_at":"$T","duration_ms":9,$X,"outcome":"error","error":{"type":"Err","message":
 "boom"}}]},"sp":{"span_id":"s1","name":"n","stage":"Route","kind":"internal","started_at":"$T",
 "ended_at":"$T","duration_ms":4,"outcome":"success"},"$PM/usage":{"project_id":"$P1",
-"generated_at":"$T","totals":[{$X,"operation":"search","total_units":"2","event_count":2,"cost_usd":
-"0.05"},{"provider":"you","operation":"fetch","total_units":"1","event_count":1}]},"/stats":{
+"generated_at":"$T","totals":[{$X,"operation":"search","total_units":"2","unit_kind":"CREDIT",
+"event_count":2,"cost_usd":"0.05"},{"provider":"you","operation":"fetch","total_units":"1",
+"event_count":1}]},"/stats":{
 "notice":"ok","recent_usage":[],"latest_quota":[],"latest_health":[],"usage_totals":[{$X,
 "operation":"search","total_units":"2","event_count":2}]},"$PM/retention/runs":{"id":"$A",
 "project_id":"$P1","data_class":"traces","cutoff":"$T","status":"completed","started_at":"$T",
@@ -181,14 +183,16 @@ async def test_admin_providers_and_ops_cli(tmp_path, monkeypatch, capsys):
         f" prices=keyless_cost=fetch=$0,cost=none|-y {P} reset-breaker exa=state=closed|routing get"
         f"=fallback_policy=chained|{M} get exa --credential-id {kid}=cred={kid}|{M} get exa"
         f" --pool-id {lid}=pool={lid}|{M} delete exa --pool-id {lid} -y=(pool {lid})|{K} get exa="
-        f"budget=$10/$0/month|{K} sync exa=reason=cadence|{K} history exa --auth-mode keyed --limit"
-        f" 9 --cursor c0=cur-h|{K} keys exa=oauth=True,rem=5/10,rem=5/?,rem=?/10,api_key  k3|{K}"
+        f"budget=$10/$0/month,remaining=85/100 credits|{K} sync exa=reason=cadence|{K} history exa"
+        f" --auth-mode keyed --limit 9 --cursor c0=cur-h|{K} keys exa=oauth=True,rem=5/10,rem=5/?,"
+        f"rem=?/10,api_key  k3|{K}"
         f" sync-key exa {kid}=error=warn|{G} system-get=safety_limits:|{G} project-get {pid}="
         f"[project_override],trace.retention_days=-,execution.cache_enabled=False|{G} copy-preview"
         f" {pid} --body @-=source=1|{G} -y copy-apply {pid}"
         f" --body {shlex.quote(f'@{f_cp}')}=applied: audit=|{T} get {pid} {tid}=input: hi|{U}"
-        f" project {pid} --limit 7=cost=$0.05|{T} list {pid} --limit 9 --operation search --outcome"
-        f" error --cursor c1=cur-t|{U} project-dashboard {pid} --limit 8=fetch|{U} system-stats"
+        f" project {pid} --limit 7=cost=$0.05,units=2 credits|{T} list {pid} --limit 9 --operation"
+        f" search --outcome error --cursor c1=cur-t|{U} project-dashboard {pid} --limit 8=fetch|"
+        f"{U} system-stats"
         f" --limit 5=totals=1|{U} system-dashboard=provider_limits|{rr} traces -y=error=partial|"
         f"system version=alembic_head: rev1|{su}plan --channel beta --target-version v1.2.3="
         f"active_job: j0|{su}start --target-version 1.2.3 -y=started update j1"

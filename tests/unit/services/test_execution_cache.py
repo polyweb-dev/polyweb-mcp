@@ -223,7 +223,22 @@ async def test_pre_admission_usability_verification_and_errors() -> None:
             await vf(h, pl, req, op, is_fanout=fan)
     with pytest.raises(ef.ExecutionError, match="bad"):
         await s0(he := _FakeHost([c1], ae=ef.ExecutionError("bad")), p1, q)
-    for h in (h1, h2, hq, he):
+    c_sc = _cand(pid, "scrapecreators")
+    c_dis = el._Candidate(
+        c_sc.binding,
+        "scrapecreators",
+        c_sc.credential_id,
+        1,
+        provider_config.ProviderConfig(enable_mask=0),
+        None,
+    )
+    h_dis = _FakeHost([c_dis], allow={"scrapecreators": False})
+    with pytest.raises(
+        ef.ExecutionProviderDisabled,
+        match="ScrapeCreators is disabled globally in System Providers",
+    ):
+        await s0(h_dis, mkp((c_dis,)), q)
+    for h in (h1, h2, hq, he, h_dis):
         assert all(e.active == 0 for e in h.cache._entries.values())
         await h.cache.aclose()
 

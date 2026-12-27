@@ -193,7 +193,8 @@ _R = ("authority_unavailable", "execution_unavailable", "queue_expired", "queue_
 
 def err_meta(error: BaseException, *, prov: str | None = None, ra: Any = _UNSET) -> dict[str, Any]:
     pe = getattr(error, "error", None)
-    code = getattr(pe, "code", None) or _obs.error_type_of(error)
+    raw_code = getattr(pe, "code", None)
+    code = _obs.error_type_of(error) if not raw_code or raw_code == "policy_denied" else raw_code
     eff_ra = getattr(error, "retry_after_seconds", None) if ra is _UNSET else ra
     spend = code == "quota_exhausted" or getattr(pe, "status_code", None) == 402
     ret = bool(getattr(pe, "retryable", False) or eff_ra is not None or code in _R)

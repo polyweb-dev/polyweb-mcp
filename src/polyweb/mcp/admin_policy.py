@@ -3,7 +3,6 @@
 import inspect
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Self
@@ -15,6 +14,7 @@ from pydantic import BaseModel, SecretStr, ValidationError
 
 from polyweb.infrastructure.client_credentials import CredentialStoreError
 from polyweb.models.client import ClientErrorCode as _E
+from polyweb.services.admin_client import format_validation_error
 from polyweb.services.api_client import PolywebClientError, redact_secrets
 
 
@@ -139,6 +139,11 @@ def inline_schema_refs(schema: dict[str, Any]) -> dict[str, Any]:
     return dict(_walk(schema, frozenset()))
 
 
+def _validation_msg(exc: ValidationError) -> str:
+    s = format_validation_error(exc)
+    return f"invalid input parameters: {s}" if s else "invalid input parameters"
+
+
 class _SafeFuncMetadata(FuncMetadata):
     async def call_fn_with_arg_validation(
         self,
@@ -147,13 +152,19 @@ class _SafeFuncMetadata(FuncMetadata):
         arguments_to_validate: dict[str, Any],
         arguments_to_pass_directly: dict[str, Any] | None,
     ) -> Any:
-        if set(arguments_to_validate) - set(self.arg_model.model_fields):
-            raise AdminMcpError.validation("invalid input parameters")
-        parsed = None
-        with suppress(ValueError, ArithmeticError, TypeError, RecursionError):
+        if extra := sorted(set(arguments_to_validate) - set(self.arg_model.model_fields)):
+            xs = [k if k.isidentifier() and len(k) <= 64 else "<invalid>" for k in extra[:5]]
+            msg = f"invalid input parameters: unexpected argument(s): {', '.join(xs)}"
+            raise AdminMcpError.validation(msg)
+        parsed, err_msg = None, "invalid input parameters"
+        try:
             parsed = self.arg_model.model_validate(self.pre_parse_json(arguments_to_validate))
+        except ValidationError as exc:
+            err_msg = _validation_msg(exc)
+        except (ValueError, ArithmeticError, TypeError, RecursionError):
+            pass
         if parsed is None:
-            raise AdminMcpError.validation("invalid input parameters")
+            raise AdminMcpError.validation(err_msg)
         args = parsed.model_dump_one_level() | (arguments_to_pass_directly or {})
         return await fn(**args) if fn_is_async else fn(**args)
 
@@ -193,6 +204,6 @@ async def translate_admin_call[T](fn: Callable[[], Awaitable[T]]) -> T:
     except CredentialStoreError as exc:
         err = AdminMcpError.unauthenticated(str(exc))
     except (ValidationError, ValueError) as exc:
-        msg = "invalid input parameters" if isinstance(exc, ValidationError) else str(exc)
+        msg = _validation_msg(exc) if isinstance(exc, ValidationError) else str(exc)
         err = AdminMcpError.validation(msg)
     raise err

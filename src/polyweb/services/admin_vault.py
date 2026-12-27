@@ -28,8 +28,11 @@ from polyweb.models.vault import (
     VaultKeyDetails,
     VaultKeyUpdate,
     VaultProject,
+    VaultTeamCreate,
+    VaultTeamLink,
+    VaultTeamRead,
 )
-from polyweb.services.admin_client import AdminResource, uuid_segment
+from polyweb.services.admin_client import AdminResource, slug_segment, uuid_segment
 
 
 def _vkey(key_id: UUID | str, suffix: str = "") -> str:
@@ -79,6 +82,23 @@ class AdminVaultClient(AdminResource):
 
     async def list_vault_projects(self) -> list[VaultProject]:
         return await self._list("GET", "/api/v1/account/vault/projects", VaultProject)
+
+    async def list_vault_teams(
+        self, *, provider_type: str = "scrapecreators"
+    ) -> list[VaultTeamRead]:
+        p = {"provider_type": slug_segment(provider_type, label="provider_type")}
+        return await self._list("GET", "/api/v1/account/vault/teams", VaultTeamRead, params=p)
+
+    async def create_vault_team(self, body: VaultTeamCreate) -> VaultTeamRead:
+        u = "/api/v1/account/vault/teams"
+        return await self._model("POST", u, VaultTeamRead, body=body, exclude_unset=True)
+
+    async def assign_vault_key_team(self, kid: UUID | str, tid: UUID | str) -> VaultKeyDetails:
+        body = VaultTeamLink(team_pool_id=UUID(uuid_segment(tid, label="team_pool_id")))
+        return await self._model("PUT", _vkey(kid, "/team"), VaultKeyDetails, body=body)
+
+    async def clear_vault_key_team(self, key_id: UUID | str) -> VaultKeyDetails:
+        return await self._model("DELETE", _vkey(key_id, "/team"), VaultKeyDetails)
 
     async def list_pools(self, key_id: UUID | str) -> list[KeyPoolRead]:
         return await self._list("GET", _vkey(key_id, "/pools"), KeyPoolRead)

@@ -42,6 +42,9 @@ _STATUS_CODES: Final[dict[int, ClientErrorCode]] = {
     502: _E.UPSTREAM_UNAVAILABLE,
     503: _E.SERVICE_UNAVAILABLE,
 }
+_NON_RETRYABLE_5XX: Final[frozenset[str]] = frozenset(
+    {"provider_not_configured", "provider_disabled", "not_found", "cache_only_miss"}
+)
 _LockMap = WeakKeyDictionary[asyncio.AbstractEventLoop, dict[Path, asyncio.Lock]]
 _LOOP_LOCKS: _LockMap = WeakKeyDictionary()
 
@@ -157,7 +160,7 @@ def _extract_error(body: dict[str, Any], fallback: str) -> tuple[str, str | None
 
 
 def _error_from_response(resp: httpx.Response) -> PolywebClientError:
-    st, scode, prov = resp.status_code, None, None
+    st, scode, prov, body = resp.status_code, None, None, None
     fb = _E.SERVER_ERROR if st >= 500 else _E.VALIDATION_ERROR
     code = _E.TRANSPORT_ERROR if 300 <= st < 400 else _STATUS_CODES.get(st, fb)
     if 300 <= st < 400:
@@ -175,13 +178,15 @@ def _error_from_response(resp: httpx.Response) -> PolywebClientError:
     quota_exhausted_429 = st == 429 and scode == "quota_exhausted"
     if quota_exhausted_429:
         code = _E.PAYMENT_REQUIRED
+    wire_retry = body.get("retryable") if isinstance(body, dict) else None
+    retry_5xx = scode not in _NON_RETRYABLE_5XX and wire_retry is not False
     payload = ClientErrorPayload(
         code=code,
         detail=detail,
         status_code=st,
         provider=prov,
         server_code=scode,
-        retryable=(st == 429 and not quota_exhausted_429) or st >= 500,
+        retryable=(st == 429 and not quota_exhausted_429) or (st >= 500 and retry_5xx),
         retry_after_s=(
             None
             if quota_exhausted_429

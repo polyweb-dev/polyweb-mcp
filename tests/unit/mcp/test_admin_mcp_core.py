@@ -123,7 +123,10 @@ async def test_errors_redaction_and_schema_normalization():
     e_ve = await _catch(lambda: _Req.model_validate({"count": -1, "secret": _KEY}))
     e_cs, e_va = [await _catch(e) for e in (creds.CredentialStoreError("p"), ValueError(_KEY))]
     assert e_ce.payload["retry_after_s"] == 7 and e_ce.__context__ is None
-    assert e_ve.payload["detail"] == "invalid input parameters" and e_ve.__context__ is None
+    assert (
+        e_ve.payload["detail"] == "invalid input parameters: count: Input should be greater than 0"
+    )
+    assert e_ve.__context__ is None
     assert _KEY not in str(e_ve) + str(e_va) and e_cs.payload["code"] == "unauthenticated"
     assert pol.serialize_result([_acct(), {"s": SecretStr("x")}])[1] == {"s": "[REDACTED]"}
     it, ra, rb = {"$ref": "#/$defs/Item"}, {"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}

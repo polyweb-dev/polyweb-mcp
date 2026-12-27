@@ -101,6 +101,8 @@ from polyweb.persistence.limit_ledger import (
     release_sync_lease,
     safe_window_cutoff,
     safe_window_expires_at,
+    sync_single_tier_json,
+    sync_single_tier_list,
 )
 from polyweb.persistence.limit_ledger import _decode_detail as _decode_detail
 from polyweb.persistence.limit_purge import purge_expired_rate_attempts
@@ -568,6 +570,9 @@ class LimitRepository:
                     sync_error_code=None,
                     observed_at=_timestamp(observed_at),
                     version=row.version + 1,
+                    tier_json=sync_single_tier_json(
+                        row.tier_json, pool_id, None, source=source, confidence=Confidence.UNKNOWN
+                    ),
                 )
             )
             await _insert_event(
@@ -2754,7 +2759,8 @@ async def _effective_observation(
         )
         adjusted = _remaining_after(snapshot.remaining, debits)
         if adjusted is not None and adjusted != effective.remaining:
-            effective = effective.model_copy(update={"remaining": adjusted})
+            tiers = sync_single_tier_list(effective.tiers, effective.pool_id, adjusted)
+            effective = effective.model_copy(update={"remaining": adjusted, "tiers": tiers})
     if terminal and row is not None:
         effective = effective.model_copy(
             update={"source": _TAVILY_VENDOR_402_SOURCE, "confidence": Confidence(row.confidence)}

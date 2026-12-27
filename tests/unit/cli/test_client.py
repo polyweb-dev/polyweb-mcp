@@ -154,11 +154,20 @@ async def test_config_and_execution_cli_flows(tmp_path, monkeypatch, capsys):
         if req.url.path == "/search":
             r = [{"title": "Py Doc", "url": "https://docs.python.org/", "snippet": "hi"}]
             p = {"query": b["query"], "provider": "exa", "total_results": 1, "results": r}
+            p["provider_metadata"] = {"next_cursor": "cur-next-1"}
             return httpx.Response(200, json={**p, "cache": {"cached": True, "tier": "exact"}})
         d = {"url": b["url"], "title": "Pg", "content": "RAW_BODY", "content_type": "text/plain"}
         d["fetched_at"] = _NOW.isoformat()
         c = {"cached": True, "tier": "url"}
-        return httpx.Response(200, json={"provider": "firecrawl", "document": d, "cache": c})
+        return httpx.Response(
+            200,
+            json={
+                "provider": "firecrawl",
+                "document": d,
+                "cache": c,
+                "provider_metadata": {"next_cursor": "cur-fetch-2"},
+            },
+        )
 
     tx = httpx.MockTransport(handler)
 
@@ -206,6 +215,7 @@ async def test_config_and_execution_cli_flows(tmp_path, monkeypatch, capsys):
     rc, out, _ = await go(s_cmd, tx)
     t1 = int(time.time() * 1000)
     assert rc == 0 and "provider=exa results=1 total=1 cache=exact" in out and "[1] Py Doc" in out
+    assert "next_cursor: cur-next-1" in out
     rb = seen[-1][3]
     assert seen[-1][1] == f"Bearer {sec}" and t0 + 5000 <= int(seen[-1][2]) <= t1 + 5000
     assert rb["country_code"] == "US" and rb["providerOptions"] == {"exa": {"type": "deep-lite"}}
@@ -222,7 +232,13 @@ async def test_config_and_execution_cli_flows(tmp_path, monkeypatch, capsys):
     )
     assert (await go(f_cmd, tx))[:2] == (0, "RAW_BODY")
     rc, out, _ = await go("fetch https://example.com/p --output text", tx)
-    assert rc == 0 and "title: Pg" in out and "cache: url" in out and "RAW_BODY" in out
+    assert (
+        rc == 0
+        and "title: Pg" in out
+        and "cache: url" in out
+        and "next_cursor: cur-fetch-2" in out
+        and "RAW_BODY" in out
+    )
     assert (await go("search q --limit 0"))[0] == 2 and (await go("fetch bad-url"))[0] == 2
     rc, _, err = await go("search q --api-key=fs_live_leak99")
     assert rc == 2 and "fs_live_leak99" not in err

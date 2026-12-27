@@ -54,6 +54,13 @@ async def test_admin_vault_pools_and_bindings_cli(tmp_path, monkeypatch, capsys)
     ex = dict(provider="exa", name="Exa", call_cost_usd="0.005")
     s_o = dict(strategy="free_first", providers=[ex], not_allowed=["tavily"])
     ro = dict(revision=2, search=s_o, fetch=dict(strategy="lowest_cost", providers=[]))
+    tm = dict(
+        id=lid,
+        provider_type="scrapecreators",
+        pool_key="team:a",
+        label="Team A",
+        credential_ids=[kid],
+    )
     vk, vp = f"/api/v1/account/vault/keys/{kid}", f"/api/v1/account/vault/pools/{lid}"
     pm, kv = f"/api/v1/projects/{pid}", "/api/v1/account/vault/keys"
 
@@ -63,6 +70,9 @@ async def test_admin_vault_pools_and_bindings_cli(tmp_path, monkeypatch, capsys)
         seen.append((m, p, req.headers.get("authorization"), b))
         r: dict[tuple[str, str], tuple[int, object]] = {
             ("POST", kv): (201, k1),
+            ("POST", "/api/v1/account/vault/teams"): (201, tm),
+            ("PUT", f"{vk}/team"): (200, k1 | {"team_pool_id": lid, "team_pool_label": "Team A"}),
+            ("DELETE", f"{vk}/team"): (200, k1),
             ("POST", f"{vk}/pools"): (201, pool),
             ("PATCH", vk): (200, k1 | {"label": (b or {}).get("label", "k1")}),
             ("DELETE", vk): (200, {"deleted_pools": st["del"]}),
@@ -73,7 +83,12 @@ async def test_admin_vault_pools_and_bindings_cli(tmp_path, monkeypatch, capsys)
             ("POST", f"{vp}/unassign"): (200, pool | {"project_id": None}),
             ("GET", f"{pm}/providers"): (200, pvs | ({"providers": []} if ep else {})),
         }
-        g1 = ((kv, [k1, k2]), ("/api/v1/account/vault/projects", vps), (f"{vk}/pools", [pool]))
+        g1 = (
+            (kv, [k1, k2]),
+            ("/api/v1/account/vault/projects", vps),
+            ("/api/v1/account/vault/teams", [tm]),
+            (f"{vk}/pools", [pool]),
+        )
         for k, v in (*g1, (f"{pm}/pools", [pp]), (f"{pm}/bindings", [bnd])):
             r[("GET", k)] = (200, [] if ep else v)
         r[("GET", f"{pm}/credentials")] = (200, [] if ep else [crd])
@@ -207,6 +222,9 @@ async def test_admin_vault_pools_and_bindings_cli(tmp_path, monkeypatch, capsys)
     txs += f"|bindings providers {pid}=[kill-switch]|bindings list {pid}=priority=1"
     txs += f"|bindings credentials {pid}=system  api_key|bindings routing-get {pid}=not_allowed="
     txs += f"|bindings routing-get {pid}=providers=(none)|vault keys list=k-plain"
+    txs += "|vault teams list=Team A|vault teams create --label TeamA=created vault team"
+    txs += f"|vault keys team set {kid} --team-id {lid}=assigned vault key"
+    txs += f"|vault keys team clear {kid}=cleared team mapping"
     for pair in txs.split("|"):
         c, want = pair.split("=", 1)
         rc, out, _ = await go(f"{c} --output text")

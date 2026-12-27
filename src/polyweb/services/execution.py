@@ -97,6 +97,7 @@ from polyweb.models.execution_failures import (
     ExecutionQueueExpired,
     ExecutionRequestInvalid,
     ExecutionStorageUnavailable,
+    provider_disabled_error,
 )
 from polyweb.models.observability import (
     TRACE_EVENT_PROVIDER_REQUEST,
@@ -1446,6 +1447,8 @@ class ExecutionService:
         preference = request.routing
         candidates = [leg for leg in legs if self._leg_allows(leg, request, operation)]
         if not candidates:
+            if legs and all(not leg.config.enabled for leg in legs):
+                raise provider_disabled_error([leg.provider for leg in legs])
             raise _no_eligible_provider(preference, operation)
         if preference.binding_id is not None:
             candidates = _filter_pinned_binding(candidates, preference.binding_id)

@@ -66,7 +66,9 @@ def _trace_row(t: mo.TraceSummary) -> str:
 
 def _usage_row(u: mon.ProviderUsageTotal) -> str:
     cost = f"  cost=${u.cost_usd}" if u.cost_usd is not None else ""
-    return f"{u.provider}  {u.operation.value}  units={u.total_units}  events={u.event_count}{cost}"
+    unit = " credits" if u.unit_kind and u.unit_kind.value == "CREDIT" else ""
+    a = f"{u.provider}  {u.operation.value}  units={u.total_units}{unit}"
+    return f"{a}  events={u.event_count}{cost}"
 
 
 def _plan_text(p: mr.SystemUpdatePlanResponse) -> str:
