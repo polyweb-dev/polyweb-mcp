@@ -665,6 +665,10 @@ def test_annotate_root_error_populates_provider_reason_billing_routing_and_sanit
     for bad_retry in (float("inf"), float("nan")):
         bad_rate = _pe("rate_limited", 429, {"retry_after_seconds": bad_retry})
         assert error_reason_of(bad_rate) == "Firecrawl rate limit reached (HTTP 429)"
+    sc_err = ProviderOperationError(
+        ProviderError(provider="scrapecreators", code="rate_limited", status_code=429, message="x")
+    )
+    assert error_reason_of(sc_err) == "ScrapeCreators rate limit reached (HTTP 429)"
     assert error_reason_of(RuntimeError("secret raw msg")) is None
     store_err = LimitStoreUnavailable("sqlite busy")
     assert error_type_of(store_err) == "execution_unavailable"

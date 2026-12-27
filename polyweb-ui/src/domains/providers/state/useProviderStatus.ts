@@ -4,6 +4,7 @@ import { errorMessage } from "@/shared/api/http";
 import { useControlLoader } from "@/shared/lib/useControlLoader";
 import type { ProviderConfig } from "@/domains/providers/model/types";
 import { toBackendId } from "@/domains/providers/api/idMapping";
+import { providerIdentity } from "@/domains/providers/model/providerIdentity";
 import { mapProviderRows, updateProviderFromWire } from "@/domains/providers/model/providerMapping";
 import type { ShowToast } from "./context";
 
@@ -59,7 +60,8 @@ export function useProviderStatus({
       try {
         const wire = await apiService.patchProvider(toBackendId(id), { enabled });
         setProviders((previous) => updateProviderFromWire(previous, wire));
-        showToast(`${enabled ? "Enabled" : "Disabled"} provider "${id}"`, "success");
+        const label = providerIdentity(id).name || id;
+        showToast(`${enabled ? "Enabled" : "Disabled"} ${label}`, "success");
       } catch (error) {
         showToast(errorMessage(error, "Unable to update provider"), "error");
       }

@@ -6,6 +6,7 @@ import { FetchErrorBanner } from "./FetchErrorBanner"
 import { FetchResult } from "./FetchResult"
 import { isNoProviderConfigured } from "./noProviderConfigured"
 import { ProviderSetupNotice } from "./ProviderSetupNotice"
+import { SystemDisabledProvidersNotice } from "./SystemDisabledProvidersNotice"
 import { pinnedProviderName } from "./setupGuidance"
 
 interface FetchSectionProps {
@@ -33,7 +34,10 @@ export function FetchSection({ controller, renderTraceDetails }: FetchSectionPro
       >
         <FetchComposer controller={controller} />
       </div>
-      {controller.noProviderForMode && <ProviderSetupNotice projectId={controller.projectId} providerName={pinnedProviderName(controller)} />}
+      <SystemDisabledProvidersNotice providers={controller.systemDisabledProviders} canEditSystem={controller.canEditSystem} />
+      {controller.noProviderForMode && controller.systemDisabledProviders.length === 0 && (
+        <ProviderSetupNotice projectId={controller.projectId} providerName={pinnedProviderName(controller)} />
+      )}
 
       {controller.fetchError !== null &&
         (isNoProviderConfigured(controller.fetchError) ? (

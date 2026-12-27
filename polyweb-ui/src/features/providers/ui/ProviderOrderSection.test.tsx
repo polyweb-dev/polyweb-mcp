@@ -359,4 +359,26 @@ describe("Provider order section", () => {
     expect(within(table).queryByText(/99/)).toBeNull()
   })
 
+  it("explains system-disabled not_allowed rows without misleadingly prompting to turn them on here", async () => {
+    const order = document()
+    order.search.providers = [{ provider: "scrapecreators", name: "ScrapeCreators", callCostUsd: "0.00188", keyless: false }]
+    order.search.notAllowed = ["exa"]
+    mocks.get.mockResolvedValue(order)
+    const sc = { providerType: "scrapecreators", name: "ScrapeCreators", keyless: false, capability: ["search", "fetch"],
+      killSwitch: true, systemEnabledOperations: [], available: true, enabled: false,
+      credentials: [], bindings: [], effectiveOperations: [] } as ProviderOrderContext["providers"][number]
+    const exa = { providerType: "exa", name: "Exa", keyless: false, capability: ["search", "fetch"],
+      killSwitch: true, systemEnabledOperations: [], available: true, enabled: false,
+      credentials: [], bindings: [], effectiveOperations: [] } as ProviderOrderContext["providers"][number]
+    render(<ProviderOrderSection context={context({ providers: [sc, exa], isOwner: true, canEditSystem: true, poolOperations: () => ["fetch"] })} />)
+    const table = await screen.findByRole("table", { name: "Search provider order" })
+    const scRow = within(table).getByText("ScrapeCreators").closest("tr") as HTMLElement
+    expect(within(scRow).getByText("Disabled by system")).toBeInTheDocument()
+    expect(within(scRow).getByText("ScrapeCreators").parentElement).toHaveClass("whitespace-nowrap")
+    const exaRow = within(table).getByText("Exa").closest("tr") as HTMLElement
+    expect(exaRow).toHaveTextContent(/Not in the Search order\. Off in system\./)
+    expect(exaRow).not.toHaveTextContent(/Turn it on to add it to the end/)
+    expect(within(exaRow).getByRole("link", { name: "Turn on in System Providers" })).toHaveAttribute("href", "/system/providers")
+  })
+
 })

@@ -2414,7 +2414,7 @@ const SUPPORT_MASKS: Record<string, number> = {
 function initialProviders(): StubProvider[] {
   return PROVIDER_ORDER.map((id, index) => {
     const supportMask = SUPPORT_MASKS[id] ?? 7
-    const enableMask = id === "scrapecreators" ? 6 : 7
+    const enableMask = 7
     return {
       provider_id: id,
       enabled: (enableMask & supportMask & 1) !== 0,

@@ -51,11 +51,10 @@ PROVIDER_SUPPORT_MASKS: dict[ProviderName, int] = {
 }
 
 # Installation default enablement overrides for providers held behind staged
-# rollout. Global bit is off while tool choices stay preserved so flipping
-# installation enablement on (``{"enabled": true}``) activates both operations.
-PROVIDER_DEFAULT_ENABLE_MASKS: dict[ProviderName, int] = {
-    ProviderName.SCRAPECREATORS: SEARCH_BIT | FETCH_BIT,
-}
+# rollout. Empty when every provider defaults to ``ALL_BITS`` (7); keyed-only
+# providers like ScrapeCreators still route zero traffic until a vault key is
+# added and a project pool is assigned.
+PROVIDER_DEFAULT_ENABLE_MASKS: dict[ProviderName, int] = {}
 
 
 def default_enable_mask(provider: ProviderName) -> int:

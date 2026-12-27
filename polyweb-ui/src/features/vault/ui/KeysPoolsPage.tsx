@@ -4,6 +4,7 @@ import { Layers, Sparkles } from "lucide-react"
 import { useAuth } from "@/domains/auth"
 import { providerTypeName } from "@/domains/providers"
 import { createBalanceKeyFor } from "../model/capacityKeys"
+import { useCatalogDisabledProviders } from "../model/useCatalogDisabledProviders"
 import { deleteKeyPool, deleteVaultKey, disconnectVaultOAuth, getVaultOAuth, keyServesCalls, listKeyPools, listVaultKeys, listVaultProjects, unassignKeyPool } from "@/domains/vault"
 import type { KeyPool, VaultKeyDeleteResult, VaultProject } from "@/domains/vault"
 import { ApiError } from "@/shared/api/http"
@@ -99,10 +100,11 @@ async function runConfirmAction(
   return undefined
 }
 
-function renderVaultContent({ resource, projects, canManageTeams, onAdd, onKey, onPool }: {
+function renderVaultContent({ resource, projects, canManageTeams, disabledProviders, onAdd, onKey, onPool }: {
   resource: VaultResource
   projects: VaultProject[]
   canManageTeams: boolean
+  disabledProviders: ReadonlySet<string>
   onAdd: (provider: string) => void
   onKey: (type: KeyAction, row: VaultRow) => void
   onPool: (type: PoolAction, row: VaultRow, pool: KeyPool) => void
@@ -111,8 +113,8 @@ function renderVaultContent({ resource, projects, canManageTeams, onAdd, onKey, 
   if (resource.status === "error") return loadErrorView(resource.error, () => void resource.reload())
   const { rows } = resource.data
   return <div className="space-y-8">
-    {rows.length > 0 && <KeysTable rows={rows} projects={projects} canManageTeams={canManageTeams} onKey={onKey} onPool={onPool} />}
-    <ProvidersWithoutKeys rows={rows} onAdd={onAdd} />
+    {rows.length > 0 && <KeysTable rows={rows} projects={projects} canManageTeams={canManageTeams} disabledProviders={disabledProviders} onKey={onKey} onPool={onPool} />}
+    <ProvidersWithoutKeys rows={rows} disabledProviders={disabledProviders} onAdd={onAdd} />
   </div>
 }
 
@@ -166,6 +168,7 @@ function headerActions(open: (dialog: Dialog) => void) {
 export function KeysPoolsPage({ canManageTeams = false }: { canManageTeams?: boolean } = {}) {
   const { account } = useAuth()
   const navigate = useNavigate()
+  const { disabledProviders } = useCatalogDisabledProviders()
   const resource = useScopedResource({ scopeKey: vaultScopeKey(account), load: loadVault })
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const [pending, setPending] = useState(false)
@@ -228,6 +231,7 @@ export function KeysPoolsPage({ canManageTeams = false }: { canManageTeams?: boo
           resource,
           projects,
           canManageTeams,
+          disabledProviders,
           onAdd: (provider) => setDialog({ type: "add", provider }),
           onKey: (type, row) => {
             if (type === "balance") void connectNewBalance(row)

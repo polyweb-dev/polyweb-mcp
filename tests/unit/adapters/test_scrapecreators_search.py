@@ -1719,8 +1719,8 @@ def test_search_normalizer_edge_cases_dedup_invalid_urls_caps_errors_and_sanitiz
         "See (http://127.0.0.1) and (https://en.wikipedia.org/wiki/Python_(lang))."
     ) == ("See ([REDACTED]) and (https://en.wikipedia.org/wiki/Python_(lang)).")
 
-    # 7. All 40 GET Search routes exist; Delivery 05 registers ScrapeCreators disabled by default
+    # 7. All 40 GET Search routes exist; ScrapeCreators is registered enabled by default
     assert len(SEARCH_ROUTES) == 40
     assert ProviderName.SCRAPECREATORS.value in {p.value for p in ProviderName}
     assert adapter_factory("scrapecreators") is ScrapeCreatorsAdapter
-    assert get_provider_configs()[ProviderName.SCRAPECREATORS].enabled is False
+    assert get_provider_configs()[ProviderName.SCRAPECREATORS].enabled is True

@@ -175,14 +175,22 @@ async def test_disabled_by_default_rotation_revocation_and_private_project_key(
                 == 200
             )
 
-        # Installation enablement starts OFF (enable_mask=6, support_mask=7)
+        # Installation enablement starts ON (enable_mask=7, support_mask=7)
         status_resp = client.get("/api/v1/providers/scrapecreators", headers=admin_headers)
         assert status_resp.status_code == 200
-        assert status_resp.json()["enabled"] is False
-        assert status_resp.json()["enable_mask"] == 6
+        assert status_resp.json()["enabled"] is True
+        assert status_resp.json()["enable_mask"] == 7
         assert status_resp.json()["support_mask"] == 7
 
         key_id = _bind_scrapecreators_key(client, admin_headers, pid, _KEY_V1)
+
+        # Explicitly disable globally (enable_mask=6) to prove kill-switch fail-closed
+        disabled = client.patch(
+            "/api/v1/providers/scrapecreators", json={"enabled": False}, headers=admin_headers
+        )
+        assert disabled.status_code == 200
+        assert disabled.json()["enabled"] is False
+        assert disabled.json()["enable_mask"] == 6
 
         # Create a private project API key (fs_live_...) for caller execution
         api_key_resp = client.post(

@@ -251,7 +251,10 @@ async def staged_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         for disabled in (ProviderName.KEENABLE, ProviderName.TAVILY):
             await persist_provider_config(repo, disabled, ProviderConfig(enable_mask=0))
         await persist_provider_config(repo, ProviderName.SERPER, ProviderConfig(enable_mask=7))
-        # ScrapeCreators MUST stay at its default-off installation enablement (enable_mask=6)
+        # Stage 0 drill explicitly disables ScrapeCreators globally (enable_mask=6)
+        await persist_provider_config(
+            repo, ProviderName.SCRAPECREATORS, ProviderConfig(enable_mask=6)
+        )
 
         admin_user = await create_temp_user(repo, temp_email("sc-d12-admin"), system_admin=True)
         admin = temp_principal(admin_user)

@@ -25,21 +25,23 @@ function projectNames(row: VaultRow, projects: readonly VaultProject[]): string[
 }
 
 /** Kind and health tags of one key, beside its label. */
-function keyTags(row: VaultRow) {
+function keyTags(row: VaultRow, disabledBySystem: boolean) {
   const item = row.key
   return <>
     {item.auth_mode === "keyless" && <Tag>Free tier, no key</Tag>}
     {item.auth_mode === "oauth" && <><Tag>OAuth</Tag> <OAuthStatusTag status={row.oauth} /></>}
     {item.team_pool_label && <Tag>Team: {item.team_pool_label}</Tag>}
     <BalanceTag row={row} />
+    {disabledBySystem && <Tag tone="warning">Disabled by system</Tag>}
     {item.status !== "active" && <Tag tone="warning">Needs attention</Tag>}
   </>
 }
 
-export function KeyRows({ row, open, projects, actions, onToggle, onPool }: {
+export function KeyRows({ row, open, projects, disabledBySystem = false, actions, onToggle, onPool }: {
   row: VaultRow
   open: boolean
   projects: VaultProject[]
+  disabledBySystem?: boolean
   actions: Parameters<typeof RowActionsMenu>[0]["actions"]
   onToggle: () => void
   onPool: (action: PoolAction, pool: KeyPool) => void
@@ -55,7 +57,7 @@ export function KeyRows({ row, open, projects, actions, onToggle, onPool }: {
         </button>
         <ProviderBadge providerId={providerIdentity(item.provider_type).id} name={providerTypeName(item.provider_type)} />
       </div></td>
-      <td><div className="flex flex-wrap items-center gap-2"><span>{item.label}</span>{keyTags(row)}</div></td>
+      <td><div className="flex flex-wrap items-center gap-2"><span>{item.label}</span>{keyTags(row, disabledBySystem)}</div></td>
       <td>
         <button type="button" onClick={onToggle} title={names.join(", ")}
           className={cn("text-left hover:underline", names.length === 0 && "text-[var(--muted)]")}>

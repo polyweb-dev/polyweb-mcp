@@ -5,6 +5,7 @@ import exaLogo from "@/assets/exa.webp"
 import firecrawlLogo from "@/assets/firecrawl.webp"
 import keenableLogo from "@/assets/keenable.webp"
 import parallelLogo from "@/assets/parallel.webp"
+import scrapecreatorsLogo from "@/assets/scrapecreators.webp"
 import serperLogo from "@/assets/serper.webp"
 import tavilyLogo from "@/assets/tavily.webp"
 import tinyfishLogo from "@/assets/tinyfish.webp"
@@ -18,6 +19,8 @@ const LOGO_MAP: Record<string, string> = {
   firecrawl: firecrawlLogo,
   keenable: keenableLogo,
   parallel: parallelLogo,
+  scrapecreators: scrapecreatorsLogo,
+  "scrape creators": scrapecreatorsLogo,
   serper: serperLogo,
   "serper.dev": serperLogo,
   tavily: tavilyLogo,

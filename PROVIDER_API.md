@@ -3,7 +3,7 @@
 This document is the source of truth for provider-native Search and Fetch
 options exposed by the Polyweb MCP REST API and MCP tools. It covers the ten
 providers registered by Polyweb MCP (with ScrapeCreators pinned to the
-**2026-12-20** OpenAPI snapshot and staged disabled by default, `enable_mask=6`).
+**2026-12-20** OpenAPI snapshot, enabled by default with `enable_mask=7` and keyed-only).
 The vendor links below are their current official API references; update this
 document and the typed request models together when those references change.
 
@@ -165,10 +165,10 @@ Fetch operation and a binding of it cannot enable one.
 Official references: [ScrapeCreators Docs](https://docs.scrapecreators.com/),
 [Pinned OpenAPI (`2026-12-20`, SHA-256 `15a3d0c99b0573b8dcf04fa7c2b149f7fdf1a6fb5491902643192d3302469e53`)](https://docs.scrapecreators.com/openapi.json).
 
-**Staged default-off release.** ScrapeCreators ships registered with `enable_mask=6`
-(`SEARCH_BIT | FETCH_BIT`, global routing OFF) so existing installations see zero
-behavioral change until an administrator enables it and configures vault credentials,
-explicit team pool mappings, and project cost ceilings. See
+**Default enablement & kill switch.** ScrapeCreators is registered with `enable_mask=7`
+(`ALL_BITS`, matching all other providers). Because it has no keyless tier, existing
+installations see zero behavioral change until an administrator adds a vault key and assigns
+a project pool; disabling globally (`enable_mask=6`) stops all calls immediately. See
 [polyweb-docs/src/content/docs/providers/scrapecreators.md](polyweb-docs/src/content/docs/providers/scrapecreators.md)
 for the complete 214-operation inventory, staged rollout playbook, and rollback
 procedure.

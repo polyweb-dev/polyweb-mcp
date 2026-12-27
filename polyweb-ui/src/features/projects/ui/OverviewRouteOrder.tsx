@@ -1,4 +1,5 @@
 import { providerIdentity } from "@/domains/providers"
+import type { ProviderTypeView } from "@/domains/providers"
 import { LoadingRows } from "@/shared/ui/LoadingRows"
 import type { OrderProvider, ProjectOrder } from "@/domains/routing"
 import type { ScopedResourceState } from "@/shared/lib/useScopedResource"
@@ -40,13 +41,27 @@ function orderList({ label, providers, destination, canConfigure }: OrderListOpt
   )
 }
 
+function activeProviders(
+  list: readonly OrderProvider[],
+  operation: "search" | "fetch",
+  views?: readonly ProviderTypeView[],
+): readonly OrderProvider[] {
+  if (!views) return list
+  return list.filter((item) => {
+    const view = views.find((entry) => entry.providerType === item.provider)
+    return !view || (!view.killSwitch && view.systemEnabledOperations.includes(operation))
+  })
+}
+
 export function OverviewRouteOrder({
   projectId,
   order,
+  providers,
   canConfigure,
 }: {
   projectId: string
   order: ScopedResourceState<ProjectOrder>
+  providers?: readonly ProviderTypeView[]
   canConfigure: boolean
 }) {
   return (
@@ -61,8 +76,8 @@ export function OverviewRouteOrder({
       {order.status === "loading" && <LoadingRows label="Loading provider order…" rows={2} />}
       {order.status === "error" && <p role="alert" className="text-[13px] text-[var(--muted)]">The provider order did not load</p>}
       {order.status === "ready" && <div className="space-y-4">
-        {orderList({ label: "Search order", providers: order.data.search.providers, destination: `/p/${projectId}/providers?operation=search`, canConfigure })}
-        {orderList({ label: "Fetch order", providers: order.data.fetch.providers, destination: `/p/${projectId}/providers?operation=fetch`, canConfigure })}
+        {orderList({ label: "Search order", providers: activeProviders(order.data.search.providers, "search", providers), destination: `/p/${projectId}/providers?operation=search`, canConfigure })}
+        {orderList({ label: "Fetch order", providers: activeProviders(order.data.fetch.providers, "fetch", providers), destination: `/p/${projectId}/providers?operation=fetch`, canConfigure })}
       </div>}
     </Section>
   )

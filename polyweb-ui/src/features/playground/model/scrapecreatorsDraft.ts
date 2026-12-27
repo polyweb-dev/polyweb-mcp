@@ -19,6 +19,7 @@ import {
   type ScrapeCreatorsMode,
   type ScrapeCreatorsRouteSpec,
 } from "./scrapecreatorsCatalog"
+import { inferFetchResourceFromUrl } from "./scrapecreatorsUrlInfer"
 
 export interface ScrapeCreatorsPolicy {
   maxCreditsPerCall: number
@@ -40,6 +41,8 @@ export interface ScrapeCreatorsDraft {
   mode: ScrapeCreatorsMode
   platform: string
   resource: string
+  /** True after the user manually selects a resource; cleared when switching platform or mode. */
+  resourceManuallySet?: boolean
   filters: Record<string, ScrapeCreatorsFilterValue>
   cursor: string
   page: string
@@ -81,14 +84,22 @@ export function policyFromProjectSettings(settings: ProjectSettings | null | und
   }
 }
 
+function validInferredFetchResource(platform: string, fetchUrl: string): string | null {
+  const candidate = inferFetchResourceFromUrl(platform, fetchUrl)
+  return candidate && findScrapeCreatorsRoute("fetch", platform, candidate) ? candidate : null
+}
+
 export function createScrapeCreatorsDraft(mode: ScrapeCreatorsMode, fetchUrl = ""): ScrapeCreatorsDraft {
   const inferred = mode === "fetch" ? inferFetchPlatformFromUrl(fetchUrl) : null
   const platform = inferred ?? defaultPlatformForMode(mode)
-  const resource = defaultResourceFor(mode, platform)
+  const resource =
+    (mode === "fetch" && inferred ? validInferredFetchResource(inferred, fetchUrl) : null) ??
+    defaultResourceFor(mode, platform)
   return {
     mode,
     platform,
     resource,
+    resourceManuallySet: false,
     filters: {},
     cursor: "",
     page: "",
@@ -143,15 +154,18 @@ export function setDraftOperation(
   }
 }
 
-/** Switch platform, pick its default resource, and clear incompatible options, cursor, and opt-in. */
-export function setDraftPlatform(draft: ScrapeCreatorsDraft, nextPlatform: string): ScrapeCreatorsDraft {
-  if (draft.platform === nextPlatform) return draft
-  const resource = defaultResourceFor(draft.mode, nextPlatform)
-  const nextRoute = findScrapeCreatorsRoute(draft.mode, nextPlatform, resource)
+function applyPlatformAndResource(
+  draft: ScrapeCreatorsDraft,
+  platform: string,
+  resource: string,
+  resourceManuallySet: boolean,
+): ScrapeCreatorsDraft {
+  const nextRoute = findScrapeCreatorsRoute(draft.mode, platform, resource)
   return {
     ...draft,
-    platform: nextPlatform,
+    platform,
     resource,
+    resourceManuallySet,
     filters: retainCompatibleFilters(draft.filters, nextRoute),
     cursor: "",
     page: "",
@@ -160,19 +174,16 @@ export function setDraftPlatform(draft: ScrapeCreatorsDraft, nextPlatform: strin
   }
 }
 
+/** Switch platform, pick its default resource, and clear incompatible options, cursor, and opt-in. */
+export function setDraftPlatform(draft: ScrapeCreatorsDraft, nextPlatform: string): ScrapeCreatorsDraft {
+  if (draft.platform === nextPlatform) return draft
+  return applyPlatformAndResource(draft, nextPlatform, defaultResourceFor(draft.mode, nextPlatform), false)
+}
+
 /** Switch resource on the current platform, clearing cursor/page and any incompatible filters. */
 export function setDraftResource(draft: ScrapeCreatorsDraft, nextResource: string): ScrapeCreatorsDraft {
-  if (draft.resource === nextResource) return draft
-  const nextRoute = findScrapeCreatorsRoute(draft.mode, draft.platform, nextResource)
-  return {
-    ...draft,
-    resource: nextResource,
-    filters: retainCompatibleFilters(draft.filters, nextRoute),
-    cursor: "",
-    page: "",
-    cacheMaxAge: nextRoute?.supportsCacheMaxAge ? draft.cacheMaxAge : "",
-    paidOptInConfirmed: false,
-  }
+  if (draft.resource === nextResource && draft.resourceManuallySet) return draft
+  return applyPlatformAndResource(draft, draft.platform, nextResource, true)
 }
 
 /** Update one route filter, clearing mutually exclusive partners and resetting paid opt-in. */
@@ -197,12 +208,24 @@ export function setDraftFilter(
   return { ...draft, filters: nextFilters, paidOptInConfirmed: false }
 }
 
-/** Sync Fetch platform/resource when the user pastes a URL from another supported host. */
+/** Sync Fetch platform and canonical resource when the user pastes a URL. */
 export function syncDraftWithFetchUrl(draft: ScrapeCreatorsDraft, url: string): ScrapeCreatorsDraft {
   if (draft.mode !== "fetch") return draft
-  const inferred = inferFetchPlatformFromUrl(url)
-  if (!inferred || inferred === draft.platform) return draft
-  return setDraftPlatform(draft, inferred)
+  const inferredPlatform = inferFetchPlatformFromUrl(url)
+  if (!inferredPlatform) return draft
+  const inferredResource = validInferredFetchResource(inferredPlatform, url)
+  if (inferredPlatform !== draft.platform) {
+    return applyPlatformAndResource(
+      draft,
+      inferredPlatform,
+      inferredResource ?? defaultResourceFor("fetch", inferredPlatform),
+      false,
+    )
+  }
+  if (!draft.resourceManuallySet && inferredResource && inferredResource !== draft.resource) {
+    return applyPlatformAndResource(draft, inferredPlatform, inferredResource, false)
+  }
+  return draft
 }
 
 export function setDraftCursor(draft: ScrapeCreatorsDraft, cursor: string): ScrapeCreatorsDraft {

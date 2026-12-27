@@ -59,7 +59,7 @@ For Serper, set `providerOptions.serper` to pick a Google search vertical (`sear
 }
 ```
 
-For ScrapeCreators (staged disabled by default), pin `routing: {"mode": "require", "providers": ["scrapecreators"], "allow_fallback": false}` with `providerOptions.scrapecreators` to select a social/ad/commerce discovery route or URL-anchored Fetch sub-resource (`profile`, `comments`, `transcript`, etc.) and pass normalized `cursor` tokens. Non-Google Search routes, Fetch sub-resources, and cursors lock the call to `scrapecreators` so Polyweb never silently reroutes or mixes cursors across providers; see the [ScrapeCreators guide](/providers/scrapecreators/).
+For ScrapeCreators, pin `routing: {"mode": "require", "providers": ["scrapecreators"], "allow_fallback": false}` with `providerOptions.scrapecreators` to select a social/ad/commerce discovery route or URL-anchored Fetch sub-resource (`profile`, `comments`, `transcript`, etc.) and pass normalized `cursor` tokens. Non-Google Search routes, Fetch sub-resources, and cursors lock the call to `scrapecreators` so Polyweb never silently reroutes or mixes cursors across providers; see the [ScrapeCreators guide](/providers/scrapecreators/).
 
 ```json
 {

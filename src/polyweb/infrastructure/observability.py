@@ -73,7 +73,7 @@ from polyweb.models.observability import (
     sanitize_cache_code,
 )
 from polyweb.models.projects import ProjectTracePolicy, TraceDetailPolicy
-from polyweb.models.provider_names import ProviderName
+from polyweb.models.provider_names import ProviderName, provider_display_name
 
 logger = logging.getLogger(__name__)
 
@@ -562,7 +562,11 @@ def error_reason_of(error: BaseException, *, provider: str | None = None) -> str
     if code not in _ALLOWLISTED_ERROR_CATEGORIES and pe is None:
         return None
     slug = provider_of_error(error, fallback=provider)
-    label = "All providers" if slug == "aggregated" else (slug.capitalize() if slug else "Provider")
+    label = (
+        "All providers"
+        if slug == "aggregated"
+        else (provider_display_name(slug) if slug else "Provider")
+    )
     s = getattr(pe, "status_code", None) or getattr(error, "status_code", None)
     http = f" (HTTP {s})" if type(s) is int and 100 <= s < 600 else ""
     d, f = getattr(pe, "details", None), getattr(error, "failure", None)

@@ -401,4 +401,28 @@ describe("ProjectOverviewPage", () => {
     // /p/p1/usage is gated on usage.read; rendering the link loops back to Overview.
     expect(within(savings).queryByRole("link", { name: /See cache details/i })).toBeNull()
   })
+
+  it("excludes globally disabled providers from the overview route order ranking", async () => {
+    const withDisabledBrave = {
+      project_id: "p1",
+      providers: [
+        {
+          provider_type: "brave",
+          capability: ["search"],
+          kill_switch: true,
+          system_enabled_operations: [],
+          available: true,
+          enabled: false,
+          credentials: [],
+          bindings: [],
+          effective_operations: [],
+        },
+      ],
+      allocations: [],
+    }
+    renderOverview(["project.read", "providers.read"], ok(withDisabledBrave))
+    const search = await screen.findByRole("list", { name: "Search order" })
+    expect(within(search).queryByText("Brave Search")).toBeNull()
+    expect(within(search).getByText("Keenable")).toBeInTheDocument()
+  })
 })

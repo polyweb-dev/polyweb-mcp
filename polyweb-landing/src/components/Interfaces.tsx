@@ -83,7 +83,7 @@ export function Interfaces() {
             rest="Same key, same router, same traces."
           />
           <p className="lede">
-            Every surface calls the same search and fetch across nine providers,
+            Every surface calls the same search and fetch across ten providers,
             follows the same routing rules and lands in the same Activity log.
             Pick the one that fits the job, or use all three.
           </p>
@@ -125,7 +125,7 @@ export function Interfaces() {
           ))}
         </div>
         <Reveal className="iface-foot">
-          <span>9 providers</span>
+          <span>10 providers</span>
           <span aria-hidden>·</span>
           <span>1 project key</span>
           <span aria-hidden>·</span>

@@ -151,3 +151,116 @@ async def test_order_requires_project_membership_and_provider_configuration(
             ).status_code
             == 404
         )
+
+
+@pytest.mark.asyncio
+async def test_globally_disabled_scrapecreators_stays_in_order_and_blocks_execution(
+    repository: SQLiteRepository, auth_secret: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Globally-disabled pooled providers stay in /routing/order with 0 execution calls."""
+    import httpx
+
+    monkeypatch.setenv("POLYWEB_ENCRYPTION_KEY", "routing-disabled-passphrase-4b11")
+    get_settings.cache_clear()
+    store = EncryptedDbSecretStore(repository, load_secret_codec(get_settings()))
+    upstream_hosts: list[str] = []
+
+    from tests.integration.services.oauth.oauth_stubs import install_http_stub
+
+    class _Wire:
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            upstream_hosts.append(request.url.host)
+            if request.url.host == "api.exa.ai":
+                return httpx.Response(
+                    200,
+                    json={
+                        "results": [
+                            {"title": "Exa hit", "url": "https://example.com", "text": "ok"}
+                        ]
+                    },
+                )
+            return httpx.Response(500, json={"error": "unexpected"})
+
+    install_http_stub(monkeypatch, _Wire())  # type: ignore[arg-type]
+    with TestClient(create_app([], repository=repository, secret_store=store)) as client:
+        pair = await register_system_admin_login(client, repository, temp_email("sc-order-admin"))
+        headers = raw_auth_headers(pair["access_token"])
+        status = client.get("/api/v1/providers/scrapecreators", headers=headers)
+        assert status.status_code == 200
+        assert status.json()["enabled"] is True and status.json()["enable_mask"] == 7
+
+        project = await seed_execution_project(repository, user_id=account_id_from_pair(pair))
+        await seed_order_pools(
+            repository,
+            project_id=project.project_id,
+            actor_id=project.actor_id,
+            store=store,
+            providers=("scrapecreators", "exa"),
+        )
+        path = f"/api/v1/projects/{project.project_id}/routing/order"
+        initial = client.get(path, headers=headers)
+        assert initial.status_code == 200
+        names = {item["provider"]: item["name"] for item in initial.json()["search"]["providers"]}
+        assert names == {"scrapecreators": "ScrapeCreators", "exa": "Exa"}
+
+        saved = client.put(
+            f"{path}/search",
+            headers=headers,
+            json={"strategy": "custom", "order": ["scrapecreators", "exa"]},
+        )
+        assert saved.status_code == 200
+
+        disabled = client.patch(
+            "/api/v1/providers/scrapecreators", headers=headers, json={"enabled": False}
+        )
+        assert disabled.status_code == 200 and disabled.json()["enable_mask"] == 6
+
+        while_off = client.get(path, headers=headers)
+        assert while_off.status_code == 200
+        assert [p["provider"] for p in while_off.json()["search"]["providers"]] == [
+            "scrapecreators",
+            "exa",
+        ]
+
+        reordered = client.put(
+            f"{path}/search",
+            headers=headers,
+            json={"strategy": "custom", "order": ["exa", "scrapecreators"]},
+        )
+        assert reordered.status_code == 200
+        assert [p["provider"] for p in reordered.json()["search"]["providers"]] == [
+            "exa",
+            "scrapecreators",
+        ]
+
+        refused = client.post(
+            "/search",
+            headers=headers,
+            json={
+                "project_id": str(project.project_id),
+                "query": "social",
+                "routing": {"mode": "require", "providers": ["scrapecreators"]},
+            },
+        )
+        assert refused.status_code == 503
+        assert "api.scrapecreators.com" not in upstream_hosts
+
+        auto_ok = client.post(
+            "/search",
+            headers=headers,
+            json={"project_id": str(project.project_id), "query": "fallback"},
+        )
+        assert auto_ok.status_code == 200, (auto_ok.text, upstream_hosts)
+        assert auto_ok.json()["provider"] == "exa"
+        assert "api.scrapecreators.com" not in upstream_hosts
+
+        reenabled = client.patch(
+            "/api/v1/providers/scrapecreators", headers=headers, json={"enabled": True}
+        )
+        assert reenabled.status_code == 200 and reenabled.json()["enable_mask"] == 7
+        after = client.get(path, headers=headers)
+        assert after.status_code == 200
+        assert [p["provider"] for p in after.json()["search"]["providers"]] == [
+            "exa",
+            "scrapecreators",
+        ]

@@ -109,7 +109,7 @@ export function Developers() {
 const FAQS = [
   {
     q: "Which providers does Polyweb support?",
-    a: "Brave, Exa, Firecrawl, Keenable, Parallel, Serper, Tavily, Tinyfish and You.com. All of them do search, and all but Brave also do page fetch. More providers are coming soon.",
+    a: "Brave, Exa, Firecrawl, Keenable, Parallel, ScrapeCreators, Serper, Tavily, Tinyfish and You.com. All of them do search, and all but Brave also do page fetch. More providers are coming soon.",
   },
   {
     q: "Do I need a key for every provider?",

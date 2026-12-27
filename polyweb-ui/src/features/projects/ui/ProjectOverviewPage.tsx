@@ -26,6 +26,7 @@ function useProviderView(accountId: string, projectId: string, enabled: boolean)
   const providers = view.status === "ready" ? view.data.providers : []
   return {
     ready: enabled && view.status === "ready",
+    readyProviders: enabled && view.status === "ready" ? providers : undefined,
     hasEffective: hasEffectiveRoute(providers),
   }
 }
@@ -103,6 +104,7 @@ export function ProjectOverviewPage() {
           <OverviewRouteOrder
             projectId={projectId}
             order={order}
+            providers={providerView.readyProviders}
             canConfigure={canConfigureProviders}
           />
         )}

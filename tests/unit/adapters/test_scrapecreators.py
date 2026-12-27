@@ -106,15 +106,15 @@ def test_registration_defaults_and_absent_credentials(monkeypatch: pytest.Monkey
     assert adapter_factory("scrapecreators") is ScrapeCreatorsAdapter
     assert PROVIDER_ENV_VARS[ProviderName.SCRAPECREATORS] == "POLYWEB_SCRAPECREATORS_API_KEY"
     assert PROVIDER_SUPPORT_MASKS[ProviderName.SCRAPECREATORS] == 7
-    assert default_enable_mask(ProviderName.SCRAPECREATORS) == 6
+    assert default_enable_mask(ProviderName.SCRAPECREATORS) == 7
 
     get_provider_configs.cache_clear()
     cfg = get_provider_configs()[ProviderName.SCRAPECREATORS]
-    assert cfg.enabled is False
-    assert cfg.enable_mask == 6
+    assert cfg.enabled is True
+    assert cfg.enable_mask == 7
     assert cfg.support_mask == 7
-    assert cfg.allows(UsageOperation.SEARCH) is False
-    assert cfg.allows(UsageOperation.FETCH) is False
+    assert cfg.allows(UsageOperation.SEARCH) is True
+    assert cfg.allows(UsageOperation.FETCH) is True
 
     monkeypatch.setenv("POLYWEB_SCRAPECREATORS_API_KEY", _SECRET)
     client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200)))

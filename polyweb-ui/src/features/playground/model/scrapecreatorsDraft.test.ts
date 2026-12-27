@@ -96,6 +96,32 @@ describe("scrapecreatorsDraft", () => {
     expect(synced.paidOptInConfirmed).toBe(false)
   })
 
+  it("auto-infers canonical Fetch resource from pasted URLs unless the user manually picked one", () => {
+    let draft = createScrapeCreatorsDraft("fetch")
+    expect(draft.platform).toBe("instagram")
+    expect(draft.resource).toBe("post")
+
+    // Same platform (instagram): profile URL updates resource from default post -> profile
+    draft = syncDraftWithFetchUrl(draft, "https://www.instagram.com/instagram/")
+    expect(draft.platform).toBe("instagram")
+    expect(draft.resource).toBe("profile")
+
+    // Switching back to a post URL updates resource back to post
+    draft = syncDraftWithFetchUrl(draft, "https://www.instagram.com/p/ABC123/")
+    expect(draft.resource).toBe("post")
+
+    // Cross-platform URLs infer both platform and canonical resource
+    expect(syncDraftWithFetchUrl(draft, "https://www.youtube.com/@mkbhd")).toMatchObject({ platform: "youtube", resource: "channel" })
+    expect(syncDraftWithFetchUrl(draft, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")).toMatchObject({ platform: "youtube", resource: "video" })
+    expect(syncDraftWithFetchUrl(draft, "https://x.com/openai")).toMatchObject({ platform: "twitter", resource: "profile" })
+    expect(syncDraftWithFetchUrl(draft, "https://www.reddit.com/r/python/")).toMatchObject({ platform: "reddit", resource: "subreddit" })
+    expect(syncDraftWithFetchUrl(draft, "https://www.amazon.com/shop/creator")).toMatchObject({ platform: "amazon", resource: "shop" })
+
+    // Explicit user choice on same platform is respected when pasting another URL
+    const manual = setDraftResource(draft, "comments")
+    expect(syncDraftWithFetchUrl(manual, "https://www.instagram.com/instagram/").resource).toBe("comments")
+  })
+
   it("computes 26cr base cost, paid AI transcript opt-in, transcript timeout, and blocks allow_long_transcription", () => {
     let draft = createScrapeCreatorsDraft("fetch")
     draft = setDraftPlatform(draft, "tiktok")

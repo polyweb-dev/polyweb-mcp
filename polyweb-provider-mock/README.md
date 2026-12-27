@@ -236,7 +236,7 @@ It emulates clocked `cache_max_age` hits (`1d`–`30d`, `credits_charged: 0`),
 0/1/10/15/25/26-credit tiers, per-key `api_key_credit_limit_exceeded` vs
 team-wide `insufficient_credits` 402 envelopes, 429/500/503 with `Retry-After`,
 and request counters at `GET /_mock/scrapecreators/counters`. ScrapeCreators
-stays globally disabled by default (`enable_mask=6`) after `seed_dev.py`, and
+defaults to globally enabled (`enable_mask=7`, keyed-only) after `seed_dev.py`, and
 `docker/dev/compose.yaml` blanks `POLYWEB_SCRAPECREATORS_API_KEY` so real keys
 never enter the dev stack.
 <!-- DEV-STACK END -->

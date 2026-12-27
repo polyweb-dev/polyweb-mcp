@@ -3,8 +3,8 @@
 Verifies zero drift between the pinned OpenAPI inventory (``inventory.py``),
 UI Playground catalog (``scrapecreatorsCatalogData.json``), provider-mock route
 table (``polyweb-provider-mock``), documentation (``scrapecreators.md``,
-``PROVIDER_API.md``, ``LIMITS.md``, ``.env.example``), and staged default-off
-enablement (``enable_mask=6``).
+``PROVIDER_API.md``, ``LIMITS.md``, ``.env.example``), and default installation
+enablement (``enable_mask=7``, kill switch ``enable_mask=6``).
 """
 
 from __future__ import annotations
@@ -107,13 +107,13 @@ def _assert_ui_route_matches(raw: dict[str, Any], route: ScrapeCreatorsRouteDesc
     assert (raw.get("def") == 1) is route.matcher.default_for_url
 
 
-def test_default_off_staged_release_and_dev_compose_safety() -> None:
-    """ScrapeCreators stays globally disabled by default (enable_mask=6) and blanked in dev."""
+def test_default_enablement_and_dev_compose_safety() -> None:
+    """ScrapeCreators defaults globally enabled (enable_mask=7) and stays blanked in dev."""
     mask = default_enable_mask(ProviderName.SCRAPECREATORS)
-    assert mask == 6
+    assert mask == 7
     cfg = ProviderConfig(enable_mask=mask)
-    assert cfg.enabled is False
-    assert cfg.enable_mask == 6
+    assert cfg.enabled is True
+    assert cfg.enable_mask == 7
     assert cfg.support_mask == 7
 
     dev_compose = (REPO_ROOT / "docker/dev/compose.yaml").read_text(encoding="utf-8")
@@ -123,7 +123,7 @@ def test_default_off_staged_release_and_dev_compose_safety() -> None:
     env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "POLYWEB_SCRAPECREATORS_API_KEY" in env_example
     assert "POLYWEB_SCRAPECREATORS_MAX_CONCURRENCY" in env_example
-    assert "enable_mask=6" in env_example
+    assert "enable_mask=7" in env_example
 
 
 def test_full_214_operation_inventory_reconciliation_across_backend_ui_mock_and_docs() -> None:
@@ -195,6 +195,7 @@ def test_full_214_operation_inventory_reconciliation_across_backend_ui_mock_and_
     limits_doc = (REPO_ROOT / "LIMITS.md").read_text(encoding="utf-8")
     for text_doc in (provider_api, limits_doc, docs_text):
         assert SCRAPECREATORS_OPENAPI_SHA256 in text_doc
+        assert "enable_mask=7" in text_doc
         assert "enable_mask=6" in text_doc
         assert "allow_long_transcription" in text_doc
         assert "api_key_credit_limit_exceeded" in text_doc
