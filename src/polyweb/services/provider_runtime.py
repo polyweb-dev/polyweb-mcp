@@ -22,9 +22,11 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final
+from uuid import UUID
 
 import httpx
 from pydantic import SecretStr, ValidationError
+from sqlalchemy import select
 
 from polyweb.adapters.base import ProviderAdapter
 from polyweb.configuration.provider_config import (
@@ -37,7 +39,10 @@ from polyweb.configuration.provider_config import (
 from polyweb.infrastructure.dates import month_start
 from polyweb.infrastructure.observability import suppress_payload_capture
 from polyweb.infrastructure.secrets import AsyncSecretStore, ProviderName
-from polyweb.infrastructure.trace_payloads import _request_could_route_to_scrapecreators
+from polyweb.infrastructure.trace_payloads import (
+    _request_could_route_to_scrapecreators,
+    _request_targets_scrapecreators,
+)
 from polyweb.models.contracts import (
     FetchRequest,
     QuotaSnapshot,
@@ -48,7 +53,10 @@ from polyweb.models.contracts import (
 )
 from polyweb.models.provider_access import ALL_BITS, validate_mask
 from polyweb.models.provider_limits import ProviderObservationScope
+from polyweb.persistence.bindings import ProjectBindingRow
+from polyweb.persistence.credentials import ProviderCredentialRow
 from polyweb.persistence.fast_reads import read_runtime_settings_sync
+from polyweb.persistence.key_pools import KeyPoolRepository
 from polyweb.persistence.storage import (
     QuotaWriteGuard,
     SQLiteRepository,
@@ -942,23 +950,50 @@ def schedule_quota_refresh(
         return None
 
 
+async def _project_has_scrapecreators_access(
+    repository: SQLiteRepository, project_id: UUID | None
+) -> bool:
+    sc = ProviderName.SCRAPECREATORS.value
+    async with repository.session() as session:
+        if project_id is None:
+            q = select(ProviderCredentialRow.id).where(ProviderCredentialRow.provider_type == sc)
+            return (await session.execute(q.limit(1))).first() is not None
+        pools = await KeyPoolRepository(session).list_for_project(project_id)
+        if any(p.provider_type == sc for p in pools):
+            return True
+        stmt = (
+            select(ProjectBindingRow.id)
+            .join(
+                ProviderCredentialRow, ProjectBindingRow.credential_id == ProviderCredentialRow.id
+            )
+            .where(
+                ProjectBindingRow.project_id == str(project_id),
+                ProviderCredentialRow.provider_type == sc,
+            )
+        )
+        return (await session.execute(stmt.limit(1))).first() is not None
+
+
 async def suppress_capture_if_scrapecreators_eligible(
     repository: SQLiteRepository | None,
     request: SearchRequest | FetchRequest,
 ) -> None:
     """Downgrade trace capture on pre-dispatch errors when ScrapeCreators is eligible."""
-
-    if not _request_could_route_to_scrapecreators(request):
+    if _request_targets_scrapecreators(request):
+        suppress_payload_capture()
         return
-    operation = (
-        UsageOperation.SEARCH if isinstance(request, SearchRequest) else UsageOperation.FETCH
-    )
+    if not _request_could_route_to_scrapecreators(request) or repository is None:
+        return
+    op = UsageOperation.SEARCH if isinstance(request, SearchRequest) else UsageOperation.FETCH
     try:
-        config = await effective_provider_config(repository, ProviderName.SCRAPECREATORS)
+        cfg = await effective_provider_config(repository, ProviderName.SCRAPECREATORS)
+        eligible = cfg.allows(op) and await _project_has_scrapecreators_access(
+            repository, request.project_id
+        )
     except Exception:
         suppress_payload_capture()
         return
-    if config.allows(operation):
+    if eligible:
         suppress_payload_capture()
 
 

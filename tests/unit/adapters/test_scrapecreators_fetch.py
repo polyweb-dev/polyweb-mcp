@@ -996,10 +996,10 @@ def test_normalizer_cursors_errors_and_disabled_provider_registration() -> None:
             == "https://www.facebook.com/acme"
         )
 
-    # Delivery 05: ScrapeCreators is registered in ProviderName/adapter_factory, disabled by default
+    # ScrapeCreators is registered in ProviderName/adapter_factory and enabled by default
     assert ProviderName.SCRAPECREATORS.value in {p.value for p in ProviderName}
     assert adapter_factory("scrapecreators") is ScrapeCreatorsAdapter
-    assert get_provider_configs()[ProviderName.SCRAPECREATORS].enabled is False
+    assert get_provider_configs()[ProviderName.SCRAPECREATORS].enabled is True
 
 
 def test_normalizer_renders_link_in_bio_audience_collection_and_items() -> None:

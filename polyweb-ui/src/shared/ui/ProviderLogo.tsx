@@ -25,7 +25,6 @@ const LOGO_MAP: Record<string, string> = {
   "serper.dev": serperLogo,
   tavily: tavilyLogo,
   tinyfish: tinyfishLogo,
-  you: youcomLogo,
   youcom: youcomLogo,
   "you.com": youcomLogo,
 }

@@ -263,7 +263,7 @@ async def test_forwarded_402_nested_detail_extracts_provider_and_budget_code() -
             "brave",
             False,
             False,
-            "No eligible Brave pool is configured",
+            "No eligible Brave Search pool is configured",
         ),
         (
             500,
@@ -384,25 +384,25 @@ async def test_forwarded_auth_and_cache_miss_preserve_wire_request_id(
             "policy_denied",
             403,
             "not_permitted",
-            "Scrapecreators request blocked by project cost policy",
+            "ScrapeCreators request blocked by project cost policy",
         ),
         (
             "team_pool_mapping_required",
             422,
             "request_rejected",
-            "Scrapecreators shared credentials require an explicit team pool",
+            "ScrapeCreators shared credentials require an explicit team pool",
         ),
         (
             "budget_price_unknown",
             422,
             "request_rejected",
-            "Scrapecreators request has no known price under a finite budget",
+            "ScrapeCreators request has no known price under a finite budget",
         ),
         (
             "route_suspended",
             503,
             "provider_error",
-            "Scrapecreators route is suspended after an observed overcharge",
+            "ScrapeCreators route is suspended after an observed overcharge",
         ),
     ],
 )

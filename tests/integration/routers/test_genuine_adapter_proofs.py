@@ -384,6 +384,10 @@ async def test_put_then_on_demand_test_constructs_genuine_adapter(
         assert put.status_code == 201
         assert_no_sentinels(put.text, (sentinel,), "credential creation")
         if provider is ProviderName.SCRAPECREATORS:
+            disable = client.patch(
+                "/api/v1/providers/scrapecreators", json={"enabled": False}, headers=headers
+            )
+            assert disable.status_code == 200, disable.text
             disabled = client.post(
                 "/search",
                 headers=headers,

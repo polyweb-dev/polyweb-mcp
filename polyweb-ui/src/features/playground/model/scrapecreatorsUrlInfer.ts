@@ -10,37 +10,14 @@ const LINK_IN_BIO = new Set(["linktree", "komi", "pillar", "linkbio", "linkme"])
 const TWITCH_RESERVED = /^\/(videos|directory|downloads|jobs|p|settings|search|u|clips?)(\/|$)/i
 
 const PATH_RULES: Readonly<Record<string, readonly PathRule[]>> = {
-  instagram: [
-    [/^\/(p|reel|tv)\/[^/]+/i, "post"], [/^\/reels\/audio\/[^/]+/i, "audio_reels"], [/^\/reels\/?$/i, "trending"],
-    [/^\/reels\/[^/]+/i, "post"], [/^\/stories\/highlights\/[^/]+/i, "highlight_detail"],
-    [/^\/[^/]+\/(p|reel)\/[^/]+/i, "post"], [/^\/[^/]+\/?$/i, "profile"],
-  ],
-  tiktok: [
-    [/^\/shop\/.*(?:pdp|product)/i, "product"], [/^\/shop\//i, "shop_products"],
-    [/^\/(explore|discover)(\/|$)/i, "trending"], [/^\/music\/[^/]+/i, "song"],
-    [/^\/@[^/]+\/(video|photo)\/[^/]+/i, "video"], [/^\/@[^/]+\/live(\/|$)/i, "user_live"],
-    [/^\/@[^/]+\/collection\/[^/]+/i, "collection_videos"], [/^\/@[^/]+\/?$/i, "profile"],
-  ],
-  youtube: [
-    [/^\/shorts\/?$/i, "trending"], [/^\/shorts\/[^/]+/i, "video"], [/^\/live\/[^/]+/i, "video"],
-    [/^\/post\/[^/]+/i, "community_post"], [/^\/(@[^/]+|(channel|c|user)\/[^/]+)/i, "channel"],
-  ],
+  instagram: [[/^\/(p|reel|tv)\/[^/]+/i, "post"], [/^\/reels\/audio\/[^/]+/i, "audio_reels"], [/^\/reels\/?$/i, "trending"], [/^\/reels\/[^/]+/i, "post"], [/^\/stories\/highlights\/[^/]+/i, "highlight_detail"], [/^\/[^/]+\/(p|reel)\/[^/]+/i, "post"], [/^\/[^/]+\/?$/i, "profile"]],
+  tiktok: [[/^\/shop\/.*(?:pdp|product)/i, "product"], [/^\/shop\//i, "shop_products"], [/^\/(explore|discover)(\/|$)/i, "trending"], [/^\/music\/[^/]+/i, "song"], [/^\/@[^/]+\/(video|photo)\/[^/]+/i, "video"], [/^\/@[^/]+\/live(\/|$)/i, "user_live"], [/^\/@[^/]+\/collection\/[^/]+/i, "collection_videos"], [/^\/@[^/]+\/?$/i, "profile"]],
+  youtube: [[/^\/shorts\/?$/i, "trending"], [/^\/shorts\/[^/]+/i, "video"], [/^\/live\/[^/]+/i, "video"], [/^\/post\/[^/]+/i, "community_post"], [/^\/(@[^/]+|(channel|c|user)\/[^/]+)/i, "channel"]],
   twitter: [[/^\/i\/communities\/[^/]+/i, "community"], [/^\/(?!i\/)[^/]+\/status\/[^/]+/i, "post"], [/^\/(?!i(\/|$))[^/]+\/?$/i, "profile"]],
   reddit: [[/^\/(user|u)\/[^/]+/i, "profile"], [/^\/r\/[^/]+\/comments\/[^/]+/i, "post"], [/^\/r\/[^/]+/i, "subreddit"]],
-  facebook: [
-    [/^\/marketplace\/item\/[^/]+/i, "marketplace_item"], [/^\/events\/explore(\/|$)/i, "events"],
-    [/^\/events\/[^/]+/i, "event_details"], [/^\/groups\/[^/]+/i, "group"], [/^\/answers\/[^/]+/i, "answers"],
-    [/^\/(reel|watch|share|permalink\.php|story\.php)(\/|$)/i, "post"],
-    [/^\/[^/]+\/(posts|videos|reel|photos)(\/|$)/i, "post"], [/^\/[^/]+\/?$/i, "profile"],
-  ],
-  linkedin: [
-    [/^\/in\/[^/]+/i, "profile"], [/^\/(company|school)\/[^/]+/i, "company"],
-    [/^\/(posts|feed)\/[^/]+/i, "post"], [/^\/jobs\/[^/]+/i, "job"], [/^\/ad-library\/[^/]+/i, "ad"],
-  ],
-  spotify: [
-    [/^\/user\/[^/]+/i, "profile"], [/^\/artist\/[^/]+/i, "artist"], [/^\/track\/[^/]+/i, "track"],
-    [/^\/album\/[^/]+/i, "album"], [/^\/playlist\/[^/]+/i, "playlist"], [/^\/show\/[^/]+/i, "podcast"],
-  ],
+  facebook: [[/^\/marketplace\/item\/[^/]+/i, "marketplace_item"], [/^\/events\/explore(\/|$)/i, "events"], [/^\/events\/[^/]+/i, "event_details"], [/^\/groups\/[^/]+/i, "group"], [/^\/answers\/[^/]+/i, "answers"], [/^\/(reel|watch|share|permalink\.php|story\.php)(\/|$)/i, "post"], [/^\/[^/]+\/(posts|videos|reel|photos)(\/|$)/i, "post"], [/^\/[^/]+\/?$/i, "profile"]],
+  linkedin: [[/^\/in\/[^/]+/i, "profile"], [/^\/(company|school)\/[^/]+/i, "company"], [/^\/(posts|feed)\/[^/]+/i, "post"], [/^\/jobs\/[^/]+/i, "job"], [/^\/ad-library\/[^/]+/i, "ad"]],
+  spotify: [[/^\/user\/[^/]+/i, "profile"], [/^\/artist\/[^/]+/i, "artist"], [/^\/track\/[^/]+/i, "track"], [/^\/album\/[^/]+/i, "album"], [/^\/playlist\/[^/]+/i, "playlist"], [/^\/show\/[^/]+/i, "podcast"]],
   github: [[/^\/trending\/developers(\/|$)/i, "trending_developers"], [/^\/trending(\/|$)/i, "trending_repositories"], [/^\/[^/]+\/[^/]+/i, "repository"], [/^\/[^/]+\/?$/i, "profile"]],
   pinterest: [[/^\/pin\/[^/]+/i, "pin"], [/^\/ideas\/[^/]+/i, "topic"], [/^\/[^/]+\/[^/]+/i, "board"], [/^\/[^/]+\/?$/i, "profile"]],
   amazon: [[/^\/shop\/[^/]+/i, "shop"]],
