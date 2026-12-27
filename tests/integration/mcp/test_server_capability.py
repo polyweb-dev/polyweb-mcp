@@ -433,7 +433,10 @@ async def test_mask_gate_blocks_without_call_even_when_capability_allows(
         stub = _CapabilityStub("exa", search=True, fetch=True)
         server, pid = await _authed_server(repository, [stub], "cap-mask", monkeypatch=monkeypatch)
 
-        with pytest.raises(ToolError, match="no eligible provider"):
+        with pytest.raises(
+            ToolError,
+            match=r'"code": "provider_disabled".*Exa is disabled globally in System Providers',
+        ):
             await server.call_tool("search", {"request": {"project_id": pid, "query": "mask off"}})
 
         assert stub.calls == []

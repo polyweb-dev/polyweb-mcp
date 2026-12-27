@@ -595,7 +595,10 @@ async def test_search_with_global_mask_off_returns_503_without_call(
         )
 
     assert response.status_code == 503
-    assert "no eligible provider" in response.json()["detail"]
+    body = response.json()
+    assert body["code"] == "provider_disabled"
+    assert body["retryable"] is False
+    assert body["detail"] == "Exa is disabled globally in System Providers"
     assert adapter.search_calls == 0
 
 

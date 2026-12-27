@@ -323,7 +323,10 @@ async def test_mcp_search_respects_global_mask_off(
             repository, [adapter], "mcp-mask-off", monkeypatch=monkeypatch
         )
 
-        with pytest.raises(ToolError, match="no eligible provider"):
+        with pytest.raises(
+            ToolError,
+            match=r'"code": "provider_disabled".*Exa is disabled globally in System Providers',
+        ):
             await server.call_tool(
                 "search", {"request": {"project_id": pid, "query": "global off"}}
             )
@@ -381,7 +384,10 @@ async def test_mcp_reads_fresh_masks_after_startup_without_restart(
             "provider.exa", {"config": {"enable_mask": 0, "support_mask": 7, "priority": 100}}
         )
 
-        with pytest.raises(ToolError, match="no eligible provider"):
+        with pytest.raises(
+            ToolError,
+            match=r'"code": "provider_disabled".*Exa is disabled globally in System Providers',
+        ):
             await server.call_tool("search", {"request": {"project_id": pid, "query": "after"}})
 
         assert adapter.search_calls == 1
@@ -598,7 +604,10 @@ async def test_mcp_require_unknown_fails_fast_without_unrelated_reads(
         masked, pid = await _authed_server(
             repository, [_MaskStub("exa")], "mcp-require-masked", monkeypatch=monkeypatch
         )
-        with pytest.raises(ToolError, match="no eligible provider"):
+        with pytest.raises(
+            ToolError,
+            match=r'"code": "provider_disabled".*Exa is disabled globally in System Providers',
+        ):
             await masked.call_tool("search", {"request": {"project_id": pid, "query": "masked"}})
     finally:
         from polyweb.services.provider_runtime import clear_config_cache as _clear2
