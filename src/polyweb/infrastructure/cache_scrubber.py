@@ -72,6 +72,7 @@ _SLUG_ID_RE: Final = re.compile(
     r"^(?:[A-Za-z][\w.-]*-\d{13,19}|[\w.:-]*(?:activity|share|ugcPost)[:-]\d{13,19}(?:-[\w-]{1,12})?)$",
     re.A,
 )
+_FB_SET_RE: Final = re.compile(r"(?:a|g|gm|oa|p|pb|pcb|t|vb)\.\d{13,19}")
 _CARD_RE: Final = _PII_PATTERNS[2][1]
 
 # Private / internal / metadata hosts that should never be cached.
@@ -250,8 +251,8 @@ def _detect_text_or_unquoted(text: str, *, check_card: bool = True) -> str | Non
 
 
 def _is_card_seg(seg: str) -> bool:
-    low = seg.lower()
-    return low in _CARD_SEGS or bool(_CARD_TOKENS.intersection(re.split(r"[-_]", low)))
+    toks = re.split(r"[-_]", low := seg.lower())
+    return low in _CARD_SEGS or toks[0] in _CARD_SEGS or bool(_CARD_TOKENS.intersection(toks))
 
 
 def _is_entity_seg(seg: str) -> bool:
@@ -266,7 +267,7 @@ def _detect_entity_url_cards(parsed: SplitResult) -> str | None:
     if any((_has_luhn(r) or _has_luhn(s)) and (bad or not _is_entity_seg(s)) for r, s in segs):
         return "pii:credit_card"
     for k, v in parse_qsl(parsed.query, keep_blank_values=True):
-        is_set = k.lower() == "set" and bool(re.fullmatch(r"(?:a|gm|oa|p|pb|pcb|t)\.\d{13,19}", v))
+        is_set = k.lower() == "set" and bool(_FB_SET_RE.fullmatch(v))
         ok = not bad and (is_set or (k.lower() in _ENTITY_PARAMS and v.isascii() and v.isdigit()))
         if _has_luhn(k) or (not ok and (_has_luhn(v) or _has_luhn(unquote_plus(v)))):
             return "pii:credit_card"

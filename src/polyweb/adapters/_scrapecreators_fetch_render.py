@@ -37,9 +37,10 @@ _MAX_TITLE_CHARS: Final[int] = 200
 _MAX_COMMENTS_META_BYTES: Final[int] = 13_500
 _SAFE_CODE_RE: Final = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 _EMBED_TAG_RE: Final = re.compile(r"<(/?)(script|style)\b[^<>]*>", re.I)
-_NOTE_PATH: Final = ("note_tweet", "note_tweet_results", "result", "text")
-_TEXT_PATHS: Final = (_NOTE_PATH, ("caption", "text"), ("record", "text"))
+_NOTE: Final = ("note_tweet", "note_tweet_results", "result", "text")
+_TEXT_PATHS: Final = (_NOTE, ("caption", "text"), ("record", "text"))
 _OPT_TOK: Final = ("feedback_id", "expansion_token", "repliesContinuationToken", "reply_cursor")
+type _Route = ScrapeCreatorsRouteDescriptor
 _K: Final[dict[str, tuple[str, ...]]] = {}
 for _row in """
 au name displayName display_name fullName full_name nickname title username unique_id
@@ -743,10 +744,8 @@ def _unwrap_item(payload: Mapping[str, Any], platform: str) -> dict[str, Any]:
     elif platform == "tiktok":
         _unwrap_tiktok_item(payload, merged)
     elif platform == "threads" and (tpai := _map(merged, "text_post_app_info")):
-        if merged.get("reply_count") is None:
-            merged["reply_count"] = _first_int(tpai, "direct_reply_count")
-        if merged.get("share_count") is None:
-            merged["share_count"] = _first_int(tpai, "repost_count")
+        for k, tk in (("reply_count", "direct_reply_count"), ("share_count", "repost_count")):
+            merged[k] = _first_int(tpai, tk) if merged.get(k) is None else merged[k]
     return merged
 
 
@@ -784,41 +783,45 @@ def _item_price(src: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _sponsor_url(e: Mapping[str, Any]) -> str | None:
+    raw = e.get("url") or e.get("website") or e.get("link")
+    if isinstance(raw, str) and re.fullmatch(r"[^:/\s.]+\.[^:/\s]+(?:/\S*)?", s := raw.strip()):
+        raw = f"https://{s}"
+    return safe_public_http_url(raw)
+
+
 def _sponsor_row(e: Any) -> tuple[Any, str] | None:
-    if isinstance(e, str) and (n := clean_public_text(e, max_chars=200)):
-        return n, f"- {n}"
+    if isinstance(e, str):
+        return (n, f"- {n}") if (n := clean_public_text(e, max_chars=200)) else None
     if not isinstance(e, Mapping):
         return None
     n = _first_str(e, "name", "sponsor", "brand", "title", "domain", max_chars=200)
     r = _first_str(e, "reason", "description", "summary", "confidence", max_chars=300)
-    raw = e.get("url") or e.get("website") or e.get("link")
-    s = raw.strip() if isinstance(raw, str) else ""
-    if s and "://" not in s and "." in s and s[0] not in "/." and ":" not in s.split("/", 1)[0]:
-        raw = f"https://{s}"
-    u = safe_public_http_url(raw)
-    if not (n or u or r):
+    u = _sponsor_url(e)
+    if not (row := {k: v for k, v in (("name", n), ("url", u), ("reason", r)) if v}):
         return None
-    row = {k: v for k, v in (("name", n), ("url", u), ("reason", r)) if v is not None}
-    return row, f"- {f'{n} ({u})' if n and u else (n or u or 'Sponsor')}{f' — {r}' if r else ''}"
+    head = f"{n} ({u})" if n and u else (n or u or "Sponsor")
+    return row, f"- {head}{f' — {r}' if r else ''}"
 
 
 def _render_youtube_sponsors(payload: Mapping[str, Any]) -> RenderedDocument:
-    src, det = {**(_map(payload, "video") or {}), **payload}, _map(payload, "sponsorDetection")
+    src = {**(_map(payload, "video") or {}), **payload}
+    det = _map(payload, "sponsorDetection") or {}
     vid = _first_str(src, "videoId", "video_id", "id")
     title = _first_str(src, "title", max_chars=200) or "YouTube Sponsors"
-    raw = payload.get("suspectedSponsors") or (det.get("sponsors") if det else None)
+    raw = payload.get("suspectedSponsors") or det.get("sponsors")
     rows = [r for e in (raw[:20] if isinstance(raw, list) else ()) if (r := _sponsor_row(e))]
-    sponsors, lines = [r[0] for r in rows], [r[1] for r in rows]
-    has_sp = _first_bool(det, "hasSponsor", "has_sponsor", "detected") if det else None
-    if has_sp is None and (sponsors or det is not None or "suspectedSponsors" in payload):
+    sponsors, lines = map(list, zip(*rows, strict=False)) if rows else ([], [])
+    has_sp = _first_bool(det, "hasSponsor", "has_sponsor", "detected")
+    if has_sp is None and (sponsors or det or "suspectedSponsors" in payload):
         has_sp = bool(sponsors)
-    det_s = _first_str(det, "summary", "reason", "explanation", max_chars=500) if det else None
-    summary = det_s or clean_public_text(payload.get("sponsorDetection"), max_chars=500)
+    summary = _first_str(det, "summary", "reason", "explanation", max_chars=500)
+    summary = summary or clean_public_text(payload.get("sponsorDetection"), max_chars=500)
     facts = [("Video ID", vid), ("Sponsor Detected", has_sp), ("Suspected Sponsors", len(sponsors))]
     body = "## Suspected Sponsors\n\n" + "\n".join(lines) if lines else "No sponsors detected."
     meta: dict[str, Any] = {"video_id": vid, "has_sponsor": has_sp, "sponsor_count": len(sponsors)}
     meta |= {"suspected_sponsors": sponsors or None, "sponsor_detection_summary": summary}
-    return title, _render_sections(title, facts, [b for b in (summary, body) if b], title), meta
+    return title, _render_sections(title, facts, list(filter(None, (summary, body))), title), meta
 
 
 def render_item(
@@ -829,19 +832,18 @@ def render_item(
         return _render_youtube_sponsors(payload)
     src = _unwrap_item(payload, descriptor.platform)
     author = _item_author(src)
-    body = _extract_nested_text(src)
-    if body is None:
-        body = _first_str(
-            src,
-            "full_text",
-            "selftext",
-            "caption",
-            "description",
-            "text",
-            "desc",
-            "content",
-            "message",
-        ) or _extract_media_fallback(src)
+    body = _first_str(
+        src,
+        "full_text",
+        "selftext",
+        "caption",
+        "description",
+        "text",
+        "desc",
+        "content",
+        "message",
+    )
+    body = _extract_nested_text(src) or body or _extract_media_fallback(src)
     title = _first_str(src, "title", "name", "headline", "full_name", max_chars=200)
     if title is None and body:
         title = body.splitlines()[0][:120]
@@ -970,7 +972,8 @@ _COLLECTION_KEYS: Final[tuple[str, ...]] = (
 
 def _unwrap_feed_entry(item: Mapping[str, Any]) -> dict[str, Any]:
     sub = _map(item, "media") or _map(item, "post")
-    if sub is item.get("media") and sub and any(item.get(k) for k in ("permalink", "html_url")):
+    parent_url = any(item.get(k) for k in ("permalink", "html_url", "event_url"))
+    if sub and sub is item.get("media") and parent_url:
         sub = {k: v for k, v in sub.items() if k != "url"}
     base = {**sub, **{k: v for k, v in item.items() if v is not None}} if sub else item
     dst = {**(_map(base, "record") or {}), **base}
@@ -996,9 +999,6 @@ def _feed_item_url(src: Mapping[str, Any], desc: ScrapeCreatorsRouteDescriptor) 
         if handle and _SAFE_CODE_RE.fullmatch(rkey):
             return safe_public_http_url(f"https://bsky.app/profile/{handle}/post/{rkey}")
     return None
-
-
-type _Route = ScrapeCreatorsRouteDescriptor
 
 
 def _collection_item_summary(item: Mapping[str, Any], desc: _Route) -> dict[str, Any] | None:

@@ -1522,7 +1522,10 @@ def test_render_top6_social_items_profiles_and_sponsors() -> None:
         {
             "video": {"id": "vid1", "title": "Nested Sponsor Video"},
             "suspectedSponsors": [
-                {"name": "SynthVPN", "website": "synthvpn.example/promo", "reason": "Midroll"}
+                {"name": "SynthVPN", "website": "synthvpn.example/promo", "reason": "Midroll"},
+                "PlainSponsor",
+                {},
+                123,
             ],
             "sponsorDetection": {"hasSponsor": True, "summary": "Sponsored segment at 02:00."},
         },
@@ -1533,7 +1536,18 @@ def test_render_top6_social_items_profiles_and_sponsors() -> None:
     assert yt_sp.document.title == "Nested Sponsor Video"
     assert yt_sp.document.metadata["video_id"] == "vid1"
     assert "SynthVPN (https://synthvpn.example/promo) — Midroll" in yt_sp.document.content
+    assert "- PlainSponsor" in yt_sp.document.content
     assert yt_sp.document.metadata["has_sponsor"] is True
+
+    yt_sp_empty = normalize_scrapecreators_fetch_response(
+        {"videoId": "vid2", "suspectedSponsors": [], "sponsorDetection": "No sponsor found."},
+        descriptor=ROUTE_BY_ID["youtube.sponsors"],
+        requested_url="https://www.youtube.com/watch?v=vid2",
+        fetched_at=FIXED_NOW,
+    )
+    assert yt_sp_empty.document.metadata["has_sponsor"] is False
+    assert "No sponsors detected." in yt_sp_empty.document.content
+    assert "No sponsor found." in yt_sp_empty.document.content
 
     yt_vid = normalize_scrapecreators_fetch_response(
         {
