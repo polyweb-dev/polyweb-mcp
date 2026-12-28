@@ -64,7 +64,7 @@ function spanInspectorRegion(page: Page) {
   return page.getByRole("dialog").getByRole("region", { name: / details$/ })
 }
 
-/** The four-cell telemetry rail of the dialog summary (TraceDetailSummary). */
+/** The five-cell telemetry rail of the dialog summary (TraceDetailSummary). */
 function summaryRail(page: Page) {
   return page.getByRole("dialog").locator("dl").first()
 }
@@ -439,18 +439,17 @@ Then(
 )
 
 Then(
-  'the query and summary strip should share one row aligned to the inspection workspace within {string} pixels',
+  'the query and summary strip should stack as full-width rows aligned to the inspection workspace within {string} pixels',
   async ({ page }, pixels: string) => {
-    // Current layout (TraceDetailDialog readyView): the query block and the
-    // summary rail sit side by side in one row above the inspection
-    // workspace, so the row spans exactly the workspace: query left edge =
-    // workspace left edge, rail right edge = workspace right edge, and both
-    // blocks share one top edge.
+    // Current layout (TraceDetailDialog readyView): the query block sits
+    // directly above the summary rail, and both span exactly the inspection
+    // workspace below them.
     const tolerance = Number(pixels)
     const dialog = page.getByRole('dialog')
     const strip = summaryRail(page)
     await expect(strip).toBeVisible()
-    const stripBox = await strip.boundingBox()
+    // The rail is the bordered box around the strips.
+    const stripBox = await strip.locator('..').boundingBox()
     const query = dialog.locator('section').filter({
       has: page.getByRole('heading', { name: 'Query', exact: true }),
     }).first()
@@ -476,10 +475,13 @@ Then(
       return box
     })
     if (stripBox === null || queryBox === null) throw new Error('summary rail or query is missing')
-    expect(Math.abs(queryBox.x - workspaceBox.left)).toBeLessThanOrEqual(tolerance)
-    expect(Math.abs(stripBox.x + stripBox.width - workspaceBox.right)).toBeLessThanOrEqual(tolerance)
-    expect(Math.abs(queryBox.y - stripBox.y)).toBeLessThanOrEqual(tolerance)
-    expect(queryBox.x + queryBox.width).toBeLessThanOrEqual(stripBox.x + tolerance)
+    for (const box of [queryBox, stripBox]) {
+      expect(Math.abs(box.x - workspaceBox.left)).toBeLessThanOrEqual(tolerance)
+      expect(Math.abs(box.x + box.width - workspaceBox.right)).toBeLessThanOrEqual(tolerance)
+    }
+    const gap = stripBox.y - (queryBox.y + queryBox.height)
+    expect(gap).toBeGreaterThan(0)
+    expect(gap).toBeLessThanOrEqual(12)
   }
 )
 

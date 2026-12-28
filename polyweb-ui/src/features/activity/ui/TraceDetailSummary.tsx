@@ -11,34 +11,44 @@ import { formatTraceBilling, formatTraceRouting } from "../model/traceRowPresent
 import { TraceStatusPill } from "./TraceStatusPill"
 
 const AGGREGATED_PROVIDER = "aggregated"
-const SUMMARY_GRID =
-  "grid min-w-0 grid-cols-2 sm:grid-cols-3 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_minmax(0,0.65fr)]"
 
-/**
- * Internal dividers: the rail reads as one strip, not four floating cards.
- * Two columns below `sm`, three from `sm`, five from `lg` (each row closed by
- * a divider, none left orphaned); every cell is the same height and shares the
- * dialog's single inset. A cache-hit strip runs to seven facts, so every
- * breakpoint has to handle a wrapped row, not just the first one.
- */
-function divider(index: number): string {
-  return cn(
-    index % 2 === 1 && "border-l",
-    index >= 2 && "border-t",
-    index % 3 === 0 ? "sm:border-l-0" : "sm:border-l",
-    index >= 3 ? "sm:border-t" : "sm:border-t-0",
-    index % 5 === 0 ? "lg:border-l-0" : "lg:border-l",
-    index >= 5 ? "lg:border-t" : "lg:border-t-0",
-    "border-[var(--hairline)]"
-  )
+type Fact = readonly [label: string, value: ReactNode, title?: string]
+
+/** How a strip of up to five facts fills the rail's five shared columns. */
+const COLUMN_SPANS: Record<number, readonly string[]> = {
+  1: ["lg:col-span-5"],
+  2: ["lg:col-span-3", "lg:col-span-2"],
+  3: ["", "lg:col-span-2", "lg:col-span-2"],
+  4: ["", "lg:col-span-2", "", ""],
 }
 
-function cell(label: string, value: ReactNode, index: number): ReactNode {
+/**
+ * One strip of the rail. Up to five facts share five columns, so dividers line
+ * up between strips; more facts split a single row evenly. Below `lg` the cells
+ * wrap and grow, so a row is always full.
+ *
+ * Every cell draws its own top and left hairline and the rail clips the ones on
+ * its outer edge. No border depends on a cell's position, so none can go
+ * missing when the number of facts or columns changes.
+ */
+function factStrip(facts: readonly Fact[], ariaLabel?: string): ReactNode {
+  if (facts.length === 0) return null
+  const columns = facts.length > 5 ? "lg:auto-cols-fr lg:grid-flow-col" : "lg:grid-cols-5"
   return (
-    <div key={label} className={cn("min-w-0 px-2.5 py-1.5 xl:px-3", divider(index))}>
-      <dt className="text-[10px] leading-4 text-[var(--muted)]">{label}</dt>
-      <dd className="min-w-0 text-[12px] leading-4 break-words text-[var(--text-strong)] tnum">{value}</dd>
-    </div>
+    <dl aria-label={ariaLabel} className={cn("-ml-px flex flex-wrap first:-mt-px lg:grid", columns)}>
+      {facts.map(([label, value, title], index) => (
+        <div
+          key={label}
+          className={cn(
+            "min-w-0 flex-[1_1_8rem] border-t border-l border-[var(--hairline)] px-3 py-1.5",
+            COLUMN_SPANS[facts.length]?.[index]
+          )}
+        >
+          <dt className="text-[10px] leading-4 text-[var(--muted)]">{label}</dt>
+          <dd title={title} className="min-w-0 text-[12px] leading-4 text-[var(--text-strong)] tnum [overflow-wrap:anywhere]">{value}</dd>
+        </div>
+      ))}
+    </dl>
   )
 }
 
@@ -65,56 +75,37 @@ function providerCell(trace: TraceDetail, attempt: TraceProviderAttempt | null, 
   return <ProviderBadge providerId={identity.id} name={identity.name} logoClassName="size-3.5" className="whitespace-nowrap" />
 }
 
-type CacheFact = readonly [label: string, value: ReactNode]
-
-function cacheFact(label: string, value: ReactNode): CacheFact {
-  return [label, value]
-}
-
-function hitCacheFacts(trace: TraceDetail): (CacheFact | false)[] {
+function hitCacheFacts(trace: TraceDetail): (Fact | false)[] {
   const sim = formatSimilarityPercent(trace.cacheSimilarity)
   return [
-    trace.cacheOrigin !== undefined && cacheFact("Origin", formatCacheOriginLabel(trace.cacheOrigin)),
-    (trace.cacheSavingsUsd ?? 0) > 0 && cacheFact("Saved", <span className="font-medium text-[var(--accent-seafoam)]">{formatCacheSavingsUsd(trace.cacheSavingsUsd)}</span>),
-    (trace.cacheAgeSeconds !== undefined || trace.cachedAt !== undefined) && cacheFact("Age", <span title={trace.cachedAt}>{formatCacheAge(trace.cacheAgeSeconds, trace.cachedAt)}</span>),
-    trace.cacheTtlRemainingSeconds !== undefined && cacheFact("Expires in", formatCacheDuration(trace.cacheTtlRemainingSeconds)),
-    sim !== undefined && cacheFact("Similarity", sim),
+    trace.cacheOrigin !== undefined && ["Origin", formatCacheOriginLabel(trace.cacheOrigin)],
+    (trace.cacheSavingsUsd ?? 0) > 0 && ["Saved", <span className="font-medium text-[var(--accent-seafoam)]">{formatCacheSavingsUsd(trace.cacheSavingsUsd)}</span>],
+    (trace.cacheAgeSeconds !== undefined || trace.cachedAt !== undefined) && ["Age", <span title={trace.cachedAt}>{formatCacheAge(trace.cacheAgeSeconds, trace.cachedAt)}</span>],
+    trace.cacheTtlRemainingSeconds !== undefined && ["Expires in", formatCacheDuration(trace.cacheTtlRemainingSeconds)],
+    sim !== undefined && ["Similarity", sim],
   ]
 }
 
-function sourceFact(trace: TraceDetail): CacheFact | null {
+function sourceFact(trace: TraceDetail): Fact | null {
   if (trace.error?.type === "cache_only_miss" && trace.cacheHitTier !== "bypass") {
-    return cacheFact("Source", <span title="Not found in cache under Cached mode" className="whitespace-nowrap text-[var(--muted)]">Not in cache</span>)
+    return ["Source", <span title="Not found in cache under Cached mode" className="whitespace-nowrap text-[var(--muted)]">Not in cache</span>]
   }
-  return trace.cacheHitTier === undefined ? null : cacheFact("Source", <CacheTierBadge variant="value" tier={trace.cacheHitTier} bypassReason={trace.cacheBypassReason} />)
+  return trace.cacheHitTier === undefined ? null : ["Source", <CacheTierBadge variant="value" tier={trace.cacheHitTier} bypassReason={trace.cacheBypassReason} />]
 }
 
-function cacheProvenanceStrip(trace: TraceDetail, isCached: boolean): ReactNode {
+function cacheFacts(trace: TraceDetail, isCached: boolean): Fact[] {
   const bypass = trace.cacheBypassReason === "cache_mode_live" ? undefined : formatPolicyBypassReason(trace.cacheBypassReason)
-  const items = [
+  const facts: (Fact | false | null)[] = [
     sourceFact(trace),
     ...(isCached ? hitCacheFacts(trace) : []),
-    trace.cacheHitTier !== "bypass" && trace.cacheCategory !== undefined && cacheFact("Category", formatVolatilityLabel(trace.cacheCategory)),
-    trace.cacheMode !== undefined && cacheFact("Cache mode", formatCacheModeLabel(trace.cacheMode)),
-    bypass !== undefined && cacheFact("Bypass reason", bypass),
-  ].filter((item): item is CacheFact => Array.isArray(item))
-  if (items.length === 0) return null
-  // Same grid, cell padding and type as the rows above, so the columns line up.
-  return (
-    <dl aria-label="Cache provenance" className={cn(SUMMARY_GRID, "border-t border-[var(--hairline)]")}>
-      {items.map(([label, value], index) => (
-        <div key={label} className={cn("min-w-0 px-2.5 py-1.5 xl:px-3", divider(index))}>
-          <dt className="text-[10px] leading-4 text-[var(--muted)]">{label}</dt>
-          <dd className="min-w-0 text-[12px] leading-4 text-[var(--text-strong)] tnum [overflow-wrap:anywhere]">{value}</dd>
-        </div>
-      ))}
-    </dl>
-  )
+    trace.cacheHitTier !== "bypass" && trace.cacheCategory !== undefined && ["Category", formatVolatilityLabel(trace.cacheCategory)],
+    trace.cacheMode !== undefined && ["Cache mode", formatCacheModeLabel(trace.cacheMode)],
+    bypass !== undefined && ["Bypass reason", bypass],
+  ]
+  return facts.filter((fact): fact is Fact => Array.isArray(fact))
 }
 
-type MetaCell = readonly [label: string, value: ReactNode, spanClass: string, title?: string]
-
-function billingCell(trace: TraceDetail, hasExtra: boolean): MetaCell | null {
+function billingFact(trace: TraceDetail): Fact | null {
   const hasBilling =
     trace.billed !== null ||
     trace.costUsd !== null ||
@@ -130,58 +121,33 @@ function billingCell(trace: TraceDetail, hasExtra: boolean): MetaCell | null {
   })
   const cls = trace.pendingMetering ? "text-[var(--status-warning)]" : b.muted ? "text-[var(--muted)]" : undefined
   const value = <span className={cls}>{b.detailText}</span>
-  return ["Charge", value, hasExtra ? "lg:col-span-1" : "col-span-full", b.tooltip]
+  return ["Charge", value, b.tooltip]
 }
 
-function routingCells(trace: TraceDetail, hasCharge: boolean, hasRetries: boolean): MetaCell[] {
-  if (trace.routing === null) return []
-  const routing = formatTraceRouting(trace.routing)
-  const routingText = routing.providersText ? `${routing.modeLabel} · ${routing.providersText}` : routing.modeLabel
-  return [
-    ["Routing", routingText, hasCharge ? "lg:col-span-2" : "lg:col-span-3", routing.tooltip],
-    ["Fallback", routing.fallbackLabel, hasRetries ? "lg:col-span-1" : "lg:col-span-2"],
-  ]
-}
-
-function retriesCell(retries: number, hasRouting: boolean): MetaCell | null {
-  if (retries <= 0) return null
-  const label = `${retries} ${retries === 1 ? "retry" : "retries"}`
-  return ["Retries", label, hasRouting ? "lg:col-span-1" : "lg:col-span-2"]
-}
-
-function billingAndRoutingStrip(trace: TraceDetail): ReactNode {
+function billingAndRoutingFacts(trace: TraceDetail): Fact[] {
+  const facts: Fact[] = []
+  const charge = billingFact(trace)
+  if (charge !== null) facts.push(charge)
+  if (trace.routing !== null) {
+    const routing = formatTraceRouting(trace.routing)
+    const text = routing.providersText ? `${routing.modeLabel} · ${routing.providersText}` : routing.modeLabel
+    facts.push(["Routing", text, routing.tooltip], ["Fallback", routing.fallbackLabel])
+  }
   const retries = trace.retryCount ?? 0
-  const hasRouting = trace.routing !== null
-  const charge = billingCell(trace, hasRouting || retries > 0)
-  const retry = retriesCell(retries, hasRouting)
-  const items: MetaCell[] = [
-    ...(charge ? [charge] : []),
-    ...routingCells(trace, charge !== null, retries > 0),
-    ...(retry ? [retry] : []),
-  ]
-  if (items.length === 0) return null
-  return (
-    <dl aria-label="Billing and routing" className={cn(SUMMARY_GRID, "border-t border-[var(--hairline)]")}>
-      {items.map(([label, value, spanClass, title], index) => (
-        <div key={label} className={cn("min-w-0 px-2.5 py-1.5 xl:px-3", divider(index), spanClass)}>
-          <dt className="text-[10px] leading-4 text-[var(--muted)]">{label}</dt>
-          <dd title={title} className="min-w-0 text-[12px] leading-4 break-words text-[var(--text-strong)] tnum">{value}</dd>
-        </div>
-      ))}
-    </dl>
-  )
+  if (retries > 0) facts.push(["Retries", `${retries} ${retries === 1 ? "retry" : "retries"}`])
+  return facts
 }
 
-function latencyCell(trace: TraceDetail, attempt: TraceProviderAttempt | null, isCached: boolean): ReactNode {
+function latencyFact(trace: TraceDetail, attempt: TraceProviderAttempt | null, isCached: boolean): Fact {
   const label = attempt === null ? "Total latency" : "Provider latency"
   const text = formatLatency(attempt === null ? trace.durationMs : attempt.durationMs)
-  return cell(label, isCached ? <span className="font-medium text-[var(--accent-seafoam)]">{text}</span> : text, 3)
+  return [label, isCached ? <span className="font-medium text-[var(--accent-seafoam)]">{text}</span> : text]
 }
 
 /**
  * Telemetry rail for the detail dialog: status, identity, attribution,
- * latency, and count share one responsive rail (two cells below `sm`, three
- * from `sm` up, five on wide dialogs) instead of floating as separate cards.
+ * latency, and count, then billing with routing and cache provenance, share one
+ * full-width rail instead of floating as separate cards.
  * Scoped to one provider attempt, that attempt's own status, provider,
  * latency, and result count replace the trace totals and the scope is stated
  * beneath the rail.
@@ -200,15 +166,15 @@ export function TraceDetailSummary({
   return (
     <div className="min-w-0 space-y-1">
       <div className="min-w-0 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--elevated)]">
-        <dl className={SUMMARY_GRID}>
-          {cell("Status", <TraceStatusPill outcome={attempt?.outcome ?? trace.outcome} />, 0)}
-          {cell(isCached ? "Originally from" : "Provider", providerCell(trace, attempt, isCached), 1)}
-          {cell("Initiated by", <TraceActorCell actor={trace.actor} accountId={accountId} />, 2)}
-          {latencyCell(trace, attempt, isCached)}
-          {cell("Results", results === null ? "—" : String(results), 4)}
-        </dl>
-        {attempt === null && billingAndRoutingStrip(trace)}
-        {attempt === null && cacheProvenanceStrip(trace, isCached)}
+        {factStrip([
+          ["Status", <TraceStatusPill outcome={attempt?.outcome ?? trace.outcome} className="text-[12px]" />],
+          [isCached ? "Originally from" : "Provider", providerCell(trace, attempt, isCached)],
+          ["Initiated by", <TraceActorCell actor={trace.actor} accountId={accountId} />],
+          latencyFact(trace, attempt, isCached),
+          ["Results", results === null ? "—" : String(results)],
+        ])}
+        {attempt === null && factStrip(billingAndRoutingFacts(trace), "Billing and routing")}
+        {attempt === null && factStrip(cacheFacts(trace, isCached), "Cache provenance")}
       </div>
       {attempt !== null && (
         <p className="text-[12px] text-[var(--muted)]">

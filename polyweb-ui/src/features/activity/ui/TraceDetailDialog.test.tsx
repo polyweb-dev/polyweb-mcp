@@ -298,15 +298,16 @@ describe("TraceDetailDialog", () => {
     expect(within(trajectory).getByText(/^2,?025 ?ms$/)).toBeInTheDocument()
   })
 
-  it("keeps the approved responsive rail: 2×2 narrow, 3 from sm, 5 on wide", () => {
+  it("stacks the query above the summary rail as two full-width rows", () => {
     renderDialog(aggregatedDetail())
 
-    const rail = screen.getByText("All providers").closest("dl")
-    expect(rail?.className.split(" ")).toEqual(
-      expect.arrayContaining(["grid-cols-2", "sm:grid-cols-3", "lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_minmax(0,0.65fr)]"])
-    )
-    expect(rail?.className).not.toContain("lg:grid-cols-5")
-    expect(rail?.className).not.toContain("sm:grid-cols-4")
+    const query = screen.getByRole("heading", { name: "Query" }).closest("section")!
+    const header = query.parentElement!
+    expect(header).toHaveClass("flex-col")
+    expect(header.className).not.toContain("grid-cols")
+    expect(header.children).toHaveLength(2)
+    expect(header.children[0]).toBe(query)
+    expect(header.children[1]).toContainElement(screen.getByText("All providers"))
   })
 
   it("opens Timeline with the first payload-bearing span selected", async () => {
