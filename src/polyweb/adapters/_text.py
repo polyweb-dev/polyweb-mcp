@@ -7,7 +7,18 @@ from collections.abc import Iterable
 __all__ = ["join_unique_text", "strip_markup"]
 
 # Only tag-shaped runs count as markup, so prose such as "a < b" survives.
-_TAG = re.compile(r"</?[A-Za-z][^<>]*>|<!--.*?-->", re.DOTALL)
+_TAG = re.compile(r"</?[A-Za-z][^<>]*>")
+
+
+def _strip_comments(value: str) -> str:
+    if "<!--" not in value or "-->" not in value:
+        return value
+    parts: list[str] = []
+    pos = 0
+    while (start := value.find("<!--", pos)) != -1 and (end := value.find("-->", start + 4)) != -1:
+        parts.append(value[pos:start])
+        pos = end + 3
+    return "".join((*parts, value[pos:])) if parts else value
 
 
 def strip_markup(value: str) -> str:
@@ -16,7 +27,7 @@ def strip_markup(value: str) -> str:
     Tags are removed before entities are decoded, so an escaped ``&lt;b&gt;``
     stays visible as literal ``<b>`` text instead of being stripped.
     """
-    return html.unescape(_TAG.sub("", value))
+    return html.unescape(_TAG.sub("", _strip_comments(value)))
 
 
 def join_unique_text(values: Iterable[object], separator: str = "\n\n") -> str:
