@@ -8,6 +8,8 @@ onto their own status codes and tool errors.
 
 from __future__ import annotations
 
+from polyweb.models.provider_names import provider_display_name
+
 
 class ExecutionError(Exception):
     """Execution failure before or around the provider call.
@@ -26,6 +28,21 @@ class ExecutionStorageUnavailable(ExecutionError):
 
 class ExecutionBindingMissing(ExecutionError):
     """No enabled usable binding exists for this project and operation."""
+
+
+class ExecutionProviderDisabled(ExecutionBindingMissing):
+    def __init__(self, detail: str, *, provider: str | None = None) -> None:
+        super().__init__(detail)
+        self.provider = provider
+
+
+def provider_disabled_error(
+    provs: tuple[str, ...] | list[str] | None = None,
+) -> ExecutionProviderDisabled:
+    u = sorted({p for p in (provs or ()) if p})
+    who = ", ".join(provider_display_name(p) for p in u) or "Provider"
+    msg = f"{who} {'are' if len(u) > 1 else 'is'} disabled globally in System Providers"
+    return ExecutionProviderDisabled(msg, provider=u[0] if len(u) == 1 else None)
 
 
 def missing_pool_detail(providers: tuple[str, ...] | list[str] | None = None) -> str:
@@ -127,10 +144,12 @@ __all__ = [
     "ExecutionBindingMissing",
     "ExecutionError",
     "ExecutionNotPermitted",
+    "ExecutionProviderDisabled",
     "ExecutionQueueExpired",
     "ExecutionQueueSaturated",
     "ExecutionRequestInvalid",
     "ExecutionStorageUnavailable",
     "missing_pool_detail",
+    "provider_disabled_error",
     "unusable_credential_detail",
 ]

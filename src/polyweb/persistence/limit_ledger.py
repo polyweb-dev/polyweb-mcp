@@ -154,6 +154,23 @@ def _load_tiers(text: str | None) -> list[TierBalance]:
     return tiers
 
 
+def sync_single_tier_list(
+    ts: list[TierBalance], pid: str, rem: Decimal | None, **upd: Any
+) -> list[TierBalance]:
+    if len(ts) != 1 or ts[0].pool_id != pid.split("#", 1)[0]:
+        return ts
+    p = {"native_remaining": rem} | {k: v for k, v in upd.items() if v is not None}
+    return [ts[0].model_copy(update=p)]
+
+
+def sync_single_tier_json(raw: str | None, pid: str, rem: Decimal | None, **upd: Any) -> str | None:
+    if not raw:
+        return raw
+    ts = _load_tiers(raw)
+    res = sync_single_tier_list(ts, pid, rem, **upd)
+    return raw if res is ts else _dump(res)
+
+
 def _load_reservations(text: str | None) -> list[RateReservation]:
     """Decode stored rate reservations, ignoring an unreadable value."""
 
@@ -331,6 +348,11 @@ async def _write_pool(
         values["tier_json"] = _dump(snapshot.tiers)
         values["tier_split_known"] = 1 if snapshot.tier_split_known else 0
         values["last_tier_observed_at"] = _timestamp(snapshot.observed_at)
+    elif row is not None and row.tier_json:
+        s = snapshot
+        values["tier_json"] = sync_single_tier_json(
+            row.tier_json, s.pool_id, s.remaining, source=s.source, confidence=s.confidence
+        )
     if row is None:
         # A first observation creates the row, so every NOT NULL column needs a
         # value: an observed pool is not a manual anchor, it holds no sync lease,
@@ -644,6 +666,11 @@ async def _apply_pool_debit(
     if used_inline and row.source in ("declared", "credential_scope"):
         values["source"] = VENDOR_INLINE_SOURCE
         values["confidence"] = Confidence.OBSERVED.value
+    if row.tier_json:
+        c = Confidence(values["confidence"]) if "confidence" in values else None
+        values["tier_json"] = sync_single_tier_json(
+            row.tier_json, pool_id, new_native, source=values.get("source"), confidence=c
+        )
     if debit.actual_usd is not None:
         current = _decimal(row.actual_spend_usd_text) or Decimal("0")
         values["actual_spend_usd_text"] = _text(current + debit.actual_usd)

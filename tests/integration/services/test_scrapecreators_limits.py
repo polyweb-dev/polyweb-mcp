@@ -545,7 +545,9 @@ async def test_shared_search_fetch_out_of_order_no_double_debit_and_replenishmen
         clock_now = FIXED_AT + timedelta(minutes=2)
         assert (await sync.sync_provider("scrapecreators", clock_now)).status == "synced"
         assert balance_calls == 2
-        assert (await repository.limits.get_pool(SC_POOL)).remaining == Decimal("500")  # type: ignore[union-attr]
+        pool_sync = await repository.limits.get_pool(SC_POOL)
+        assert pool_sync is not None and pool_sync.remaining == Decimal("500")
+        assert pool_sync.tiers and pool_sync.tiers[0].native_remaining == Decimal("500")
         gate_replenish_finished.set()
         await pre_task
         assert (await repository.limits.get_pool(SC_POOL)).remaining == Decimal("500")  # type: ignore[union-attr]
@@ -576,7 +578,9 @@ async def test_shared_search_fetch_out_of_order_no_double_debit_and_replenishmen
                     request=req,
                 ),
             )
-            assert (await repository.limits.get_pool(SC_POOL)).remaining == expected  # type: ignore[union-attr]
+            pool_now = await repository.limits.get_pool(SC_POOL)
+            assert pool_now is not None and pool_now.remaining == expected
+            assert pool_now.tiers and pool_now.tiers[0].native_remaining == expected
             if q == "ooo-after-fail":
                 return httpx.Response(
                     200,

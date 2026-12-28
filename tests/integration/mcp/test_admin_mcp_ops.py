@@ -48,7 +48,7 @@ async def test_admin_mcp_ops_e2e(tmp_path, auth_secret, monkeypatch):
 
         async with _mcp_session(app, mcp, adm_h) as s:
             await s.initialize()
-            assert len((await s.list_tools()).tools) == 86
+            assert len((await s.list_tools()).tools) == 93
             ex, br, cf = {"provider_id": "exa"}, {"provider_id": "brave"}, {"confirm": True}
             pid = (await _go(s, "create_project", {"body": {"name": "McpOps"}}))["id"]
             pj = {"project_id": pid}
@@ -84,6 +84,12 @@ async def test_admin_mcp_ops_e2e(tmp_path, auth_secret, monkeypatch):
             assert ps["namespace"] == "projects" and tr["items"] == [] and "usage_totals" in st
             assert len(db["provider_limits"]) >= 8 and rt_r["deleted_rows"] == 0 and ver["version"]
             assert not pln["updater_configured"] and pln["installed"]["version"] == ver["version"]
+            cm = await _go(s, "get_cache_metrics", {})
+            assert (
+                "total_lookups" in cm
+                and (await _go(s, "purge_cache", {}, err=True))["code"] == "confirmation_required"
+            )
+            assert "purged_removed" in await _go(s, "purge_cache", cf)
         async with _mcp_session(app, mcp, usr_h) as s2:
             await s2.initialize()
             for tool in ("list_providers", "get_system_settings"):

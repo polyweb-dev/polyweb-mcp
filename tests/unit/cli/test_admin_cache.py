@@ -182,6 +182,14 @@ async def test_admin_cache_cli_project_models_and_prevalidation(
         seen.append((req.method, req.url.path, json.loads(req.content) if req.content else None))
         if req.url.path.endswith("/test-connection"):
             return httpx.Response(200, json=_PROBE | {"target": "rerank"})
+        if req.url.path.endswith("/metrics"):
+            return httpx.Response(
+                200, json={"total_lookups": 5, "total_hits": 4, "hit_rate": 0.8, "generated_at": _T}
+            )
+        if req.url.path.endswith("/entries"):
+            return httpx.Response(200, json={"items": [], "total": 0})
+        if req.method == "DELETE":
+            return httpx.Response(200, json={"purged_removed": 3, "ran_at": _T})
         return httpx.Response(200, json=pm_resp)
 
     store = creds.FileCredentialStore(tmp_path / "cfg")
@@ -251,4 +259,27 @@ async def test_admin_cache_cli_project_models_and_prevalidation(
             "rerank_base_url": "https://rr.example/v1",
             "rerank_api_key": "sk-proj-probe-2",
         },
+    )
+
+    rc, out, _ = await go("cache metrics --output text")
+    assert (
+        rc == 0
+        and "lookups=5  hits=4 (80.0%)" in out
+        and seen[-1][:2] == ("GET", "/api/v1/system/cache/metrics")
+    )
+    rc, out, _ = await go(f"cache metrics --project {pid} --output text")
+    assert rc == 0 and seen[-1][:2] == ("GET", f"/api/v1/projects/{pid}/cache/metrics")
+    rc, out, _ = await go(f"cache entries {pid} --limit 20 --output text")
+    assert (
+        rc == 0
+        and "no entries" in out
+        and seen[-1][:2] == ("GET", f"/api/v1/projects/{pid}/cache/entries")
+    )
+    rc, out, _ = await go("cache purge -y --output text")
+    assert rc == 0 and "purged=3" in out and seen[-1][:2] == ("DELETE", "/api/v1/account/cache")
+    rc, out, _ = await go(f"cache purge --project {pid} --expired-only -y --output text")
+    assert (
+        rc == 0
+        and "purged=3" in out
+        and seen[-1][:2] == ("DELETE", f"/api/v1/projects/{pid}/cache")
     )

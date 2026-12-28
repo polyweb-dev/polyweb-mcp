@@ -84,6 +84,26 @@ def _register_vault(g: ToolGroup) -> None:
 
     g.read_list("list_vault_projects", lambda a: a.vault.list_vault_projects())
 
+    @g.tool(_R)
+    async def list_vault_teams(ctx: McpContext, provider_type: str = "scrapecreators") -> _Out:
+        """List explicit account-scoped vault team pools."""
+        p = provider_type
+        return await g.call(ctx, lambda a: a.vault.list_vault_teams(provider_type=p), wrap="items")
+
+    @g.tool(_W)
+    async def create_vault_team(ctx: McpContext, body: mv.VaultTeamCreate) -> _Out:
+        """Create an explicit account-scoped vault team pool."""
+        return await g.call(ctx, lambda a: a.vault.create_vault_team(body))
+
+    @g.tool(_W, idempotent=True)
+    async def assign_vault_key_team(ctx: McpContext, key_id: str, team_pool_id: str) -> _Out:
+        """Link a vault key to an explicit account-scoped team pool."""
+        return await g.call(ctx, lambda a: a.vault.assign_vault_key_team(key_id, team_pool_id))
+
+    g.by_key(
+        "clear_vault_key_team", _W, lambda a, k: a.vault.clear_vault_key_team(k), idempotent=True
+    )
+
 
 def _register_pools(g: ToolGroup) -> None:
     g.by_key("list_key_pools", _R, lambda a, k: a.vault.list_pools(k), wrap="items")

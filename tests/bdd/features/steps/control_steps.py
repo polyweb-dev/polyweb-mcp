@@ -869,14 +869,19 @@ def step_then_rest_search_error(context: Any, status: int, detail: str) -> None:
 
 @then('the REST fetch outcome should be "{outcome}"')
 def step_then_rest_fetch_outcome(context: Any, outcome: str) -> None:
-    if outcome == "fail-503":
+    if outcome in ("fail-503", "fail-503-disabled"):
         assert getattr(context, "rest_fetch_status", None) == 503, (
             context.rest_fetch_status,
             context.rest_fetch_body,
         )
         body = context.rest_fetch_body
         text = body.get("detail", body) if isinstance(body, dict) else str(body)
-        assert "eligible" in str(text), text
+        if outcome == "fail-503-disabled":
+            assert isinstance(body, dict) and body.get("code") == "provider_disabled", body
+            assert body.get("retryable") is False, body
+            assert "disabled globally in System Providers" in str(text), text
+        else:
+            assert "eligible" in str(text), text
     elif outcome.startswith("succeed-"):
         expected = outcome.removeprefix("succeed-")
         assert getattr(context, "rest_fetch_status", None) == 200, (

@@ -76,6 +76,7 @@ from polyweb.models.execution_failures import (
     ExecutionQueueExpired,
     ExecutionRequestInvalid,
     missing_pool_detail,
+    provider_disabled_error,
     unusable_credential_detail,
 )
 from polyweb.models.observability import TraceAttribute, TraceSpanName
@@ -517,6 +518,12 @@ class _LegChain:
             return ExecutionBindingMissing(
                 "the pinned binding is not enabled and usable for this project"
             )
+        if (
+            self.capable == 0
+            and self._candidates
+            and all(not c.config.enabled for c in self._candidates)
+        ):
+            return provider_disabled_error([c.provider for c in self._candidates])
         return ExecutionBindingMissing(
             "no required provider is eligible: " + ", ".join(sorted(preference.providers))
             if required
@@ -1734,7 +1741,10 @@ async def _prepare_fanout_fast(
     if not all_legs:
         raise ExecutionBindingMissing(_FANOUT_NO_PROVIDER_DETAIL)
     if all(isinstance(entry, _FanoutLegOutcome) for entry in fanout_items):
+        disabled = [leg.provider for leg in all_legs if not leg.config.enabled]
         _release_legs(all_legs)
+        if not fanout_items and len(disabled) == len(all_legs):
+            raise provider_disabled_error(disabled)
         raise _no_live_fanout_error(
             fanout_request, first_denial=first_denial, non_402_blocked=non_402_blocked
         )
@@ -2038,6 +2048,8 @@ async def verify_pre_admission_usability(
         return f"fanout:{','.join(sorted(set(usable)))}"
     if first_denial is not None and not non_402_blocked:
         raise first_denial
+    if resolved > 0 and candidates and all(not c.config.enabled for c in candidates):
+        raise provider_disabled_error([c.provider for c in candidates])
     raise _missing_usable_leg_error(
         request, operation, candidates, resolved=resolved, is_fanout=is_fanout
     )

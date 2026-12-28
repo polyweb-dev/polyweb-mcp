@@ -419,6 +419,16 @@ async def test_http_bounded_writes_stale_conflicts_and_archive(tmp_path: Path) -
             assert project_after_system.json()["system_revision"] == 1
             assert project_after_system.json()["project_revision"] == 1
 
+            bad_sc = client.put(
+                project_url,
+                headers=admin_headers,
+                json={
+                    "expected_revision": 1,
+                    "execution": {"scrapecreators_paid_transcript_enabled": True},
+                },
+            )
+            assert bad_sc.status_code == 400 and "multi_credit" in bad_sc.json().get("detail", "")
+
             await ProjectService(boot.repository).archive_project(
                 temp_principal(boot.admin_user),
                 boot.default_project.id,

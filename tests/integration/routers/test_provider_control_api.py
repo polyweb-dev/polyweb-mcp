@@ -267,8 +267,20 @@ def test_pool_health_is_shared_and_uses_latest_bound_credential(world: _World) -
     system_headers = _login(world.client, world.boot.admin_user.email, ALPHA_ADMIN_PASSWORD)
     system = _ok(world.client.get("/api/v1/providers", headers=system_headers))
     exa = next(item for item in system if item["provider_id"] == "exa")
-    assert exa["health"] == "degraded"
+    assert exa["health"] == "degraded" and exa["secret_presence"] == "configured"
     assert datetime.fromisoformat(exa["health_checked_at"].replace("Z", "+00:00")) == error_time
+    # Unbound active vault key surfaces probe health when no bound/provider-wide health exists.
+    sc_key = _create_key(world, world.a_admin, "scrapecreators", "sc-probe", "sc_mock_probe_123456")
+    world.run(
+        world.repository.record_health(
+            ProviderHealth(
+                provider="scrapecreators", status=HealthStatus.HEALTHY, checked_at=newer
+            ),
+            credential_id=sc_key,
+        )
+    )
+    sc = _ok(world.client.get("/api/v1/providers/scrapecreators", headers=system_headers))
+    assert sc["secret_presence"] == "configured" and sc["health"] == "healthy"
 
 
 def test_keyless_health_uses_bound_system_credential_for_every_member(world: _World) -> None:

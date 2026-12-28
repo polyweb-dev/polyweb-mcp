@@ -745,6 +745,8 @@ async def test_provider_test_unknown_health_is_ok_and_has_exact_shape(
     assert body["latency_ms"] >= 0
     assert "unknown" in body["detail"].lower()
     _assert_iso_timestamp(body["checked_at"])
+    recorded = await repository.latest_health("exa")
+    assert recorded is not None and recorded.status is HealthStatus.UNKNOWN
 
 
 @pytest.mark.asyncio

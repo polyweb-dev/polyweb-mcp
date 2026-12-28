@@ -14,6 +14,7 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
 from polyweb.models.projects import SettingsResolution
 from polyweb.models.settings import (
@@ -26,6 +27,8 @@ from polyweb.models.settings import (
 )
 from polyweb.models.users import UserPrincipal
 from polyweb.routers.auth import current_principal
+from polyweb.services.admin_client import format_validation_error
+from polyweb.services.api_client import redact_secrets
 from polyweb.services.authorization import AuthorizationDenied
 from polyweb.services.settings import (
     SettingsConflict,
@@ -81,8 +84,11 @@ def _register_error_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(SettingsValidationError)
-    async def _settings_invalid(_: Request, __: SettingsValidationError) -> Response:
-        return Response(status_code=status.HTTP_400_BAD_REQUEST)
+    async def _settings_invalid(_: Request, exc: SettingsValidationError) -> Response:
+        c = exc.__cause__
+        raw = format_validation_error(c) if isinstance(c, ValidationError) else str(exc)
+        detail = " ".join(redact_secrets(raw).splitlines()).strip()[:300]
+        return JSONResponse(status_code=400, content={"detail": detail or "invalid settings"})
 
     @app.exception_handler(SettingsCorrupt)
     async def _settings_corrupt(_: Request, __: SettingsCorrupt) -> Response:

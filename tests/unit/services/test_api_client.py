@@ -80,7 +80,18 @@ async def test_error_mapping_and_redaction() -> None:
         ),
         (500, {"detail": "boom"}, {}, E.SERVER_ERROR, True, {}),
         (502, {"detail": "up"}, {}, E.UPSTREAM_UNAVAILABLE, True, {}),
+        (502, {"detail": "missing", "code": "not_found"}, {}, E.UPSTREAM_UNAVAILABLE, False, {}),
         (503, {"status": "degraded"}, {}, E.SERVICE_UNAVAILABLE, True, {"detail": "degraded"}),
+        (
+            503,
+            {"detail": "no pool", "code": "provider_not_configured"},
+            {},
+            E.SERVICE_UNAVAILABLE,
+            False,
+            {},
+        ),
+        (503, {"detail": "off", "code": "provider_disabled"}, {}, E.SERVICE_UNAVAILABLE, False, {}),
+        (504, {"detail": "miss", "code": "cache_only_miss"}, {}, E.SERVER_ERROR, False, {}),
         (302, None, {"location": "https://evil.test/s"}, E.TRANSPORT_ERROR, False, {}),
     )
     bad = ("eyJsec", "eyJaaa", "fs_live_abc", "evil.test", "sec")

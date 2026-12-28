@@ -259,6 +259,16 @@ def test_local_non_spend_limit_denials_preserve_status_and_mcp_parity(
     assert payload["billed"] is False
 
 
+def test_local_provider_disabled_maps_distinct_code_and_display_name() -> None:
+    from polyweb.models.execution_failures import provider_disabled_error
+
+    payload = _payload(tool_error(provider_disabled_error(["scrapecreators"])))
+    assert payload["code"] == "provider_disabled"
+    assert payload["provider"] == "scrapecreators"
+    assert payload["retryable"] is False
+    assert payload["detail"] == "ScrapeCreators is disabled globally in System Providers"
+
+
 def test_provider_detail_stays_redacted() -> None:
     secret = "sk-live-0123456789abcdef0123456789abcdef"
     error = ProviderOperationError(

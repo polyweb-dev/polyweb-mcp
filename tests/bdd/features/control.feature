@@ -54,7 +54,7 @@ Feature: Provider control plane and routing settings
       | both-on       | 7           | exa             | succeed-exa   | 1          | 1         | 0            | 0           |
       | search-off    | 5           | brave           | succeed-exa   | 0          | 1         | 1            | 0           |
       | fetch-off     | 3           | exa             | fail-503      | 1          | 0         | 0            | 0           |
-      | global-off    | 6           | brave           | fail-503      | 0          | 0         | 1            | 0           |
+      | global-off    | 6           | brave           | fail-503-disabled | 0          | 0         | 1            | 0           |
 
   Scenario: Global OFF preserves tool choices across ON transitions
     Given an offline control API with stub adapters and call counters
@@ -63,7 +63,7 @@ Feature: Provider control plane and routing settings
     Then the control-plane GET for "exa" should report enable mask 4 and support mask 7
     When I submit offline search and fetch via REST
     Then the REST search provider should be "brave"
-    And the REST fetch outcome should be "fail-503"
+    And the REST fetch outcome should be "fail-503-disabled"
     When I reset the adapter call counters
     And I apply the "global-on" access choice to "exa"
     Then the control-plane GET for "exa" should report enable mask 5 and support mask 7

@@ -250,6 +250,7 @@ def _register_provider_operation_routes(app: FastAPI) -> None:
                 name,
                 routes=request.app.state._routes,
                 execution=execution if isinstance(execution, ExecutionService) else None,
+                repository=request.app.state.repository,
                 credential_id=credential_id,
                 pool_id=pool_id,
             )
@@ -677,6 +678,9 @@ async def _latest_health(
     except Exception:
         return None
     candidates = [health for health in (through_credential, provider_wide) if health is not None]
+    if not candidates and has_key and isinstance(repository, SQLiteRepository):
+        with suppress(Exception):
+            return await repository.latest_active_credential_health(provider)
     return max(candidates, key=lambda health: health.checked_at, default=None)
 
 
@@ -690,7 +694,12 @@ async def _provider_entry(
     config = await effective_provider_config(repository, provider)
     breaker = await load_breaker(repository, provider)
     key, _source = await _resolve_secret(provider, store)
-    has_key = key is not None or provider in (ProviderName.KEENABLE, ProviderName.TAVILY)
+    has_vault = False
+    if key is None and isinstance(repository, SQLiteRepository):
+        with suppress(Exception):
+            has_vault = await repository.has_active_vault_secret(provider.value)
+    has_secret = key is not None or has_vault
+    has_key = has_secret or provider in (ProviderName.KEENABLE, ProviderName.TAVILY)
     health = await _latest_health(repository, provider.value, has_key=has_key)
     return ProviderStatusResponse(
         provider_id=provider.value,
@@ -703,7 +712,7 @@ async def _provider_entry(
         health_checked_at=health.checked_at if health is not None else None,
         circuit_breaker=breaker,
         latency_p95_ms=await latency_p95_ms(repository, provider.value),
-        secret_presence=_secret_presence(provider, key),
+        secret_presence=_secret_presence(provider, "configured" if has_secret else None),
         free_tier_estimates=config.free_tier_estimates,
         reset_schedule=config.reset_schedule,
         # The confirmed stored environment readback rides only on Tavily;

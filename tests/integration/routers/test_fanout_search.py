@@ -749,7 +749,10 @@ async def test_fanout_with_no_eligible_candidate_returns_503(
         )
 
     assert response.status_code == 503
-    assert "no eligible provider" in response.json()["detail"]
+    body = response.json()
+    assert body["code"] == "provider_disabled"
+    assert body["retryable"] is False
+    assert body["detail"] == "Brave Search, Exa are disabled globally in System Providers"
     assert first.search_calls == 0
     assert second.search_calls == 0
 

@@ -24,6 +24,7 @@ from pydantic import SecretStr, ValidationError
 
 from polyweb.infrastructure.observability import (
     _ALLOWLISTED_ERROR_CATEGORIES,
+    _scrub_inline_tokens,
     error_reason_of,
     suppress_payload_capture,
 )
@@ -325,9 +326,12 @@ class ExecutionForwarder:
         if response.status_code >= 500:
             _raise_server_refusal(response)
         if response.status_code >= 400:
-            m = _wm(response, "request_rejected")
-            err = ExecutionForwardError("", category="request_rejected", **m)
-            msg = error_reason_of(err, provider=m["provider"]) if m["provider"] else None
+            body = _wire_json(response)
+            m = _wm(response, "request_rejected", body)
+            msg = _safe_rejected_detail(body) if m["error_code"] == "request_rejected" else None
+            if msg is None and m["provider"]:
+                err = ExecutionForwardError("", category="request_rejected", **m)
+                msg = error_reason_of(err, provider=m["provider"])
             raise ExecutionForwardError(
                 msg or "execution request was rejected", category="request_rejected", **m
             )
@@ -454,7 +458,20 @@ def _raise_spend(r: httpx.Response, b: dict[str, Any] | None = None) -> None:
 
 
 _K = ("provider_not_configured", "rate_limited", "request_rejected", "all_providers_failed")
-_KEEP = (*_K, "execution_unavailable", "authority_unavailable")
+_KEEP = (*_K, "provider_disabled", "execution_unavailable", "authority_unavailable")
+_WIRE_SECRET_RE = re.compile(
+    r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+|\bfs_live_[A-Za-z0-9_-]+|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"
+)
+
+
+def _safe_rejected_detail(body: dict[str, Any] | None) -> str | None:
+    raw = body.get("detail") if isinstance(body, dict) else None
+    if isinstance(raw, list):
+        raw = "; ".join(str(x["msg"]) for x in raw[:5] if isinstance(x, dict) and x.get("msg"))
+    if not isinstance(raw, str):
+        return None
+    s = _scrub_inline_tokens(_WIRE_SECRET_RE.sub("[REDACTED]", raw))
+    return " ".join(s.splitlines()).strip()[:300] or None
 
 
 def _raise_server_refusal(response: httpx.Response) -> None:

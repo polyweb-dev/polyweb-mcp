@@ -55,13 +55,27 @@ def _mq_text(m: mc.ManualQuotaResponse | None) -> str:
     return f"{a}  used={m.current_usage}{sc}{nt}"
 
 
+def _auth_balance_text(a: mq.USDAuthLimits) -> str:
+    p, d = a.aggregate_pool, a.detail
+    if p and p.remaining is not None:
+        rem, alw, u = p.remaining, p.allowance, p.native_unit
+    elif d and d.native_balance is not None:
+        rem, alw, u = d.native_balance, d.native_allowance, d.native_unit
+    else:
+        return ""
+    ul = {mc.UnitKind.CREDIT: " credits", mc.UnitKind.REQUEST: " requests", mc.UnitKind.USD: " USD"}
+    t = f"/{alw}" if alw is not None else ""
+    return f"  remaining={rem}{t}{ul.get(u, '') if u else ''}"
+
+
 def _limits_text(lim: mq.USDProviderLimits) -> str:
     rows = [f"provider: {lim.provider}  active={lim.active_auth_mode.value}  v={lim.version}"]
     for a in lim.auths:
         vs = ",".join(f"{v.operation.value}:{v.state}" for v in a.usd_views) or "none"
         g = a.grants
         gr = f"  budget=${g.search_granted_usd}/${g.fetch_granted_usd}/{g.period}" if g else ""
-        rows.append(f"{a.auth_mode.value}  avail={a.transport_available}  views={vs}{gr}")
+        bal = _auth_balance_text(a)
+        rows.append(f"{a.auth_mode.value}  avail={a.transport_available}  views={vs}{bal}{gr}")
     return "\n".join(rows)
 
 

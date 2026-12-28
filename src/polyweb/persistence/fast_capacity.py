@@ -93,6 +93,7 @@ from polyweb.persistence.limit_ledger import (
     reconcile_pool_debit,
     safe_window_cutoff,
     safe_window_expires_at,
+    sync_single_tier_json,
 )
 from polyweb.persistence.limit_strict import (
     StrictAttemptSpec,
@@ -1536,7 +1537,7 @@ def _finalize_debit_sync(
     if pool_id is not None:
         pool_row = conn.execute(
             """
-            SELECT remaining_text, version, actual_spend_usd_text, source, confidence
+            SELECT remaining_text, version, actual_spend_usd_text, source, confidence, tier_json
             FROM provider_native_pools
             WHERE pool_id = ?
             """,
@@ -1561,14 +1562,19 @@ def _finalize_debit_sync(
             actual_spend = _text(current + debit.actual_usd)
         source_val = str(pool_row["source"])
         confidence_val = str(pool_row["confidence"])
-        if used_inline and source_val in ("declared", "credential_scope"):
+        upgraded = used_inline and source_val in ("declared", "credential_scope")
+        if upgraded:
             source_val = VENDOR_INLINE_SOURCE
             confidence_val = Confidence.OBSERVED.value
+        t_src, t_conf = (source_val, Confidence(confidence_val)) if upgraded else (None, None)
+        new_tier_json = sync_single_tier_json(
+            pool_row["tier_json"], pool_id, new_native, source=t_src, confidence=t_conf
+        )
         conn.execute(
             """
             UPDATE provider_native_pools
             SET remaining_text = ?, version = ?, observed_at = ?, actual_spend_usd_text = ?,
-                source = ?, confidence = ?
+                source = ?, confidence = ?, tier_json = ?
             WHERE pool_id = ?
             """,
             (
@@ -1578,6 +1584,7 @@ def _finalize_debit_sync(
                 actual_spend,
                 source_val,
                 confidence_val,
+                new_tier_json,
                 pool_id,
             ),
         )

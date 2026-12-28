@@ -378,28 +378,46 @@ async def test_forwarded_auth_and_cache_miss_preserve_wire_request_id(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("code", "status_code", "exp_mcp_code", "exp_detail"),
+    ("code", "reasons", "status_code", "exp_mcp_code", "exp_detail"),
     [
         (
             "policy_denied",
+            (),
             403,
             "not_permitted",
             "ScrapeCreators request blocked by project cost policy",
         ),
         (
+            "policy_denied",
+            ("url_multiplier_bypass_denied",),
+            403,
+            "not_permitted",
+            "ScrapeCreators rejected cost-multiplier parameters inside target URL",
+        ),
+        (
+            "policy_denied",
+            ("multi_credit_disabled",),
+            403,
+            "not_permitted",
+            "ScrapeCreators multi-credit operations are disabled by project policy",
+        ),
+        (
             "team_pool_mapping_required",
+            (),
             422,
             "request_rejected",
             "ScrapeCreators shared credentials require an explicit team pool",
         ),
         (
             "budget_price_unknown",
+            (),
             422,
             "request_rejected",
             "ScrapeCreators request has no known price under a finite budget",
         ),
         (
             "route_suspended",
+            (),
             503,
             "provider_error",
             "ScrapeCreators route is suspended after an observed overcharge",
@@ -407,7 +425,7 @@ async def test_forwarded_auth_and_cache_miss_preserve_wire_request_id(
     ],
 )
 async def test_forwarded_scrapecreators_refusals_match_local_mcp_parity(
-    code: str, status_code: int, exp_mcp_code: str, exp_detail: str
+    code: str, reasons: tuple[str, ...], status_code: int, exp_mcp_code: str, exp_detail: str
 ) -> None:
     from polyweb.models.contracts import ProviderError
     from polyweb.models.provider_limits import LimitDeniedError
@@ -419,9 +437,10 @@ async def test_forwarded_scrapecreators_refusals_match_local_mcp_parity(
             message=f"local {code} refusal",
             retryable=False,
             status_code=status_code,
-            details={"origin": "local", "reason": code},
+            details={"origin": "local", "reason": code, "reasons": list(reasons)},
         ),
         refusal="funds",
+        reasons=list(reasons),
     )
     wire = limit_denial_response(denial)
     local_payload = json.loads(str(tool_error(denial)))
@@ -451,3 +470,46 @@ async def test_forwarded_scrapecreators_refusals_match_local_mcp_parity(
         fwd_payload["request_id"],
         fwd_payload["detail"],
     ) == (exp_mcp_code, "scrapecreators", False, False, "7" * 32, exp_detail)
+
+
+@pytest.mark.asyncio
+async def test_forwarded_provider_disabled_and_local_422_detail_redacted() -> None:
+    for status, body, exp_code, exp_detail in (
+        (
+            503,
+            {
+                "detail": "ScrapeCreators is disabled globally in System Providers",
+                "code": "provider_disabled",
+                "provider": "scrapecreators",
+                "retryable": False,
+            },
+            "provider_disabled",
+            "ScrapeCreators is disabled globally in System Providers",
+        ),
+        (
+            422,
+            {
+                "detail": "unsupported host 'example.com' for sc_live_secretvalue999",
+                "code": "request_rejected",
+                "provider": "scrapecreators",
+                "retryable": False,
+            },
+            "request_rejected",
+            "unsupported host 'example.com' for [REDACTED]",
+        ),
+    ):
+        async with httpx.AsyncClient(
+            base_url="http://authority.local",
+            transport=httpx.MockTransport(lambda _, s=status, b=body: httpx.Response(s, json=b)),
+        ) as client:
+            fwd = ExecutionForwarder("http://authority.local", client=client)
+            with pytest.raises(ExecutionForwardError) as raised:
+                await fwd.search(SearchRequest(query="probe"), credential=SecretStr("pw_test"))
+        p = json.loads(str(tool_error(raised.value)))
+        assert (p["code"], p["provider"], p["retryable"], p["detail"]) == (
+            exp_code,
+            "scrapecreators",
+            False,
+            exp_detail,
+        )
+        assert "sc_live_secretvalue999" not in p["detail"]

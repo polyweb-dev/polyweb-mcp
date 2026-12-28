@@ -239,6 +239,7 @@ async def test_validation_errors_and_secret_free_responses(tmp_path: Path) -> No
                 json={"provider_type": "not-a-provider", "label": "ghost", "secret": secret},
             )
             assert unknown.status_code == 400
+            assert unknown.json().get("detail") and secret not in unknown.text
             created = client.post(
                 _VAULT_URL,
                 headers=headers,

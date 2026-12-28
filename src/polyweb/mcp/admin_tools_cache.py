@@ -12,10 +12,11 @@ from polyweb.models import cache_admin as ca
 from polyweb.models.client import ClientErrorCode, ClientErrorPayload
 from polyweb.models.projects import ProjectCacheModelOverrides
 from polyweb.models.settings import SystemCacheDefaults
+from polyweb.models.usage import UsageWindow
 from polyweb.services.admin_client import AdminApiClient
 from polyweb.services.api_client import PolywebClientError
 
-_R, _W, _SW = ToolSafety.READ, ToolSafety.WRITE, ToolSafety.SECRET_WRITE
+_R, _W, _D, _SW = ToolSafety.READ, ToolSafety.WRITE, ToolSafety.DESTRUCTIVE, ToolSafety.SECRET_WRITE
 _Out = dict[str, Any]
 type CacheSecretSlot = Literal["qdrant", "embedding", "rerank", "classifier"]
 type ProjectCacheSecretSlot = Literal["rerank", "classifier"]
@@ -203,3 +204,48 @@ def register_cache_tools(server: FastMCP, runtime: AdminMcpRuntime, policy: Admi
                 ),
             ),
         )
+
+    _register_cache_ops(g)
+
+
+class CacheEntriesQueryInput(BaseModel):
+    model_config = _STRICT_CFG
+    category: cm.CacheVolatilityTier | None = None
+    kind: Literal["exact", "document", "all"] | None = None
+    query_filter: str | None = None
+    pinned_only: StrictBool = False
+    include_expired: StrictBool = False
+    limit: StrictInt = Field(50, ge=1, le=200)
+    offset: StrictInt = Field(0, ge=0)
+
+
+def _register_cache_ops(g: ToolGroup) -> None:
+    @g.tool(_R)
+    async def get_cache_metrics(
+        ctx: McpContext,
+        project_id: str | None = None,
+        window_hours: StrictInt = 24,
+        window: UsageWindow | None = None,
+    ) -> _Out:
+        """Return system or project cache metrics."""
+        p, w = project_id, window_hours
+        return await g.call(ctx, lambda a: a.cache.metrics(p, window_hours=w, window=window))
+
+    @g.tool(_R)
+    async def list_project_cache_entries(
+        ctx: McpContext, project_id: str, filters: CacheEntriesQueryInput | None = None
+    ) -> _Out:
+        """List cached entries for one project."""
+        kw = filters.model_dump(exclude_none=True) if filters else {}
+        return await g.call(ctx, lambda a: a.cache.list_project_entries(project_id, **kw))
+
+    @g.tool(_D)
+    async def purge_cache(
+        ctx: McpContext,
+        project_id: str | None = None,
+        filters: ca.CacheInvalidateRequest | None = None,
+        confirm: StrictBool = False,
+    ) -> _Out:
+        """Purge account or project cache entries (requires confirm=true)."""
+        sc, p, f = "this project cache" if project_id else "the account cache", project_id, filters
+        return await g.confirm(ctx, confirm, f"purge {sc}", lambda a: a.cache.purge(p, filters=f))

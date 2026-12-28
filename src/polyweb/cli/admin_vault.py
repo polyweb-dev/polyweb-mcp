@@ -118,8 +118,9 @@ def _budget_text(b: mv.PoolBudget | None, used: Decimal | None = None) -> str:
 def _key_row(k: mv.VaultKeyDetails) -> str:
     cap = f"  cap={_rate_text(k.capacity)}" if k.capacity is not None else ""
     hlth = f"  health={k.health}" if k.health else ""
+    tm = f"  team={k.team_pool_label or k.team_pool_id}" if k.team_pool_id else ""
     base = f"{k.id}  {k.provider_type}  {k.auth_mode}  {k.status}  gen={k.generation}"
-    return f"{base}  pools={k.pool_count}{cap}{hlth}  {k.label}"
+    return f"{base}  pools={k.pool_count}{cap}{hlth}{tm}  {k.label}"
 
 
 def _oauth_status_text(s: mc.CredentialOAuthStatusRead) -> str:
@@ -306,6 +307,33 @@ async def _cmd_vault_projects(ctx: cli.AdminCliContext) -> int:
     )
 
 
+async def _cmd_vault_teams(ctx: cli.AdminCliContext) -> int:
+    ns = ctx.ns
+    if ns.subcmd == "list":
+        prov = _slug(str(ns.provider), label="provider_type")
+        xs = await ctx.call(lambda a: a.vault.list_vault_teams(provider_type=prov))
+        return ctx.emit_list(
+            xs,
+            lambda t: f"{t.id}  {t.provider_type}  keys={len(t.credential_ids)}  {t.label}",
+            "no vault teams",
+        )
+    pl: dict[str, Any] = {"provider_type": ns.provider, "label": ns.label}
+    if ns.pool_key:
+        pl["pool_key"] = ns.pool_key
+    t = await ctx.call(lambda a: a.vault.create_vault_team(mv.VaultTeamCreate.model_validate(pl)))
+    return ctx.emit(t, f"created vault team {t.id} ({t.provider_type}): {t.label}")
+
+
+async def _cmd_vault_key_team(ctx: cli.AdminCliContext) -> int:
+    ns, kid = ctx.ns, _uuid(str(ctx.ns.key_id), label="key_id")
+    if ns.subcmd == "set":
+        tid = _uuid(str(ns.team_id), label="team_id")
+        k = await ctx.call(lambda a: a.vault.assign_vault_key_team(kid, tid))
+        return ctx.emit(k, f"assigned vault key {k.id} to team {k.team_pool_id}")
+    k = await ctx.call(lambda a: a.vault.clear_vault_key_team(kid))
+    return ctx.emit(k, f"cleared team mapping for vault key {k.id}")
+
+
 async def _cmd_pools_by_key(ctx: cli.AdminCliContext) -> int:
     ns, kid = ctx.ns, _uuid(str(ctx.ns.key_id), label="key_id")
     if ns.subcmd == "list":
@@ -413,6 +441,16 @@ def _register_vault(sub: Any) -> None:
         p.add_argument("--secret-stdin", action="store_true")
         p.add_argument("--secret-env", default=None)
     cli.add_cmd(ks, "delete", "key_id", help="Delete a vault key")
+    kt = cli.add_group(ks, "team", fn=_cmd_vault_key_team, help="Manage vault key team mapping")
+    cli.add_cmd(kt, "set", "key_id", help="Assign team").add_argument("--team-id", required=True)
+    cli.add_cmd(kt, "clear", "key_id", help="Clear team")
+    ts = cli.add_group(vsub, "teams", fn=_cmd_vault_teams, help="Manage vault team pools")
+    ptl = cli.add_cmd(ts, "list", help="List teams")
+    ptc = cli.add_cmd(ts, "create", help="Create team")
+    for p in (ptl, ptc):
+        p.add_argument("--provider", default="scrapecreators")
+    ptc.add_argument("--label", required=True)
+    ptc.add_argument("--pool-key")
     osub = cli.add_group(vsub, "oauth", fn=_cmd_vault_oauth, help="Manage per-key OAuth flow")
     for name in ("start", "poll", "status", "disconnect"):
         cli.add_cmd(osub, name, "key_id", help=f"OAuth {name}")

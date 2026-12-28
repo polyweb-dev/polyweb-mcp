@@ -125,6 +125,11 @@ def _build_req[M: BaseModel](
     return cls.model_validate(body)
 
 
+def _next_cursor(meta: dict[str, Any] | None) -> str | None:
+    raw = meta.get("next_cursor") if isinstance(meta, dict) else None
+    return raw if isinstance(raw, str) and raw else None
+
+
 def _print_search(resp: mc.SearchResponse) -> None:
     tot = f" total={resp.total_results}" if resp.total_results is not None else ""
     c = f" cache={resp.cache.tier.value}" if resp.cache is not None else ""
@@ -132,12 +137,15 @@ def _print_search(resp: mc.SearchResponse) -> None:
     for i, item in enumerate(resp.results, 1):
         snip = f"\n    {' '.join(item.snippet.split())}" if item.snippet.strip() else ""
         print(f"[{i}] {' '.join(item.title.split())}\n    {item.url}{snip}")
+    if cur := _next_cursor(resp.provider_metadata):
+        print(f"next_cursor: {cur}")
 
 
 def _print_fetch(resp: mc.FetchResponse) -> None:
     d, c = resp.document, resp.cache.tier.value if resp.cache else None
     rows = (("title", d.title), ("url", d.url), ("provider", resp.provider))
-    extra = (("content_type", d.content_type), ("cache", c))
+    nc = _next_cursor(resp.provider_metadata)
+    extra = (("content_type", d.content_type), ("cache", c), ("next_cursor", nc))
     print("\n".join(f"{k}: {v}" for k, v in (*rows, *extra) if v) + f"\n\n{d.content}")
 
 
