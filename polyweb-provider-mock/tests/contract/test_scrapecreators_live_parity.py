@@ -92,8 +92,8 @@ _FETCH_ROWS: tuple[str, ...] = (
         '{"comment_count":1,"total_comments":42}'
     ),
     (
-        "www.youtube.com/watch?v=SYNTH01|sponsors|SynthVPN (https://synthvpn.example/promo)|"
-        '{"has_sponsor":true,"sponsor_count":1}'
+        "www.youtube.com/watch?v=SYNTH01|sponsors|"
+        'SynthVPN (https://synthvpn.example/promo) — high|{"has_sponsor":true,"sponsor_count":1}'
     ),
     "www.facebook.com/acme|posts|facebook.com/acme/posts/99|",
     "www.facebook.com/groups/acme|group_posts|facebook.com/groups/acme/posts/99|",
@@ -135,7 +135,7 @@ _FETCH_ROWS: tuple[str, ...] = (
     "www.twitch.tv/synth/videos|videos|VOD synth #1|",
     'rumble.com/v1-synth.html||Rumble|{"published_at":"2026-12-15T10:00:00Z"}',
     (
-        "kick.com/synthkick/videos/kv1||Kick VOD|"
+        "kick.com/synthkick/videos/kv1||Archived gameplay replay|"
         '{"author":"synthkick","views":900,"published_at":"2026-12-15T10:00:00Z"}'
     ),
     'kick.com/synthkick/clips/kc1||Kick Clutch|{"author":"synthkick","likes":55}',
@@ -148,12 +148,15 @@ _FETCH_ROWS: tuple[str, ...] = (
         "www.snapchat.com/spotlight/sp1|comments|**SynthSnapper** (840 pts · 4 replies):|"
         '{"comment_count":1}'
     ),
-    'www.snapchat.com/spotlight/sp1||Trick Shot|{"author":"SnapStar","views":5400}',
+    (
+        "www.snapchat.com/spotlight/sp1||Synthetic spotlight|"
+        '{"author":"SnapStar","views":5400,"published_at":"2026-12-15T02:00:00Z"}'
+    ),
     (
         "www.snapchat.com/add/snapdev||https://snapdev.example.com|"
         '{"website":"https://snapdev.example.com"}'
     ),
-    "github.com/synthdev|activity|Pushed 3 (p1) — fix synthetic parser; synthdev/synth-repo (3)|",
+    ("github.com/synthdev|activity|Created 3 commits (p1) — synthdev/synth-repo 3 commits (p1)|"),
     (
         "github.com/synthdev|contributions|412 total contributions — 1 / 2 active days|"
         '{"total_contributions":412,"active_days":1}'
@@ -163,7 +166,7 @@ _FETCH_ROWS: tuple[str, ...] = (
     f'www.pinterest.com/pin/{_SYNTH_PIN}/||Synth UI|{{"saves":240,"board":"Synth UI"}}',
     (
         "www.pinterest.com/ideas/desk/123/||"
-        'Search Count:** 12k;;## Pins;;## Refinements;;pinterest.com/pin/99|{"search_count":"12k"}'
+        'Search Count:** 12000;;## Refinements;;Minimal Desk|{"search_count":12000}'
     ),
     (
         "open.spotify.com/artist/a1||Synthetic electronic duo.;;"
@@ -171,7 +174,7 @@ _FETCH_ROWS: tuple[str, ...] = (
     ),
     'open.spotify.com/track/t1||Synth Artist|{"author":"Synth Artist"}',
     "music.apple.com/us/artist/synth/1||Ambient.;;Dawn (4:00);;Horizons|",
-    'music.apple.com/us/album/horizons/1||Pads.;;Track 1 (3:00)|{"author":"Synth Composer"}',
+    'music.apple.com/us/album/horizons/1||Track 1 (3:00)|{"author":"Synth Composer"}',
     'music.apple.com/us/song/dawn/2||Duration:** 4:00|{"duration_ms":239700}',
     (
         "www.kwai.com/@kw_synth||Kwai @kw_synth.|"
@@ -234,6 +237,38 @@ def _assert_real_wire_shape(rid: str, b1: dict[str, Any], norm: Any) -> None:
     elif rid == "kick.video":
         assert "title" in b1["video"] and "view_count" in b1["video"]
         assert "session_title" not in b1["video"]
+        assert norm.document.title and norm.document.title.startswith("Boss Run ")
+        assert "Boss Run" not in b1["video"]["description"]
+    elif rid == "snapchat.spotlight":
+        sp = b1["spotlight"]
+        assert {"snapId", "llmTitle", "description", "durationMs"} <= set(sp)
+        assert not ({"id", "title", "url"} & set(sp))
+        assert norm.document.title and norm.document.title.startswith("Synthetic spotlight ")
+    elif rid == "apple_music.album":
+        d = b1["data"]
+        assert "release_info" in d and "title" in d["tracks"][0] and "name" not in d["tracks"][0]
+        assert not ({"editorial_notes", "release_date"} & set(d))
+        assert meta["tracks"] == [{"title": "Track 1", "duration_ms": 180000}]
+    elif rid == "apple_music.track":
+        assert b1["data"]["album"] == "Horizons" and "album_name" not in b1["data"]
+    elif rid == "pinterest.topic":
+        assert "pins" not in b1 and {"id", "name", "url", "search_count", "updated_at"} <= set(b1)
+        assert {"label", "name", "url"} <= set(b1["refinements"][0])
+        _assert_synth_luhn(b1["id"], 18)
+        assert meta["items"][0]["title"] == "Minimal Desk"
+    elif rid == "linkedin.post":
+        assert "description" in b1 and "text" not in b1
+        assert "datePublished" in b1["comments"][0] and "date" not in b1["comments"][0]
+    elif rid == "youtube.sponsors":
+        assert {"id", "url", "title", "channel", "isPaidPromotion"} <= set(b1["video"])
+        assert {"name", "website", "confidence", "evidence"} <= set(b1["suspectedSponsors"][0])
+        assert {"status", "methods", "transcriptAvailable", "note"} <= set(b1["sponsorDetection"])
+        assert not ({"hasSponsor", "summary"} & set(b1["sponsorDetection"]))
+        assert "reason" not in b1["suspectedSponsors"][0]
+    elif rid == "github.activity":
+        d0 = b1["activity"][0]["details"][0]
+        assert isinstance(d0, dict) and {"text", "url"} <= set(d0["repository"])
+        assert isinstance(d0["links"], list) and {"text", "url"} <= set(d0["links"][0])
     elif rid in {"twitter.post", "tiktok.video"}:
         _assert_synth_luhn(meta["id"], 19)
     elif rid == "pinterest.pin":
@@ -319,18 +354,14 @@ async def test_fetch_live_parity_and_normalizer_replay(
             b2, descriptor=desc, requested_url=url, fetched_at=_NOW
         )
         assert norm2.next_cursor is None, f"{desc.route_id}: page-2 should terminate"
-        if desc.route_id in {
-            "tiktok.videos",
-            "facebook.posts",
-            "facebook.group_posts",
-            "truthsocial.posts",
-            "bluesky.posts",
-            "kwai.posts",
-        }:
-            assert (
-                norm.document.metadata["items"][0]["url"]
-                != (norm2.document.metadata["items"][0]["url"])
-            )
+        for key in ("items", "comments"):
+            m1, m2 = norm.document.metadata.get(key), norm2.document.metadata.get(key)
+            if isinstance(m1, list) and isinstance(m2, list) and m1 and m2:
+                assert m1[0] != m2[0], f"{desc.route_id}: page 2 repeated page 1 {key}[0]"
+                if "id" in m1[0] and "id" in m2[0]:
+                    assert m1[0]["id"] != m2[0]["id"], f"{desc.route_id}: duplicate {key}[0].id"
+                if "url" in m1[0] and "url" in m2[0]:
+                    assert m1[0]["url"] != m2[0]["url"], f"{desc.route_id}: duplicate {key}[0].url"
 
 
 async def test_search_live_parity_luhn_ids_placeholders_and_reddit_sentinel(
