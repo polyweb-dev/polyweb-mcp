@@ -150,7 +150,9 @@ _FALLBACK_CURSOR_KEYS: Final[tuple[str, ...]] = (
     "next_page_id",
     "next_page",
     "min_time",
+    "endCursor",
 )
+_PAG_KEYS: Final[tuple[str, ...]] = ("paging_info", "pageInfo", "data")
 
 # Exact normalized keys (alphanumeric lowercase) stripped from public metadata:
 # raw billing envelopes, private contact details, secrets/cookies, and raw
@@ -188,6 +190,7 @@ _FORBIDDEN_METADATA_EXACT: Final[frozenset[str]] = frozenset(
         "extensions",
         "homeaddress",
         "htmldescription",
+        "infolinks",
         "ip",
         "ipaddress",
         "logginginfotoken",
@@ -434,8 +437,7 @@ def _is_falsy_flag(val: object) -> bool:
 
 
 def _is_terminal_page(payload: Mapping[str, Any]) -> bool:
-    sub = [m for k in ("paging_info", "data") if isinstance(m := payload.get(k), Mapping)]
-    srcs = (payload, *sub)
+    srcs = (payload, *(m for k in _PAG_KEYS if isinstance(m := payload.get(k), Mapping)))
     return any(_is_falsy_flag(s.get(f)) for s in srcs for f in _TERMINAL_FALSE_FLAGS) or any(
         s.get(f) is True for s in srcs for f in _TERMINAL_TRUE_FLAGS
     )
@@ -466,7 +468,7 @@ def extract_next_cursor(
         if handled:
             return reddit_cur
     primary_key = "next_page" if spec.wire_param == "page" else spec.wire_param
-    for src in (payload, payload.get("paging_info"), payload.get("data")):
+    for src in (payload, *(payload.get(k) for k in _PAG_KEYS)):
         if not isinstance(src, Mapping):
             continue
         seen: set[str] = set()

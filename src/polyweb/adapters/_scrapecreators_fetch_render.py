@@ -14,6 +14,7 @@ import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final
+from urllib.parse import unquote, urlsplit
 
 from polyweb.adapters import _scrapecreators_support as _sup
 from polyweb.adapters._scrapecreators_support import clean_public_text, safe_public_http_url
@@ -41,6 +42,8 @@ _NOTE: Final = ("note_tweet", "note_tweet_results", "result", "text")
 _TEXT_PATHS: Final = (_NOTE, ("caption", "text"), ("record", "text"))
 _OPT_TOK: Final = ("feedback_id", "expansion_token", "repliesContinuationToken", "reply_cursor")
 type _Route = ScrapeCreatorsRouteDescriptor
+type _M = Mapping[str, Any]
+type _D = dict[str, Any]
 _K: Final[dict[str, tuple[str, ...]]] = {}
 for _row in """
 au name displayName display_name fullName full_name nickname title username unique_id
@@ -60,6 +63,21 @@ fd created_at_iso created_at createdAt create_time_utc publishedAt publishTime d
 il digg_count reactionCount reaction_count favourites_count
 ii product_id roomId pk code cid
 cl shorts playlists lives allVideos feed product_reviews activity developers followings
+au slug
+cs reactionCount
+cr threadedReplyCount
+fs likes_count stars_count stargazers_count viewCount playback_count
+fd datePublished publishedDate date
+il likes_count stars_count
+ii activityUrn contentUrn
+cl feeds
+ts creation_time publishTime taken_at taken_at_timestamp create_time created_utc uploadDateMs
+ak channel_slug artist_name author user account pinner owner channel broadcaster
+ak creator firstArtist artists
+sk school schoolName school_name institution name
+ck company companyName company_name organization name
+dk degree degreeName degree_name fieldOfStudy
+lp title name headline text description
 """.strip().splitlines():
     _name, *_vals = _row.split()
     _K[_name] = (*_K.get(_name, ()), *_vals)
@@ -143,9 +161,11 @@ def _first_num(mapping: Mapping[str, Any], *keys: str) -> int | float | None:
 
 
 def _extract_unix_ts(src: Mapping[str, Any]) -> str | None:
-    for key in ("creation_time", "publishTime", "taken_at", "taken_at_timestamp", "create_time"):
+    for key in _K["ts"]:
         if isinstance(val := src.get(key), str) and (cleaned := clean_public_text(val)):
-            return cleaned
+            if not (cleaned.isascii() and cleaned.isdigit() and len(cleaned) <= 16):
+                return cleaned
+            val = int(cleaned)
         if isinstance(val, (int, float)) and not isinstance(val, bool) and abs(val) <= 10**16:
             ts = float(val) / 1000.0 if float(val) > 1e12 else float(val)
             if math.isfinite(ts) and 1.0 <= ts <= 4_102_444_800.0:
@@ -343,6 +363,8 @@ def _comment_stats(
         "score": _first_int(m, *_K["cs"]),
         "reply_count": max(vals) if vals else None,
     }
+    if out["score"] is None:
+        out["score"] = _react_total(src.get("reactCounts"))
     out |= {k: v for k in _OPT_TOK[:3] if (v := _opaque_token(item, k)) is not None}
     more = _dig(item, ("replies", "more"))
     cur = _opaque_token(more, "cursor") if isinstance(more, Mapping) else None
@@ -400,7 +422,7 @@ def _collect_comments(raw_comments: Any) -> tuple[list[dict[str, Any]], list[str
                     used += sz
                     break
         prefix = f"**{summary['author']}**" if "author" in summary else "Comment"
-        score_txt = f" ({summary['score']} pts)" if "score" in summary else ""
+        score_txt = _comment_tag(summary, bool(_comment_replies(entry)))
         lines.append(f"- {prefix}{score_txt}: {summary['text']}")
         lines.extend(_reply_lines(entry))
     return summaries, lines
@@ -454,7 +476,10 @@ def render_comments(
 
 
 _PROFILE_SUBPATHS: Final[dict[str, tuple[tuple[str, ...], ...]]] = {
+    "apple_music": (("data",),),
+    "github": (("contributions",),),
     "instagram": (("data", "user"),),
+    "kwai": (("data",),),
     "twitter": (("legacy",), ("core",), ("location",)),
     "tiktok": (("user",), ("stats",)),
     "snapchat": (("userProfile",),),
@@ -510,11 +535,13 @@ def _profile_following(src: Mapping[str, Any]) -> int | None:
 
 
 def render_profile(
-    payload: Mapping[str, Any], descriptor: ScrapeCreatorsRouteDescriptor
+    payload: Mapping[str, Any], descriptor: _Route, *, requested_url: str | None = None
 ) -> RenderedDocument:
     """Render profiles, channels, companies, groups, communities, and artists."""
     src = _unwrap_profile(payload, descriptor.platform)
+    ex = _profile_extra(src, descriptor, requested_url)
     handle = _first_str(src, "handle", "username", "screen_name", "uniqueId", "login", "acct")
+    handle = handle or _first_str(src, "kwai_id") or ex.get("handle")
     handle = handle.lstrip("@") or None if handle else None
     title = _cap_title(
         _first_str(
@@ -524,6 +551,7 @@ def render_profile(
             "display_name",
             "full_name",
             "nickname",
+            "user_name",
             "title",
             max_chars=_MAX_TITLE_CHARS,
         )
@@ -541,6 +569,7 @@ def render_profile(
         "headline",
         "note",
     )
+    bio = bio or ex.get("body")
     followers = _profile_followers(src)
     following = _profile_following(src)
     posts_count = _first_int(
@@ -553,17 +582,20 @@ def render_profile(
         "media_count",
         "public_repos",
         "pin_count",
+        "track_count",
     )
     if posts_count is None and isinstance(edge := src.get("edge_owner_to_timeline_media"), Mapping):
         posts_count = _first_int(edge, "count")
     embed_src = src.get("html") if descriptor.resource == "embed" or bio is None else None
     embed_summary, embed_bytes = _extract_embed_html_summary(embed_src)
     likes = _first_int(src, "likeCount", "like_count", "heart", "heartCount")
+    likes = likes if likes is not None else _first_int(src, "likes_count")
     verified = _first_bool(src, "isVerified", "is_verified", "verified", "is_blue_verified")
     category = _first_str(src, "category", "industry", "type")
     location = _first_str(src, "headquarters", "location", "country")
     region = _first_str(src, "region")
     website = safe_public_http_url(src.get("website") or src.get("external_url") or src.get("blog"))
+    website = website or safe_public_http_url(src.get("websiteUrl"))
     links = _safe_links(src.get("links") or src.get("bio_links"))
 
     facts = [
@@ -577,12 +609,14 @@ def render_profile(
         ("Location", location),
         ("Region", region),
         ("Website", website),
+        *ex.get("facts", ()),
     ]
     blocks: list[str] = []
     if bio:
         blocks.append(bio)
     elif embed_summary:
         blocks.append(embed_summary)
+    blocks.extend(ex.get("blocks", ()))
     if links:
         blocks.append("## Public Links\n\n" + "\n".join(f"- {u}" for u in links[:10]))
     if isinstance(lb := src.get("lastBroadcast"), Mapping) and (
@@ -605,6 +639,7 @@ def render_profile(
         "embed_html_bytes": embed_bytes,
         "website": website,
         "links": links or None,
+        **ex.get("meta", {}),
     }
     return title, content, meta
 
@@ -613,6 +648,8 @@ def render_link_in_bio(
     payload: Mapping[str, Any], descriptor: ScrapeCreatorsRouteDescriptor
 ) -> RenderedDocument:
     """Render Linktree/Komi/Pillar/Linkbio/Linkme pages with sanitized public links."""
+    if descriptor.platform == "linkme" and isinstance(p := payload.get("profile"), Mapping):
+        payload = {**payload, **p}
     username = _first_str(payload, "username", "handle", "name")
     title = _cap_title(
         _first_str(payload, "title", "name", max_chars=_MAX_TITLE_CHARS)
@@ -625,12 +662,17 @@ def render_link_in_bio(
     desc = _first_str(payload, "description", "bio")
     raw_links_val = payload.get("links")
     raw_links: list[Any] = raw_links_val if isinstance(raw_links_val, list) else []
+    if isinstance(web := payload.get("webLinks"), list):
+        raw_links = list(raw_links)
+        for g in (x for x in web if isinstance(x, Mapping)):
+            raw_links.extend(sub if isinstance(sub := g.get("links"), list) else (g,))
     rendered_links: list[dict[str, Any]] = []
     md_links: list[str] = []
     for item in raw_links[:_MAX_MARKDOWN_ITEMS]:
         if not isinstance(item, Mapping):
             continue
         url = safe_public_http_url(item.get("url") or item.get("href"))
+        url = url or safe_public_http_url(item.get("linkValue"))
         if url is None:
             continue
         label = _first_str(item, "title", "label", "name") or url
@@ -690,11 +732,16 @@ def render_audience(
 
 
 _ITEM_SUBPATHS: Final[dict[str, tuple[tuple[str, ...], ...]]] = {
+    "apple_music": (("data",),),
     "bluesky": (("post",), ("post", "record")),
     "github": (("repository",),),
     "instagram": (("data", "xdt_shortcode_media"),),
+    "kick": (("video",), ("clip",), ("livestream",)),
+    "kwai": (("data",),),
+    "snapchat": (("spotlight",),),
     "threads": (("post",),),
     "tiktok": (("aweme_detail",), ("aweme_detail", "statistics")),
+    "twitch": (("data", "clip"), ("clip",)),
     "twitter": (("legacy",),),
 }
 
@@ -752,14 +799,19 @@ def _unwrap_item(payload: Mapping[str, Any], platform: str) -> dict[str, Any]:
 def _item_author(src: Mapping[str, Any]) -> str | None:
     if direct := _first_str(src, "author_name", "pageName", "uploader", "reviewer_name"):
         return direct
-    for key in ("author", "user", "account", "pinner", "owner", "channel", "firstArtist"):
+    for key in _K["ak"]:
         val = src.get(key)
+        if isinstance(val, list) and val:
+            val = val[0]
         if isinstance(val, str) and (txt := clean_public_text(val)):
             return txt
         if isinstance(val, Mapping):
             name = _first_str(val, *_K["au"])
             if name:
                 return name
+            for path in (("profile", "name"), ("personCreator", "name")):
+                if an := _nested_str(val, path):
+                    return an
             if (
                 isinstance(items := val.get("items"), list)
                 and items
@@ -831,6 +883,7 @@ def render_item(
     if descriptor.route_id == "youtube.sponsors":
         return _render_youtube_sponsors(payload)
     src = _unwrap_item(payload, descriptor.platform)
+    ex = _item_extra(src, descriptor)
     author = _item_author(src)
     body = _first_str(
         src,
@@ -844,12 +897,19 @@ def render_item(
         "message",
     )
     body = _extract_nested_text(src) or body or _extract_media_fallback(src)
+    body = body or ex.get("body")
     title = _first_str(src, "title", "name", "headline", "full_name", max_chars=200)
+    title = title or _first_str(src, "session_title", max_chars=200)
     if title is None and body:
-        title = body.splitlines()[0][:120]
+        ls = body.splitlines()
+        title = ls[0].strip()[:120].rstrip()
+        if ls[0].strip() == title:
+            body = "\n".join(ls[1:]).strip() or None
     if title is None:
         title = _default_title(descriptor)
     views = _first_int(src, "viewCountInt", "view_count", "play_count", "playcount", "views")
+    if views is None:
+        views = _first_int(src, "viewCount", "viewer_count", "viewers", "playback_count")
     likes = _first_int(
         src,
         "likeCountInt",
@@ -868,8 +928,11 @@ def render_item(
         "created_at",
         "createdAt",
         "create_time_utc",
+        "publishedAt",
         "datePublished",
         "publishDate",
+        "release_date",
+        "releaseDate",
         "date_posted",
         "startDateString",
         "day_time_sentence",
@@ -883,10 +946,10 @@ def render_item(
     item_id = _first_str(
         src,
         "rest_id",
+        "entityId",
         "id",
         "post_id",
         "aweme_id",
-        "entityId",
         "adArchiveID",
         "creativeId",
         "shortcode",
@@ -907,10 +970,12 @@ def render_item(
         ("Shares / Repins", shares),
         ("Subreddit", _first_str(src, "subreddit")),
         ("Location", _first_str(src, "location_text", "location_name", "city")),
+        *ex.get("facts", ()),
     ]
     blocks: list[str] = []
     if body and body != title:
         blocks.append(body)
+    blocks.extend(ex.get("blocks", ()))
     if inline_tr:
         blocks.append(f"## Transcript\n\n{inline_tr}")
     cm_summaries: list[dict[str, Any]] = []
@@ -935,6 +1000,7 @@ def render_item(
         "subreddit": _first_str(src, "subreddit"),
         "format": fmt,
         "top_comments": cm_summaries or None,
+        **ex.get("meta", {}),
     }
     return title, content, meta
 
@@ -1004,11 +1070,12 @@ def _feed_item_url(src: Mapping[str, Any], desc: ScrapeCreatorsRouteDescriptor) 
 def _collection_item_summary(item: Mapping[str, Any], desc: _Route) -> dict[str, Any] | None:
     item = _unwrap_feed_entry(item)
     title = _first_str(item, *_K["ft"], max_chars=200)
-    text = _extract_nested_text(item, max_chars=300) or _first_str(item, *_K["fx"], max_chars=300)
+    text = _extract_nested_text(item, max_chars=500) or _first_str(item, *_K["fx"], max_chars=500)
     text = text or _extract_media_fallback(item)
+    text = _flat(text, 300) if text else None
     url = _feed_item_url(item, desc)
     if title is None and text is None and url is None:
-        return None
+        return _enrich_item(item, None, desc)
     summary: dict[str, Any] = {
         "id": _first_str(item, *_K["fi"]),
         "title": title,
@@ -1022,7 +1089,7 @@ def _collection_item_summary(item: Mapping[str, Any], desc: _Route) -> dict[str,
         "comments": _first_int(item, *_K["c"]),
         "shares": _first_int(item, *_K["sh"]),
     }
-    return {k: v for k, v in summary.items() if v is not None}
+    return _enrich_item(item, {k: v for k, v in summary.items() if v is not None}, desc)
 
 
 def _first_collection_list(payload: Mapping[str, Any]) -> list[Any]:
@@ -1030,7 +1097,7 @@ def _first_collection_list(payload: Mapping[str, Any]) -> list[Any]:
         cand = payload.get(key)
         if isinstance(cand, list) and cand:
             return cand
-    return []
+    return _first_collection_list(d) if isinstance(d := payload.get("data"), Mapping) else []
 
 
 def _collect_item_summaries(raw_items: Sequence[Any], desc: _Route) -> tuple[list[Any], list[str]]:
@@ -1048,7 +1115,15 @@ def _collect_item_summaries(raw_items: Sequence[Any], desc: _Route) -> tuple[lis
         who = "" if summary.get("title") else summary.get("author") or ""
         prefix = f"**{who}**: " if who and summary.get("text") else ""
         suffix = f" — {summary['text']}" if summary.get("title") and summary.get("text") else ""
-        lines.append(f"- {prefix}{label}{suffix}")
+        s = summary
+        ex = [str(lg)] if (lg := s.get("language")) else []
+        if s.get("forks") is not None or lg:
+            ex += [f"{s['score']} stars"] if s.get("score") is not None else []
+            ex += [f"{s['forks']} forks"] if s.get("forks") is not None else []
+        ex += [f"{s['plays']:,} plays"] if s.get("plays") is not None else []
+        ex += [str(s["published_at"])] if s.get("published_at") else []
+        ex += [f"[link]({s['url']})"] if s.get("url") and s["url"] != label else []
+        lines.append(f"- {prefix}{label}{suffix}{f' ({" · ".join(ex)})' if ex else ''}")
     return summaries, lines
 
 
@@ -1056,25 +1131,281 @@ def render_collection(
     payload: Mapping[str, Any], descriptor: ScrapeCreatorsRouteDescriptor
 ) -> RenderedDocument:
     """Render feeds, subreddits, events, playlists, shops, repositories, and trending lists."""
+    groups, ex_meta, ex_facts, ex_title = _col_extra(payload, descriptor)
     title = _cap_title(
         _first_str(payload, "title", "name", "display_name", max_chars=_MAX_TITLE_CHARS)
+        or ex_title
         or _default_title(descriptor)
     )
     desc = _first_str(payload, "description", "bio")
-    raw_items = _first_collection_list(payload)
-    summaries, lines = _collect_item_summaries(raw_items, descriptor)
-
+    groups = groups or ([("Items", r)] if (r := _first_collection_list(payload)) else [])
+    summaries: list[dict[str, Any]] = []
     blocks: list[str] = [desc] if desc else []
-    if lines:
-        blocks.append("## Items\n\n" + "\n".join(lines))
-    elif not desc:
+    for hd, items in groups:
+        ss, sl = _collect_item_summaries(items, descriptor)
+        summaries.extend(ss[: max(0, _MAX_METADATA_ITEMS - len(summaries))])
+        if sl:
+            blocks.append(f"## {hd}\n\n" + "\n".join(sl))
+    if not blocks:
         blocks.append("No items returned.")
+    total = sum(len(it) for _, it in groups)
     is_top = _first_bool(payload, "isTopCreator")
-    facts = [("Item Count", len(raw_items)), ("Top Creator", is_top)]
+    facts = [("Item Count", total), ("Top Creator", is_top), *ex_facts]
     content = _render_sections(title, facts, blocks, title)
     meta: dict[str, Any] = {
-        "item_count": len(raw_items),
+        "item_count": total,
         "is_top_creator": is_top,
         "items": summaries or None,
+        **ex_meta,
     }
     return title, content, meta
+
+
+def _nz(d: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in d.items() if v is not None and v != [] and v != {}}
+
+
+def _ex(f: Any = (), b: Any = (), m: dict[str, Any] | None = None, **kw: Any) -> dict[str, Any]:
+    return {"facts": f, "blocks": [x for x in b if x], "meta": _nz(m or {}), **kw}
+
+
+def _named(e: _M, *keys: str) -> str | None:
+    for k in keys:
+        v = v[0] if isinstance(v := e.get(k), list) and v else e.get(k)
+        t = _first_str(v, "name", "title") if isinstance(v, Mapping) else clean_public_text(v)
+        if t:
+            return t
+    return None
+
+
+def _flat(text: str, n: int = 300) -> str:
+    return f"{s[: n - 1].rstrip()}…" if len(s := " ".join(text.split())) > n else s
+
+
+def _react_total(raw: object) -> int | None:
+    if isinstance(raw, Mapping):
+        vs = [v for v in raw.values() if isinstance(v, int) and not isinstance(v, bool)]
+        return t if (t := _first_int(raw, "total")) is not None else (sum(vs) if vs else None)
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+
+def _comment_tag(s: _M, has_rep: bool) -> str:
+    t = [f"{s['score']} pts"] if "score" in s else []
+    t += [f"{s['reply_count']} replies"] if not has_rep and s.get("reply_count") else []
+    t += [str(s["created_at"])] if s.get("created_at") else []
+    return f" ({' · '.join(t)})" if t else ""
+
+
+def _sec(raw: object, hd: str, mode: str = "date") -> tuple[str | None, list[Any]]:
+    seq = [e for e in (raw[:10] if isinstance(raw, list) else ()) if isinstance(e, Mapping)]
+    ps: list[tuple[str, Any]] = []
+    for e in seq:
+        if mode in {"exp", "edu"}:
+            edu = mode == "edu"
+            a = _named(e, *_K["sk"]) if edu else _first_str(e, "title", "role", "position")
+            b = _first_str(e, *_K["dk"]) if edu else _named(e, *_K["ck"])
+            k1, k2, sep = ("school", "degree", " — ") if edu else ("role", "company", " at ")
+            if head := f"{a}{sep}{b}" if a and b else (a or b):
+                st = _first_str(e, "startDate", "start_date")
+                en = _first_str(e, "endDate", "end_date")
+                dt = _first_str(e, "dates", "dateRange", "duration", "period")
+                dt = dt or (f"{st} - {en}" if st and en else (st or en))
+                ps.append((f"- {head}{f' ({dt})' if dt else ''}", _nz({k1: a, k2: b, "dates": dt})))
+        elif r := _link_row(e, mode):
+            ps.append(r)
+    if not ps:
+        return None, []
+    return f"## {hd}\n\n" + "\n".join(x[0] for x in ps), [x[1] for x in ps]
+
+
+def _link_row(e: _M, mode: str = "date") -> tuple[str, Any] | None:
+    t = tr if mode == "plays" and isinstance(tr := e.get("track"), Mapping) else e
+    raw = _first_str(t, *_K["au" if mode == "name" else "lp"], max_chars=260)
+    lbl = _flat(raw, 220) if raw else None
+    if mode == "name":
+        rl = _first_str(t, "headline", "title") if lbl else None
+        txt = f"{lbl} ({rl})" if rl and rl != lbl else lbl
+        return (f"- {txt}", txt) if txt else None
+    url = None if mode == "plays" else safe_public_http_url(t.get("url") or t.get("link"))
+    if not (lbl or url):
+        return None
+    ms = _first_int(t, "duration_ms") if mode == "dur" else None
+    pl = _first_int(t, "playcount", "play_count") if mode == "plays" else None
+    dt = _first_str(t, *_K["fd"]) if mode == "date" else None
+    ms_s = f"{ms // 60000}:{(round(ms / 1000) % 60):02d}" if ms is not None else dt
+    tag = f"{pl:,} plays" if pl is not None else ms_s
+    body = f"[{lbl}]({url})" if lbl and url else (lbl or url)
+    nk, rid = ("name", _first_str(t, "id")) if mode == "plays" else ("title", None)
+    row = {nk: lbl, "id": rid, "url": url, "published_at": dt, "duration_ms": ms, "playcount": pl}
+    return f"- {body}{f' ({tag})' if tag else ''}", _nz(row)
+
+
+def _li_company(src: _M) -> _D:
+    ec, sz = _first_int(src, "employeeCount", "employee_count"), _first_str(src, "size")
+    ct, sl = _first_str(src, "type"), _first_str(src, "slogan")
+    fv = fv.get("year") if isinstance(fv := src.get("founded"), Mapping) else src.get("founded")
+    fnd = str(fv) if isinstance(fv, int) and not isinstance(fv, bool) else clean_public_text(fv)
+    f: list[Any] = [("Employees", ec), ("Size", sz), ("Founded", fnd), ("Type", ct), ("Slogan", sl)]
+    m: _D = dict(employee_count=ec, company_size=sz, founded=fnd, company_type=ct, slogan=sl)
+    blks: list[str | None] = []
+    for k, hd, lb, mk, md in (
+        ("posts", "Recent Posts", "Posts Listed", "recent_posts", "date"),
+        ("employees", "Notable Employees", "Employees Listed", "employees", "name"),
+        ("similarPages", "Similar Pages", "Similar Pages", "similar_pages", "name"),
+    ):
+        if isinstance(v := src.get(k), list) and v:
+            blk, rows = _sec(v, hd, md)
+            blks.append(blk)
+            f.append((lb, len(v)))
+            m |= {f"{mk}_count": len(v), mk: rows}
+    return _ex(f, blks, m)
+
+
+def _gh_contrib(src: _M) -> _D:
+    rd = src.get("days") if isinstance(src.get("days"), list) else src.get("contributions")
+    ok = [d for d in (rd if isinstance(rd, list) else ()) if isinstance(d, Mapping)]
+    cs = [c for d in ok if (c := _first_int(d, "count", "contributionCount")) is not None]
+    tot = _first_int(src, "total_contributions", "totalContributions", "total")
+    tot = sum(cs) if tot is None and cs else tot
+    act = sum(1 for c in cs if c > 0) if cs else None
+    act_s = f"{act} / {len(cs)}" if act is not None else None
+    ts = f"{tot} total contributions" if tot is not None else None
+    blk = " — ".join(filter(None, (ts, f"{act_s} active days" if act_s else None)))
+    m = dict(total_contributions=tot, active_days=act, days_tracked=len(cs) or None)
+    return _ex([("Total Contributions", tot), ("Active Days", act_s)], (blk,), m)
+
+
+def _am_extra(src: _M, rid: str) -> _D:
+    r = src.get("editorial_notes") or src.get("editorialNotes")
+    ed = _first_str(r, "standard", "short") if isinstance(r, Mapping) else clean_public_text(r)
+    if rid == "apple_music.artist":
+        sm, sg = _sec(src.get("top_songs"), "Top Songs", "dur")
+        am, al = _sec(src.get("albums"), "Albums", "dur")
+        return _ex((), (sm, am), dict(top_songs=sg, albums=al), body=ed)
+    dur, alb = _first_int(src, "duration_ms"), _first_str(src, "album_name")
+    ds = f"{dur // 60000}:{(round(dur / 1000) % 60):02d}" if dur is not None else None
+    tm, tk = _sec(src.get("tracks"), "Tracks", "dur")
+    m = dict(album=alb, duration_ms=dur, tracks=tk)
+    return _ex([("Album", alb), ("Duration", ds)], (tm,), m, body=ed)
+
+
+def _profile_extra(src: _M, desc: _Route, url: str | None) -> _D:
+    rid = desc.route_id
+    if rid == "linkedin.profile":
+        em, exp = _sec(src.get("experience"), "Experience", "exp")
+        dm, edu = _sec(src.get("education"), "Education", "edu")
+        pm, pst = _sec(src.get("recentPosts"), "Recent Posts", "date")
+        am, art = _sec(src.get("articles"), "Articles", "date")
+        segs = [s for s in urlsplit(url).path.split("/") if s] if url else []
+        ok = len(segs) >= 2 and segs[0].lower() == "in"
+        h = clean_public_text(unquote(segs[1]).lstrip("@")) if ok else None
+        m = dict(experience=exp, education=edu, recent_posts=pst, articles=art)
+        return _ex((), (em, dm, pm, am), m, handle=h)
+    if rid == "reddit.profile":
+        tk, cr = _first_int(src, "total_karma"), _extract_unix_ts(src)
+        return _ex([("Total Karma", tk), ("Created", cr)], m=dict(total_karma=tk, created_at=cr))
+    if rid == "apple_music.artist":
+        return _am_extra(src, rid)
+    if rid == "spotify.artist":
+        bio, st = _nested_str(src, ("biography", "text")), _map(src, "stats")
+        ml = _first_int(st, "monthlyListeners", "monthly_listeners") if st else None
+        rt = _dig(src, ("discography", "topTracks", "items")) or src.get("topTracks")
+        tm, trk = _sec(rt.get("items") if isinstance(rt, Mapping) else rt, "Top Tracks", "plays")
+        m = dict(monthly_listeners=ml, top_tracks=trk)
+        return _ex([("Monthly Listeners", ml)], (tm,), m, body=bio)
+    fns = {"linkedin.company": _li_company, "github.contributions": _gh_contrib}
+    return fn(src) if (fn := fns.get(rid)) else {}
+
+
+def _item_extra(src: _M, desc: _Route) -> _D:
+    rid = desc.route_id
+    if rid == "kick.live":
+        live, cat = _first_bool(src, "is_live"), _named(src, "category", "categories")
+        st = "Live" if live is True else ("Offline" if live is False else None)
+        off = f"{_named(src, 'channel', 'channel_slug') or 'Channel'} is currently offline."
+        f = [("Status", st), ("Category", cat)]
+        return _ex(f, m=dict(status=st, category=cat), body=off if live is False else None)
+    if rid == "pinterest.pin":
+        agg, imgs = _dig(src, ("aggregatedPinData", "aggregatedStats")), src.get("images")
+        has_i = isinstance(src.get("imageSpec_orig"), Mapping) or isinstance(imgs, Mapping)
+        ic = len(imgs) if isinstance(imgs, list) and imgs else (1 if has_i else None)
+        sv = _first_int(agg, "saves") if isinstance(agg, Mapping) else None
+        bd, lk = _named(src, "board"), safe_public_http_url(src.get("link"))
+        f = [("Saves", sv), ("Board", bd), ("Outbound Link", lk), ("Images", ic)]
+        return _ex(f, m=dict(saves=sv, board=bd, link=lk, image_count=ic))
+    if rid == "github.repository":
+        fk, lg = _first_int(src, "forks_count", "forks"), _first_str(src, "language")
+        return _ex([("Forks", fk), ("Language", lg)], m=dict(forks=fk, language=lg))
+    return _am_extra(src, rid) if rid in {"apple_music.album", "apple_music.track"} else {}
+
+
+def _tw_seg(seg: _M) -> _D:
+    s, e, ti = _first_str(seg, "startAt"), _first_str(seg, "endAt"), _first_str(seg, "title")
+    cat, can = _named(seg, "category", "categories"), seg.get("isCancelled") is True
+    win = f"{s} - {e}" if s and e else (s or e or "Scheduled stream")
+    t_s, c_s = f": {ti}" if ti else "", f" [{cat}]" if cat else ""
+    lbl = f"{'[Cancelled] ' if can else ''}{win}{t_s}{c_s}"
+    d: _D = {"id": _first_str(seg, "id"), "title": lbl, "published_at": s, "category": cat}
+    return _nz(d | ({"is_cancelled": True} if can else {}))
+
+
+def _col_extra(p: _M, desc: _Route) -> tuple[list[Any], _D, list[Any], str | None]:
+    rid = desc.route_id
+    if rid == "twitch.schedule":
+        p1 = _dig(p, ("channel", "schedule", "segments")) or _dig(p, ("schedule", "segments"))
+        raw = p1 or _dig(p, ("data", "channel", "schedule", "segments")) or p.get("segments")
+        segs = [_tw_seg(e) for e in raw if isinstance(e, Mapping)] if isinstance(raw, list) else []
+        ch = _nested_str(p, ("channel", "displayName")) or _nested_str(p, ("channel", "login"))
+        return ([("Items", segs)] if segs else []), {}, [], (f"{ch} Schedule" if ch else None)
+    if rid == "amazon.shop":
+        ks = ("videos", "lists", "curations", "trendingPicks")
+        vs = [(k, v) for k in ks if isinstance(v := p.get(k), list) and v]
+        return [(k.replace("P", " P").title(), v) for k, v in vs], {}, [], None
+    if rid == "pinterest.topic":
+        sc = _first_int(p, "search_count", "searchCount")
+        sc = sc if sc is not None else _first_str(p, "search_count", "searchCount")
+        rr = raw_r if isinstance(raw_r := p.get("refinements"), list) else []
+        refs = [{"title": e} if isinstance(e, str) else e for e in rr]
+        ps = (("Pins", p.get("pins")), ("Refinements", refs))
+        grps = [(h, v) for h, v in ps if isinstance(v, list) and v]
+        fs = [("Search Count", sc)] if sc is not None else []
+        return grps, _nz({"search_count": sc}), fs, None
+    return [], {}, [], None
+
+
+def _gh_act(raw: _M, summary: _D | None) -> _D | None:
+    ti, pts, dr = _first_str(raw, "summary", "title"), [], raw.get("details")
+    gk = (*_K["lp"], "summary", "repository", "repo")
+    for e in dr[:5] if isinstance(dr, list) else ():
+        if isinstance(e, str) and (t := clean_public_text(e, max_chars=100)):
+            pts.append(t)
+        elif isinstance(e, Mapping) and (lb := _first_str(e, *gk, max_chars=100)):
+            c = _first_int(e, "commits", "count")
+            pts.append(f"{lb} ({c})" if c is not None else lb)
+    det = _flat("; ".join(pts), 260) if pts else None
+    if not (ti or det):
+        return summary
+    out = dict(summary or {})
+    return _nz({**({"title": ti} if ti else {}), **({"text": det} if det else {}), **out})
+
+
+def _enrich_item(raw: _M, summary: _D | None, desc: _Route) -> _D | None:
+    rid = desc.route_id
+    if rid == "github.activity":
+        return _gh_act(raw, summary)
+    if summary is None:
+        return None
+    if rid == "github.trending_developers":
+        u = _first_str(raw, "username", "login")
+        if u and summary.get("title") and u.lower() not in str(summary["title"]).lower():
+            summary["title"] = f"{summary['title']} (@{u})"
+        rp = _map(raw, "popular_repository") or _map(raw, "popularRepository") or _map(raw, "repo")
+        if rp and (rn := _first_str(rp, "name")):
+            rd = _first_str(rp, "description", max_chars=180)
+            summary.setdefault("text", f"{rn}: {rd}" if rd else rn)
+    elif rid in {"github.repositories", "github.trending_repositories"}:
+        fk = _first_int(raw, "forks_count", "forks")
+        summary |= _nz({"forks": fk, "language": _first_str(raw, "language")})
+    elif rid == "soundcloud.artist_tracks":
+        summary |= _nz({"plays": _first_int(raw, "playback_count")})
+    return summary
