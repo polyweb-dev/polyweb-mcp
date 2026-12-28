@@ -332,6 +332,7 @@ def test_detect_sensitive_items_allows_public_emails_but_blocks_secrets_and_priv
         "https://www.instagram.com/explore/locations/9900000000003030/",
         "https://www.linkedin.com/posts/synth_launch-activity-9900000000000001018-AbCd",
         "https://www.linkedin.com/feed/update/urn:li:activity:9900000000000001018/",
+        "https://www.linkedin.com/feed/update/urn%3Ali%3Aactivity%3A9900000000000001018/",
         "https://www.linkedin.com/feed/update/urn:li:ugcPost:9900000000000001018/",
         "https://www.linkedin.com/feed/update/urn:li:share:9900000000000001018/",
         "https://www.linkedin.com/posts/acme_tax-credit-activity-9900000000000001018-AbCd",
@@ -347,6 +348,7 @@ def test_detect_sensitive_items_allows_public_emails_but_blocks_secrets_and_priv
         "https://truthsocial.com/@synth/posts/990000000000004046",
         "https://twitter.com/synth/status/9900000000000001018",
         "https://x.com/synth/status/9900000000000001018",
+        "https://x.com./synth/status/9900000000000001018?q=hello%20world",
         "https://x.com:443/synth/---/9900000000000001018",
         "http://x.com:80/synth/status/9900000000000001018",
         "https://youtu.be/9900000000003030",
@@ -403,14 +405,20 @@ def test_detect_sensitive_url_allows_luhn_passing_platform_entity_ids(url: str) 
         ),
         ("https://x.com/foo-4111111111111111-4532015112830366", "pii:credit_card"),
         ("https://x.com/foo-411-1111111111111", "pii:credit_card"),
-        # Payment subdomains (exact and hyphen/underscore labels)
+        # Payment subdomains, percent-encoded/malformed hosts, and authority smuggling (B1)
         ("https://pay.facebook.com/?id=4111111111111111", "pii:credit_card"),
         ("https://billing.x.com/4111111111111111", "pii:credit_card"),
         ("https://checkout.tiktok.com/?id=4111111111111111", "pii:credit_card"),
         ("https://payments.linkedin.com/posts/foo-4111111111111111", "pii:credit_card"),
         ("https://my-wallet.reddit.com/4111111111111111", "pii:credit_card"),
-        ("https://api_invoice.youtube.com/?id=4111111111111111", "pii:credit_card"),
-        # Path delimiters and traversal
+        ("https://api-invoice.youtube.com/?id=4111111111111111", "pii:credit_card"),
+        ("https://p%61y.x.com/4111111111111111", "pii:credit_card"),
+        ("https://ch%65ckout.tiktok.com/?id=4111111111111111", "pii:credit_card"),
+        ("https://b%69lling.x.com/4111111111111111", "pii:credit_card"),
+        ("https://evil.com\\.x.com/4111111111111111", "pii:credit_card"),
+        ("https://evil.com%2f.x.com/4111111111111111", "pii:credit_card"),
+        ("https://x.com../status/4111111111111111", "pii:credit_card"),
+        # Path delimiters, matrix/dot traversal, fullwidth tokens, and raw-vs-decoded paths (B3/N3)
         ("https://x.com/checkout.php?id=4111111111111111", "pii:credit_card"),
         ("https://x.com/payment.html/4111111111111111", "pii:credit_card"),
         ("https://x.com/card.foo-4111111111111111", "pii:credit_card"),
@@ -418,15 +426,41 @@ def test_detect_sensitive_url_allows_luhn_passing_platform_entity_ids(url: str) 
         ("https://x.com/..%2Fcheckout/4111111111111111", "pii:credit_card"),
         ("https://x.com/foo%2Fpay/4111111111111111", "pii:credit_card"),
         ("https://x.com/../4111111111111111", "pii:credit_card"),
-        # Non-HTTP(S) schemes and non-standard/invalid ports
+        ("https://x.com/..;foo/status/4111111111111111", "pii:credit_card"),
+        ("https://x.com/\uff50\uff41\uff59/4111111111111111", "pii:credit_card"),
+        ("https://x.com/foo-4111-1111-1111-1111%5f-1000000000000", "pii:credit_card"),
+        (
+            "https://www.linkedin.com/posts/foo-4111-1111-1111-1111%5f-activity-1000000000000-AbCd",
+            "pii:credit_card",
+        ),
+        ("https://x.com/status/4111111111111111%30", "pii:credit_card"),
+        (
+            "https://www.linkedin.com/feed/update/urn:li:activity:4111111111111111%30",
+            "pii:credit_card",
+        ),
+        # Non-HTTP(S) schemes and mismatched/non-standard/invalid ports (N1)
         ("https://x.com:99999/status/4111111111111111", "pii:credit_card"),
         ("https://x.com:8443/status/4111111111111111", "pii:credit_card"),
+        ("http://x.com:443/status/4111111111111111", "pii:credit_card"),
+        ("https://x.com:80/status/4111111111111111", "pii:credit_card"),
         ("ftp://x.com/status/4111111111111111", "pii:credit_card"),
         ("javascript://x.com/4111111111111111", "pii:credit_card"),
-        # Facebook-only ?set= scoping and PAN in query key
+        # Facebook-only ?set=, raw-vs-decoded query PANs, and fullwidth digits (B2/N2)
         ("https://reddit.com/?set=a.4111111111111111", "pii:credit_card"),
         ("https://pay.facebook.com/photo/?set=a.4111111111111111", "pii:credit_card"),
         ("https://x.com/?4111111111111111=1", "pii:credit_card"),
+        ("https://x.com/?card=4111111111111111%61", "pii:credit_card"),
+        ("https://x.com/?foo=4111-1111-1111-1111%5f", "pii:credit_card"),
+        ("https://x.com/?card=4111111111111111%30", "pii:credit_card"),
+        ("https://x.com/?4111111111111111%61=1", "pii:credit_card"),
+        ("https://www.facebook.com/?set=a.4111111111111111%30", "pii:credit_card"),
+        ("https://x.com/?id=4111111111111111%30", "pii:credit_card"),
+        ("https://x.com/?id=1;card=4111111111111111%61", "pii:credit_card"),
+        (
+            "https://www.facebook.com/?set=a.\uff14\uff11\uff11\uff11\uff11\uff11\uff11\uff11"
+            "\uff11\uff11\uff11\uff11\uff11\uff11\uff11\uff11",
+            "pii:credit_card",
+        ),
         (
             "https://x.com/synth/status/9900000000000001018?api_key=sk-1234567890abcdef1234567890",
             "sensitive:openai_key",
