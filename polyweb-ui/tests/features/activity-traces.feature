@@ -64,7 +64,7 @@ Feature: Activity trace redesign acceptance
     And the trace detail dialog width should be approximately "1200" pixels within "64" pixels
     And the dialog should stay within the viewport
     And the summary strip cells should share equal top and height
-    And the query and summary strip should share one row aligned to the inspection workspace within "2" pixels
+    And the query and summary strip should stack as full-width rows aligned to the inspection workspace within "2" pixels
     And the trace detail dialog should have no horizontal overflow
     And the document should have no horizontal overflow
     And the dialog header should stay visible after scrolling the body
