@@ -33,7 +33,6 @@ from polyweb.infrastructure.observability import (
     ObservabilityRuntime,
     _payload_capture_allowed,
     current_observability,
-    suppress_payload_capture,
 )
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.trace_payloads import (
@@ -43,8 +42,7 @@ from polyweb.infrastructure.trace_payloads import (
     _failure_billing,
     _operation_name,
     _request_attributes,
-    _request_disables_content_capture,
-    _response_targets_scrapecreators,
+    _request_is_zdr,
 )
 from polyweb.models.budget_period import budget_denial_detail
 from polyweb.models.contracts import (
@@ -1495,10 +1493,7 @@ def _outcome_billing(o: object) -> tuple[bool | None, str | None]:
 def _annotate_leg_failure(
     req: _Req, pr: str | Sequence[_Item], items: Sequence[object], err: BaseException
 ) -> None:
-    sc_id = ProviderName.SCRAPECREATORS.value
     p = pr if isinstance(pr, str) else pr[0].provider if len(pr) == 1 else AGGREGATED_PROVIDER
-    if p == sc_id or (not isinstance(pr, str) and any(item.provider == sc_id for item in pr)):
-        suppress_payload_capture()
     bill = _aggregate_failure_billing([_outcome_billing(o) for o in items])
     _annotate_root_error(None, err, request=req, provider=p, billing=bill)
 
@@ -1555,7 +1550,7 @@ def _provider_response_event(response: SearchResponse | FetchResponse) -> dict[s
 def _provider_request_event_for_span(request: SearchRequest | FetchRequest) -> dict[str, Any]:
     """Skip content keys before building the event when payload capture is off."""
 
-    if _payload_capture_allowed() and not _request_disables_content_capture(request):
+    if _payload_capture_allowed() and not _request_is_zdr(request):
         return _provider_request_event(request)
     if isinstance(request, SearchRequest):
         return {
@@ -1577,11 +1572,7 @@ def _provider_response_event_for_span(
 ) -> dict[str, Any]:
     """Skip serializing search result models when payload capture is off."""
 
-    if (
-        _payload_capture_allowed()
-        and not (request is not None and _request_disables_content_capture(request))
-        and not _response_targets_scrapecreators(response)
-    ):
+    if _payload_capture_allowed() and not (request is not None and _request_is_zdr(request)):
         return _provider_response_event(response)
     if isinstance(response, SearchResponse):
         return {"result_count": len(response.results)}

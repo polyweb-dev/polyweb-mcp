@@ -27,6 +27,7 @@ from polyweb.adapters._scrapecreators_support import (
     ScrapeCreatorsNotFoundError,
     ScrapeCreatorsPayloadError,
 )
+from polyweb.infrastructure import secret_redaction as _sr
 from polyweb.infrastructure.logging import redact_secrets
 from polyweb.infrastructure.resilience import ProviderOperationError
 from polyweb.infrastructure.secret_redaction import REDACTED, redact_credentials
@@ -75,7 +76,11 @@ _TEAM_402_ERROR_CODES: Final[frozenset[str]] = frozenset(
 )
 _PER_KEY_402_ERROR_CODE: Final[str] = "api_key_credit_limit_exceeded"
 _URL_QUERY_RE: Final[re.Pattern[str]] = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
-_SC_KEY_RE: Final[re.Pattern[str]] = re.compile(r"\bsc_(?:live_|mock|test_)?[A-Za-z0-9_-]{16,}\b")
+_SC_KEY_RE: Final[re.Pattern[str]] = re.compile(r"\bsc_(?:live_|mock|test_)?[A-Za-z0-9_-]{12,}\b")
+_HTML_TAG_RE: Final[re.Pattern[str]] = re.compile(r"<[/!]?[a-zA-Z][^>]*>")
+_GENERIC_404: Final[frozenset[str]] = frozenset(
+    {"404", "404 not found", "not found", "not_found", "resource not found", REDACTED.lower()}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,7 +334,6 @@ _SIMPLE_HTTP_ERRORS: Final[dict[int, tuple[str, str, dict[str, Any]]]] = {
     ),
     401: ("invalid_api_key", "ScrapeCreators rejected the API key", {"scope": "credential"}),
     403: ("forbidden", "ScrapeCreators access forbidden", {"scope": "access"}),
-    404: ("not_found", "ScrapeCreators target resource not found", {"scope": "resource"}),
     422: (
         "bad_request",
         "ScrapeCreators rejected the request parameters",
@@ -342,6 +346,24 @@ _RETRYABLE_5XX_MESSAGES: Final[dict[int, str]] = {
 }
 
 
+def _not_found_message(payload: Any) -> str:
+    base = "ScrapeCreators target resource not found"
+    if not isinstance(payload, Mapping):
+        return base
+    blocked = (_HTML_TAG_RE, _URL_QUERY_RE, _SC_KEY_RE, _sr.VENDOR_TOKEN_RE, _sr.PEM_BLOCK_RE)
+    for key in ("message", "detail", "error"):
+        raw = payload.get(key)
+        if not isinstance(raw, str) or len(raw) > 2_000 or not (s := " ".join(raw.split())):
+            continue
+        if any(p.search(s) for p in blocked) or redact_credentials(redact_secrets(s)) != s:
+            continue
+        out = s[:160].rstrip()
+        low = out.rstrip(".").lower()
+        if low and low not in _GENERIC_404 and not low.endswith("target resource not found"):
+            return f"{base}: {out}"
+    return base
+
+
 def _classify_http_error(
     status: int, payload: Any, retry_after: int | None
 ) -> ProviderOperationError:
@@ -349,6 +371,10 @@ def _classify_http_error(
         return scrapecreators_redirect_error(status)
     if status == 402:
         return _classify_402(payload)
+    if status == 404:
+        return scrapecreators_error(
+            "not_found", _not_found_message(payload), status_code=404, details={"scope": "resource"}
+        )
     if status == 429:
         return scrapecreators_error(
             "rate_limited",

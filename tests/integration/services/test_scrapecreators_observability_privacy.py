@@ -218,7 +218,7 @@ async def test_scrapecreators_cross_batch_trace_suppression_zero_sentinel_leak(
         ended_at=NOW + timedelta(milliseconds=210),
         duration_ms=200,
         status_code=TraceStatusCode.ERROR,
-        status_message=f"failed: {DIAG_SENTINEL} {KEY_SENTINEL}",
+        status_message="ScrapeCreators upstream request failed (HTTP 502)",
         outcome=TraceOutcome.ERROR,
         error_type="http_error",
         provider="scrapecreators",
@@ -316,9 +316,31 @@ async def test_forwarded_metadata_only_header_and_replay_suppression() -> None:
         total_results=1,
     )
     req_id = "ab" * 16
-    assert not replay.record_eligible(req, resp, PROJECT_ID, capture=False, fallback_id=req_id)
-    assert not replay.record_eligible(req, resp, PROJECT_ID, capture=True, fallback_id=req_id)
+    assert replay.record_eligible(req, resp, PROJECT_ID, capture=False, fallback_id=req_id) is False
+    assert (
+        replay.record_eligible(
+            req,
+            resp,
+            PROJECT_ID,
+            policy=ProjectTracePolicy(detail=TraceDetailPolicy.METADATA),
+            capture=True,
+            fallback_id=req_id,
+        )
+        is False
+    )
     assert replay.get(PROJECT_ID, req_id) is None
+    assert (
+        replay.record_eligible(
+            req,
+            resp,
+            PROJECT_ID,
+            policy=ProjectTracePolicy(detail=TraceDetailPolicy.FULL),
+            capture=True,
+            fallback_id=req_id,
+        )
+        is True
+    )
+    assert replay.get(PROJECT_ID, req_id) is not None
 
 
 @pytest.mark.asyncio
@@ -384,7 +406,7 @@ async def test_scrapecreators_cache_admin_redaction_and_local_vs_upstream_metric
             lookup_ms=4.0,
             estimated_savings_usd=Decimal("0.00188"),
         )
-        assert sc_event.query_preview is None
+        assert sc_event.query_preview == QUERY_SENTINEL
         await store.record_events_batch(
             [
                 sc_event,
@@ -408,8 +430,7 @@ async def test_scrapecreators_cache_admin_redaction_and_local_vs_upstream_metric
 
         items, total = await store.list_entries(scope=scope, now=NOW + timedelta(seconds=20))
         assert total == 1
-        assert URL_SENTINEL not in items[0].label
-        assert "SC_URL_SENTINEL" not in items[0].label
+        assert items[0].label == URL_SENTINEL
         assert items[0].origin == CacheOrigin.LOCAL
 
         probed_items, probed_total = await store.list_entries(
@@ -417,7 +438,7 @@ async def test_scrapecreators_cache_admin_redaction_and_local_vs_upstream_metric
             query_filter="SC_URL_SENTINEL",
             now=NOW + timedelta(seconds=20),
         )
-        assert probed_total == 0 and probed_items == []
+        assert probed_total == 1 and len(probed_items) == 1
 
         metrics = await store.get_metrics_snapshot(
             scope=scope,
@@ -436,9 +457,7 @@ async def test_scrapecreators_cache_admin_redaction_and_local_vs_upstream_metric
         assert metrics.avg_upstream_hit_latency_ms == pytest.approx(110.0)
         assert len(metrics.hot_queries) == 1
         assert metrics.hot_queries[0].hit_count >= 1
-        for hot in metrics.hot_queries:
-            assert URL_SENTINEL not in hot.label
-            assert "SC_URL_SENTINEL" not in hot.label
+        assert metrics.hot_queries[0].label == URL_SENTINEL
     finally:
         await store.aclose()
 
@@ -522,15 +541,16 @@ async def test_sqlite_span_exporter_cross_batch_fanout_and_predispatch_sc_suppre
         child_f.add_event("provider.request", {"query": QUERY_SENTINEL, "api_key": KEY_SENTINEL})
         child_f.end()
 
-        # Scenario B: Fanout (provider=aggregated) and pre-dispatch (provider=None) error roots
-        # whose routing_providers includes scrapecreators must drop status_message/ERROR_REASON.
+        # Scenario B: Metadata-only error roots scrub payloads while keeping safe status_message,
+        # and FULL-policy ScrapeCreators traces retain their public query/output payload.
         err_tids: list[str] = []
         for prov in ("aggregated", None):
             attrs_b: dict[str, object] = {
                 **base_attrs,
                 TraceAttribute.ROUTING_PROVIDERS: ("tavily", "scrapecreators"),
                 TraceAttribute.CAPTURE_PAYLOAD: False,
-                TraceAttribute.ERROR_REASON: f"{DIAG_SENTINEL} {KEY_SENTINEL}",
+                TraceAttribute.REQUEST_QUERY: QUERY_SENTINEL,
+                TraceAttribute.ERROR_REASON: "All candidate providers failed",
             }
             if prov is not None:
                 attrs_b[TraceAttribute.PROVIDER] = prov
@@ -538,6 +558,18 @@ async def test_sqlite_span_exporter_cross_batch_fanout_and_predispatch_sc_suppre
             sp_b.set_status(Status(StatusCode.ERROR))
             err_tids.append(format(sp_b.get_span_context().trace_id, "032x"))
             sp_b.end()
+
+        full_sc = tracer.start_span(
+            "POST /search",
+            attributes={
+                **base_attrs,
+                TraceAttribute.PROVIDER: "scrapecreators",
+                TraceAttribute.CAPTURE_PAYLOAD: True,
+                TraceAttribute.REQUEST_QUERY: QUERY_SENTINEL,
+            },
+        )
+        tid_full_sc = format(full_sc.get_span_context().trace_id, "032x")
+        full_sc.end()
 
         # Non-ScrapeCreators cross-batch metadata-only trace scrubs payload on sibling Batch 2
         # while preserving safe Polyweb status_message on Batch 1.
@@ -578,6 +610,12 @@ async def test_sqlite_span_exporter_cross_batch_fanout_and_predispatch_sc_suppre
                 {"a": tid_a, "f": tid_f, "e1": err_tids[0], "e2": err_tids[1]},
             )
         ).fetchall()
+        full_sc_row = (
+            await session.execute(
+                text("SELECT input_text, attributes_json FROM trace_spans WHERE trace_id = :fs"),
+                {"fs": tid_full_sc},
+            )
+        ).fetchone()
         meta_rows = (
             await session.execute(
                 text(
@@ -593,8 +631,12 @@ async def test_sqlite_span_exporter_cross_batch_fanout_and_predispatch_sc_suppre
     for sentinel in ALL_SENTINELS:
         assert sentinel not in sc_dump
     for row in sc_rows:
-        assert row[1] is None and row[2] is None and row[3] is None
+        assert row[1] is None and row[2] is None
         assert TraceAttribute.PAYLOAD_SUPPRESSED in str(row[4])
+
+    assert full_sc_row is not None
+    assert full_sc_row[0] == QUERY_SENTINEL
+    assert TraceAttribute.PAYLOAD_SUPPRESSED not in str(full_sc_row[1])
 
     meta_dump = json.dumps([tuple(row) for row in meta_rows], default=str)
     assert QUERY_SENTINEL not in meta_dump

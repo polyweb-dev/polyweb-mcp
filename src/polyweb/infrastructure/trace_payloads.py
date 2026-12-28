@@ -81,11 +81,6 @@ def _request_targets_scrapecreators(request: SearchRequest | FetchRequest) -> bo
     return opts is not None and opts.scrapecreators is not None
 
 
-def _request_disables_content_capture(request: SearchRequest | FetchRequest) -> bool:
-    """Return whether trace/replay content capture must be disabled for ``request``."""
-    return _request_is_zdr(request) or _request_targets_scrapecreators(request)
-
-
 def _request_could_route_to_scrapecreators(request: SearchRequest | FetchRequest) -> bool:
     """Return whether ``request`` routing permits ScrapeCreators as a candidate."""
     if _request_targets_scrapecreators(request):
@@ -99,15 +94,6 @@ def _request_could_route_to_scrapecreators(request: SearchRequest | FetchRequest
         (getattr(request, "fanout", False) or routing.mode is RoutingMode.FANOUT)
         and not routing.providers
     )
-
-
-def _response_targets_scrapecreators(response: SearchResponse | FetchResponse) -> bool:
-    sc_id = ProviderName.SCRAPECREATORS.value
-    if response.provider == sc_id:
-        return True
-    if isinstance(response, SearchResponse) and sc_id in response.participating_providers:
-        return True
-    return any(item.provider == sc_id for item in response.waterfall)
 
 
 def _routing_attributes(request: SearchRequest | FetchRequest) -> dict[str, object]:
@@ -195,25 +181,6 @@ def _aggregate_failure_billing(items: Sequence[_Billing]) -> _Billing:
             return True, None
         return True, str(sum((Decimal(c) for b, c in items if b and c is not None), Decimal("0")))
     return (False, "0") if items and all(b is False for b, _ in items) else (None, None)
-
-
-def _error_targets_scrapecreators(error: BaseException) -> bool:
-    sc_id = ProviderName.SCRAPECREATORS.value
-    if _obs.provider_of_error(error) == sc_id:
-        return True
-    for attr in ("failures", "errors", "attempts"):
-        items = getattr(error, attr, None)
-        if (
-            isinstance(items, Sequence)
-            and not isinstance(items, (str, bytes))
-            and any(
-                getattr(item, "provider", None) == sc_id
-                or (isinstance(item, BaseException) and _obs.provider_of_error(item) == sc_id)
-                for item in items
-            )
-        ):
-            return True
-    return False
 
 
 def _error_is_pending_metering(error: BaseException) -> bool:
@@ -355,12 +322,8 @@ def _annotate_root_error(
     prev = _ROOT_BILLING.get()
     if billing is not None or prev is None or prev[0] is not error:
         _ROOT_BILLING.set((error, b))
-    sc_error = (
-        prov == ProviderName.SCRAPECREATORS.value
-        or _error_targets_scrapecreators(error)
-        or (request is not None and _request_disables_content_capture(request))
-    )
-    if sc_error:
+    zdr = request is not None and _request_is_zdr(request)
+    if zdr:
         _obs.suppress_payload_capture()
     raw: dict[str, object] = {ta.ERROR_TYPE: error_type_of(error), ta.PROVIDER: prov, ta.BILLED: b}
     raw[ta.ERROR_REASON], raw[ta.COST_USD] = _obs.error_reason_of(error, provider=prov), cost
@@ -369,7 +332,7 @@ def _annotate_root_error(
     attrs: dict[str, object] = {k: v for k, v in raw.items() if v is not None}
     if request is not None:
         attrs.update(_request_attributes(request))
-        if _should_project_payload(obs) and not sc_error:
+        if _should_project_payload(obs) and not zdr:
             s = isinstance(request, SearchRequest)
             k, v = (ta.REQUEST_QUERY, request.query) if s else (ta.REQUEST_URL, str(request.url))
             attrs.update({k: v, **_opt_attrs(request)})
@@ -411,13 +374,10 @@ def _annotate_cache_miss_root(
         attributes[TraceAttribute.CACHE_MODE] = mode
     if (reason := sanitize_cache_code(getattr(error, "reason", None))) is not None:
         attributes[TraceAttribute.CACHE_BYPASS_REASON] = reason
-    if _request_disables_content_capture(request):
+    zdr = _request_is_zdr(request)
+    if zdr:
         _obs.suppress_payload_capture()
-    if (
-        _should_project_payload(observability)
-        and cache_hit_tier != "bypass"
-        and not _request_disables_content_capture(request)
-    ):
+    if _should_project_payload(observability) and cache_hit_tier != "bypass" and not zdr:
         if isinstance(request, SearchRequest):
             attributes[TraceAttribute.REQUEST_QUERY] = request.query
         else:
@@ -546,12 +506,10 @@ def _annotate_search_root(
         **_cache_root_attributes(response, request),
         **_response_billing_attributes(response),
     }
-    suppress = _request_disables_content_capture(request) or _response_targets_scrapecreators(
-        response
-    )
-    if suppress:
+    zdr = _request_is_zdr(request)
+    if zdr:
         _obs.suppress_payload_capture()
-    if _should_project_payload(observability) and not suppress:
+    if _should_project_payload(observability) and not zdr:
         output_dict: dict[str, object] = {
             "kind": "search_results",
             "query": response.query,
@@ -579,12 +537,10 @@ def _annotate_fetch_root(
         **_cache_root_attributes(response, request),
         **_response_billing_attributes(response),
     }
-    suppress = _request_disables_content_capture(request) or _response_targets_scrapecreators(
-        response
-    )
-    if suppress:
+    zdr = _request_is_zdr(request)
+    if zdr:
         _obs.suppress_payload_capture()
-    if _should_project_payload(observability) and not suppress:
+    if _should_project_payload(observability) and not zdr:
         document = response.document
         output_dict: dict[str, object] = {
             "kind": "fetch_document",
@@ -608,8 +564,7 @@ __all__ = [
     "_operation_name",
     "_request_attributes",
     "_request_could_route_to_scrapecreators",
-    "_request_disables_content_capture",
-    "_response_targets_scrapecreators",
+    "_request_is_zdr",
     "_search_results_payload",
     "resolve_failure_billed",
 ]

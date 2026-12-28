@@ -158,7 +158,6 @@ from polyweb.services.monitoring import (
 from polyweb.services.provider_runtime import (
     clear_config_cache,
     initialize_provider_configs,
-    suppress_capture_if_scrapecreators_eligible,
 )
 from polyweb.services.rate_attempt_purge import RateAttemptPurgeService
 from polyweb.services.search_size_caps import cap_search_response
@@ -569,7 +568,6 @@ def _register_operation_routes(app: FastAPI) -> None:
                     cache_policy=cache_policy,
                 )
         except TimeoutError as error:
-            await suppress_capture_if_scrapecreators_eligible(_execution_repository(app), request)
             raise _deadline_expired(request) from error
 
     async def fetch(request: FetchRequest, http_request: Request) -> FetchResponse | JSONResponse:
@@ -590,7 +588,6 @@ def _register_operation_routes(app: FastAPI) -> None:
                     cache_policy=cache_policy,
                 )
         except TimeoutError as error:
-            await suppress_capture_if_scrapecreators_eligible(_execution_repository(app), request)
             raise _deadline_expired(request) from error
 
     app.post("/search", response_model=SearchResponse)(search)
@@ -700,10 +697,10 @@ def _register_monitoring_routes(app: FastAPI, routes: list[ProviderAdapter]) -> 
 async def _trace_route_errors(
     app: FastAPI, request: SearchRequest | FetchRequest
 ) -> AsyncGenerator[None, None]:
+    del app
     try:
         yield
     except (ExecutionError, LimitDeniedError, LimitStoreUnavailable, ProviderOperationError) as e:
-        await suppress_capture_if_scrapecreators_eligible(_execution_repository(app), request)
         _tp._annotate_root_error(None, e, request=request)
         raise
 
@@ -723,7 +720,6 @@ async def _search_route(
     if execution is None:
         # A composition without the execution service cannot execute safely:
         # fail closed before any binding or provider read happens.
-        await suppress_capture_if_scrapecreators_eligible(_execution_repository(app), request)
         e = ExecutionStorageUnavailable("execution is temporarily unavailable")
         _tp._annotate_root_error(None, e, request=request)
         return _err_resp(503, str(e), e, request)
@@ -742,7 +738,6 @@ async def _search_route(
             _rec_replay(app, request, response, context.project_id)
             return response
     except CacheOnlyMissError as error:
-        await suppress_capture_if_scrapecreators_eligible(_execution_repository(app), request)
         _annotate_cache_miss_root(
             current_observability(), request, error, cache_hit_tier=error.tier.value
         )
@@ -790,7 +785,6 @@ async def _fetch_route(
             _rec_replay(app, request, response, context.project_id)
             return response
     except CacheOnlyMissError as error:
-        await suppress_capture_if_scrapecreators_eligible(_execution_repository(app), request)
         _annotate_cache_miss_root(
             current_observability(), request, error, cache_hit_tier=error.tier.value
         )
@@ -1086,9 +1080,7 @@ async def _resolve_execution(
         raise _execution_scope_http_error(error) from error
     attribution = execution_attribution(boundary.context)
     bind_execution_attribution(attribution)
-    bind_trace_capture(
-        _ZDR_POLICY if _tp._request_disables_content_capture(request) else boundary.trace_policy
-    )
+    bind_trace_capture(_ZDR_POLICY if _tp._request_is_zdr(request) else boundary.trace_policy)
     return attribution, boundary.context, boundary.cache_policy
 
 

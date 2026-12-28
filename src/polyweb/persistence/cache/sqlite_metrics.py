@@ -10,7 +10,6 @@ from decimal import Decimal
 from typing import Any, Final
 
 from polyweb.models import cache as cm
-from polyweb.persistence.cache.sqlite_schema import safe_cache_entry_label
 from polyweb.persistence.sqlite_fast import SQLiteFastExecutor
 
 type _SqlPred = tuple[str, tuple[Any, ...]]
@@ -336,7 +335,7 @@ def _hot_queries(
     )
     return [
         cm.HotQueryStat(
-            label=safe_cache_entry_label(str(r["provider"]), str(r["kind"]), str(r["label"])),
+            label=str(r["label"]),
             kind=str(r["kind"]),
             provider=str(r["provider"]),
             category=_category(r["category"]),

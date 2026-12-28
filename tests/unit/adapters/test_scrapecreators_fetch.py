@@ -86,6 +86,13 @@ def _req(url: str, opts: dict[str, Any] | None = None, **extra: Any) -> FetchReq
         ),
         (
             "https://www.reddit.com/r/python/comments/abc/title/",
+            {},
+            "/v1/reddit/post",
+            {"url": "https://www.reddit.com/r/python/comments/abc/title"},
+            1,
+        ),
+        (
+            "https://www.reddit.com/r/python/comments/abc/title/",
             {"resource": "comments", "sort_by": "confidence", "trim": False},
             "/v1/reddit/post/comments",
             {
@@ -1225,6 +1232,58 @@ def test_normalizer_renders_link_in_bio_audience_collection_and_items() -> None:
         fetched_at=FIXED_NOW,
     )
     assert "Reply: Child" in cm_rep.document.content
+
+    # Reddit nested replies.items mapping (including sub-replies and reply_count)
+    rd_rep = normalize_scrapecreators_fetch_response(
+        {
+            "post": {"id": "p1", "title": "SEO Thread", "subreddit": "seo", "author": "op"},
+            "comments": [
+                {
+                    "id": "c1",
+                    "author": "alice",
+                    "body": "Top comment",
+                    "score": 12,
+                    "replies": {
+                        "items": [
+                            {
+                                "id": "r1",
+                                "author": "bob",
+                                "body": "Nested reply",
+                                "score": 5,
+                                "replies": {
+                                    "items": [
+                                        {
+                                            "id": "r2",
+                                            "author": "carol",
+                                            "body": "Deep sub-reply",
+                                            "score": 2,
+                                        }
+                                    ],
+                                    "more": {"has_more": False},
+                                },
+                            }
+                        ],
+                        "more": {"has_more": False},
+                    },
+                },
+                {
+                    "id": "c2",
+                    "author": "dave",
+                    "body": "No replies here",
+                    "score": 1,
+                    "replies": {"items": [], "more": {"has_more": False}},
+                },
+            ],
+        },
+        descriptor=ROUTE_BY_ID["reddit.comments"],
+        requested_url="https://www.reddit.com/r/seo/comments/p1/seo_thread/",
+        fetched_at=FIXED_NOW,
+    )
+    assert "- **alice** (12 pts): Top comment" in rd_rep.document.content
+    assert "  - **bob** (5 pts): Nested reply" in rd_rep.document.content
+    assert "    - **carol** (2 pts): Deep sub-reply" in rd_rep.document.content
+    assert rd_rep.document.metadata["comments"][0]["reply_count"] == 1
+    assert rd_rep.document.metadata["comments"][1]["reply_count"] == 0
     cm_empty = normalize_scrapecreators_fetch_response(
         {"comment_count": 0, "comments": []},
         descriptor=ROUTE_BY_ID["instagram.comments"],

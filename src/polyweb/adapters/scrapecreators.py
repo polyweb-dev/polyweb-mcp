@@ -50,7 +50,6 @@ from polyweb.adapters._scrapecreators_support import (
     ScrapeCreatorsWireRequest,
 )
 from polyweb.adapters.base import ProviderAdapter
-from polyweb.infrastructure.observability import suppress_payload_capture
 from polyweb.infrastructure.resilience import ProviderOperationError, ResilientRunner
 from polyweb.models.cache import UpstreamCacheObservation
 from polyweb.models.contracts import (
@@ -344,7 +343,6 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
         return parsed, accepted
 
     async def search(self, request: SearchRequest) -> SearchResponse:
-        suppress_payload_capture()
         try:
             wire = build_scrapecreators_search_request(request)
         except ValueError as exc:
@@ -404,7 +402,6 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
         return response
 
     async def fetch(self, request: FetchRequest) -> FetchResponse:
-        suppress_payload_capture()
         try:
             wire = build_scrapecreators_fetch_request(request)
         except ValueError as exc:
@@ -490,7 +487,6 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
 
     async def health(self) -> ProviderHealth:
         """Probe connectivity and API key validity via free ``GET /v1/account/credit-balance``."""
-        suppress_payload_capture()
         checked_at = self._clock()
         try:
             response = await self._send_credit_balance_once()
@@ -593,7 +589,6 @@ class ScrapeCreatorsAdapter(ProviderAdapter):
         superseded by a newer sync or post-start team 402. The three other
         account routes remain internal and dormant.
         """
-        suppress_payload_capture()
         sync_start_dispatch_gen = self._dispatch_generation
         base_sync_gen = self._sync_generation
         response = await self._send_credit_balance_once()

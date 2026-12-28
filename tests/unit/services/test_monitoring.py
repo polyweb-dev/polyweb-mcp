@@ -660,3 +660,59 @@ def test_parallel_observed_402_expires_at_reset_instant() -> None:
     for ts in (at_reset, after):
         assert is_hard_quota_exhausted("parallel", snap, now=ts) is False
         assert is_observed_402_exhaustion("parallel", snap, now=ts) is False
+
+
+@pytest.mark.asyncio
+async def test_target_resource_404_does_not_mark_provider_health_degraded() -> None:
+    """Target-URL 404 misses leave provider health untouched; real provider errors still degrade."""
+    from polyweb.infrastructure.resilience import ProviderOperationError
+    from polyweb.models.contracts import HealthStatus, ProviderError
+    from polyweb.services.monitoring import record_failure_telemetry
+
+    recorded: list[Any] = []
+
+    class _FakeRepo:
+        async def record_health(self, obs: Any, *, credential_id: Any = None) -> None:
+            recorded.append((obs, credential_id))
+
+    not_found_err = ProviderOperationError(
+        ProviderError(
+            provider="scrapecreators",
+            code="not_found",
+            message="ScrapeCreators target resource not found: Post not found",
+            status_code=404,
+            details={"scope": "resource"},
+        )
+    )
+    resource_scope_err = ProviderOperationError(
+        ProviderError(
+            provider="scrapecreators",
+            code="fetch_failed",
+            message="target missing",
+            status_code=404,
+            details={"scope": "resource"},
+        )
+    )
+    upstream_500 = ProviderOperationError(
+        ProviderError(
+            provider="scrapecreators",
+            code="http_error",
+            message="upstream 500",
+            status_code=500,
+            details={"scope": "upstream"},
+        )
+    )
+
+    await record_failure_telemetry(
+        cast(Any, _FakeRepo()), provider="scrapecreators", failure=not_found_err
+    )
+    await record_failure_telemetry(
+        cast(Any, _FakeRepo()), provider="scrapecreators", failure=resource_scope_err
+    )
+    assert recorded == []
+
+    await record_failure_telemetry(
+        cast(Any, _FakeRepo()), provider="scrapecreators", failure=upstream_500
+    )
+    assert len(recorded) == 1
+    assert recorded[0][0].status is HealthStatus.DEGRADED

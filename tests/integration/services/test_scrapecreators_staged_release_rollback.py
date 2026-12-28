@@ -520,16 +520,17 @@ async def test_staged_rollout_rest_local_mcp_forwarded_mcp_parity_and_independen
                     "AND state = 'settled'"
                 ).fetchone()
                 assert settled is not None and int(settled[1] or 0) == wire.total_charged
-                # Zero sentinel leakage in trace_spans
+                # Secrets never leak into trace_spans; FULL policy captures public payloads
                 spans_blob = repr(
                     conn.execute(
                         "SELECT input_text, output_json, attributes_json, events_json "
                         "FROM trace_spans"
                     ).fetchall()
                 )
-                for sentinel in (_SC_SECRET, _QUERY_SENTINEL, _BODY_SENTINEL):
-                    assert sentinel not in spans_blob
-            assert app.state.result_replay.entry_count == 1  # Only baseline Serper call
+                assert _SC_SECRET not in spans_blob
+                assert "auto social check" in spans_blob
+                assert _BODY_SENTINEL in spans_blob
+            assert app.state.result_replay.entry_count >= 2
 
     # Standalone local MCP 1:1 parity after REST releases A3 authority
     monkeypatch.delenv("POLYWEB_EXECUTION_AUTHORITY_URL", raising=False)

@@ -357,13 +357,19 @@ def _b_reddit(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         pg, sub = (2 if p2 else 1), _str(p, "subreddit", "programming")
         posts = [_reddit_post(sub, f"{t}-p{pg}", i, search=kind == "search") for i in (1, 2)]
         return _obj(posts=posts, after=_cur(f"reddit.{kind}", t, p2, prefix="t3"))
+    if kind == "post":
+        segs = [s for s in urlsplit(_str(p, "url")).path.split("/") if s]
+        sub = segs[1] if len(segs) >= 2 and segs[0].lower() == "r" else "programming"
+        return _reddit_post(sub, t, 1, search=False)
     p2 = _p2(p)
-    pg = 2 if p2 else 1
+    pg, no_more = (2 if p2 else 1), _obj(has_more=False)
+    nested = _obj(id=f"r_{pg}_1", author="u_reply_1", body=f"Nested reply to {pg}.1", score=4)
+    nested.update(created_utc=1797300200, replies=_obj(items=[], more=no_more))
     cm = [
         _obj(id=f"c_{pg}_{i}", author=f"u_{i}", body=f"Comment {pg}.{i}", score=10) for i in (1, 2)
     ]
-    for item in cm:
-        item.update(created_utc=1797300100, replies=[])
+    cm[0].update(created_utc=1797300100, replies=_obj(items=[nested], more=no_more))
+    cm[1].update(created_utc=1797300100, replies=_obj(items=[], more=no_more))
     post = _reddit_post("programming", t, 1, search=False)
     more = _obj(has_more=not p2, cursor=_cur("reddit.comments", t, p2))
     return _obj(post=post, comments=cm, more=more)
@@ -881,6 +887,7 @@ _RAW_ROUTES: Final[tuple[str, ...]] = (
     "GET /v1/reddit/subreddit|subreddit||1|posts|reddit:subreddit",
     "GET /v1/reddit/search|query||0|posts|reddit:search",
     "GET /v1/reddit/subreddit/search|subreddit||0|posts|social_search:rd_sub",
+    "GET /v1/reddit/post|url||0|title|reddit:post",
     "GET /v1/reddit/post/comments|url||0|comments|reddit:comments",
     "POST /v1/reddit/post/comments|url||0|comments|reddit:comments",
     "GET /v1/instagram/profile|handle||1|data|instagram:profile",
@@ -1149,6 +1156,24 @@ class ScrapeCreatorsPlugin(ProviderPlugin):
         ]
         return MockResponse(status=200, body=out)
 
+    def _missing_resource(
+        self, op: str, params: Mapping[str, Any], target: str, store: MockStore, acct_id: str
+    ) -> MockResponse | None:
+        if op == "snapchat.profile" and _str(params, "handle").lower().startswith(
+            _MISSING_PREFIXES
+        ):
+            ok, msg = True, "Profile not found"
+        elif op == "reddit.post" and (
+            ((p := urlsplit(_str(params, "url")).path) != "/" and p.endswith("/"))
+            or any(t in target.lower() for t in _MISSING_PREFIXES)
+        ):
+            ok, msg = False, "Post not found"
+        else:
+            return None
+        body = _obj(success=ok, credits_remaining=_rem(store, acct_id), credits_charged=0)
+        body.update(error="not_found", errorStatus=404, message=msg)
+        return MockResponse(status=404, body=body)
+
     async def _dispatch(self, spec: _RouteSpec, ctx: OperationContext) -> MockResponse:
         params = _read_params(ctx, spec[1])
         if isinstance(params, MockResponse):
@@ -1159,12 +1184,10 @@ class ScrapeCreatorsPlugin(ProviderPlugin):
         ctx.match_key = target
         assert ctx.principal.account is not None
         acct_id = ctx.principal.account.id
-        if spec[0] == "snapchat.profile" and _str(params, "handle").lower().startswith(
-            _MISSING_PREFIXES
-        ):
-            body = _obj(success=True, credits_remaining=_rem(ctx.store, acct_id), credits_charged=0)
-            body.update(error="not_found", errorStatus=404, message="Profile not found")
-            return MockResponse(status=404, body=body)
+        if (
+            missing := self._missing_resource(spec[0], params, target, ctx.store, acct_id)
+        ) is not None:
+            return missing
         if (saved := ctx.fixture(target, operation=spec[0])) is not None:
             return self._from_fixture(
                 spec[0], ctx, params, target, saved.status, saved.body, acct_id

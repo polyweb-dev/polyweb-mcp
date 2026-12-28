@@ -64,7 +64,7 @@ from polyweb.infrastructure.trace_payloads import (
     _annotate_root_error,
     _request_attributes,
     _request_could_route_to_scrapecreators,
-    _request_disables_content_capture,
+    _request_is_zdr,
     _request_targets_scrapecreators,
 )
 from polyweb.mcp import tool_errors as te
@@ -126,7 +126,6 @@ from polyweb.services.provider_runtime import (
     clear_config_cache,
     effective_provider_config,
     initialize_provider_configs,
-    suppress_capture_if_scrapecreators_eligible,
 )
 from polyweb.services.rate_attempt_purge import RateAttemptPurgeService
 from polyweb.services.scrapecreators_routing import scrapecreators_mcp_timeout_seconds
@@ -326,7 +325,6 @@ async def _tool_root(
     attribution: ExecutionAttribution,
     trace_policy: ProjectTracePolicy,
     request: SearchRequest | FetchRequest | None = None,
-    repository: SQLiteRepository | None = None,
 ) -> AsyncGenerator[None, None]:
     """Open one SERVER root around a tool body.
 
@@ -341,7 +339,7 @@ async def _tool_root(
 
     with use_observability(observability):
         bind_execution_attribution(attribution)
-        no_capture = request is not None and _request_disables_content_capture(request)
+        no_capture = request is not None and _request_is_zdr(request)
         bind_trace_capture(_ZDR if no_capture else trace_policy)
         try:
             with observability.span(name, kind=SpanKindName.SERVER, attributes=attributes):
@@ -350,8 +348,6 @@ async def _tool_root(
                 except BaseException as error:
                     if getattr(error, "metadata_only", False):
                         suppress_payload_capture()
-                    if request is not None:
-                        await suppress_capture_if_scrapecreators_eligible(repository, request)
                     _annotate_tool_error(observability, request, error)
                     raise
         finally:
@@ -738,7 +734,6 @@ async def _tool_body(
             attribution=attribution,
             trace_policy=trace_policy,
             request=request,
-            repository=state.get("repository"),
         ):
             trace_id = observability.current_trace_id()
             if forwarder is not None:
@@ -825,8 +820,8 @@ def _register_replay_tool(
     ) -> dict[str, Any]:
         """Retrieve a stored search/fetch result by request_id (default view="summary", or "full").
 
-        Never reruns a provider call or bills; expires after TTL and excludes ZDR,
-        metadata-only, and ScrapeCreators requests.
+        Never reruns a provider call or bills; expires after TTL and excludes ZDR
+        and metadata-only requests.
         Example arguments: {"request_id": "4bf92f3577b34da6a3ce929d0e0e4736", "view": "summary"}
         """
         dl = deadline_from_timeout(get_settings().execution_forward_timeout_seconds)
