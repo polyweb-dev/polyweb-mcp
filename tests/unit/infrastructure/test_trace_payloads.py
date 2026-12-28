@@ -770,20 +770,39 @@ def test_scrapecreators_trace_privacy_and_billing_attributes() -> None:
     with use_observability(NO_OP_OBSERVABILITY):
         bind_trace_capture(ProjectTracePolicy(detail=TraceDetailPolicy.FULL))
         _annotate_root(rt, sc_search_req, sc_search_resp)
-        assert not _payload_capture_allowed()
+        assert _payload_capture_allowed()
         attrs = rt.annotations[-1]
         assert attrs[TraceAttribute.PENDING_METERING] is True
         assert attrs[TraceAttribute.RETRY_COUNT] == 1
         assert TraceAttribute.NATIVE_UNITS not in attrs
-        dumped = json.dumps(attrs, default=str)
-        for sentinel in (
-            query_sentinel,
-            cursor_sentinel,
-            url_sentinel,
-            body_sentinel,
-            diag_sentinel,
-        ):
-            assert sentinel not in dumped
+        assert attrs[TraceAttribute.REQUEST_QUERY] == query_sentinel
+        assert body_sentinel in str(attrs[TraceAttribute.RESPONSE_OUTPUT_JSON])
+        assert diag_sentinel not in json.dumps(attrs, default=str)
+
+    # Metadata-only policy suppresses ScrapeCreators payloads under OtelObservability.
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from polyweb.infrastructure.observability import OtelObservability, SpanKindName, TraceSpanName
+
+    mem = InMemorySpanExporter()
+    tp = TracerProvider()
+    tp.add_span_processor(SimpleSpanProcessor(mem))
+    otel_rt = OtelObservability(tp.get_tracer("test.sc.meta"), tp)
+    try:
+        with use_observability(otel_rt):
+            bind_trace_capture(ProjectTracePolicy(detail=TraceDetailPolicy.METADATA))
+            with otel_rt.span(TraceSpanName.PROVIDER, kind=SpanKindName.SERVER):
+                _annotate_root(otel_rt, sc_search_req, sc_search_resp)
+                assert not _payload_capture_allowed()
+        meta_attrs = dict(mem.get_finished_spans()[-1].attributes or {})
+        assert TraceAttribute.REQUEST_QUERY not in meta_attrs
+        assert TraceAttribute.RESPONSE_OUTPUT_JSON not in meta_attrs
+        for sentinel in (query_sentinel, cursor_sentinel, url_sentinel, body_sentinel):
+            assert sentinel not in json.dumps(meta_attrs, default=str)
+    finally:
+        tp.shutdown()
 
     confirmed_resp = sc_search_resp.model_copy(
         update={
@@ -821,9 +840,20 @@ def test_scrapecreators_trace_privacy_and_billing_attributes() -> None:
     with use_observability(NO_OP_OBSERVABILITY):
         bind_trace_capture(ProjectTracePolicy(detail=TraceDetailPolicy.FULL))
         _annotate_root_error(rt, sc_err, request=sc_fetch_req)
-        assert not _payload_capture_allowed()
+        assert _payload_capture_allowed()
         err_attrs = rt.annotations[-1]
         assert err_attrs[TraceAttribute.PENDING_METERING] is True
+        assert err_attrs[TraceAttribute.REQUEST_URL] == url_sentinel
         dumped_err = json.dumps(err_attrs, default=str)
-        for sentinel in (url_sentinel, diag_sentinel, key_sentinel, "987654"):
+        for sentinel in (diag_sentinel, key_sentinel, "987654"):
             assert sentinel not in dumped_err
+
+    # Per-request zero_data_retention suppresses ScrapeCreators payloads even under FULL policy.
+    zdr_req = sc_fetch_req.model_copy(update={"zero_data_retention": True})
+    with use_observability(NO_OP_OBSERVABILITY):
+        bind_trace_capture(ProjectTracePolicy(detail=TraceDetailPolicy.FULL))
+        _annotate_root_error(rt, sc_err, request=zdr_req)
+        assert not _payload_capture_allowed()
+        zdr_attrs = rt.annotations[-1]
+        assert TraceAttribute.REQUEST_URL not in zdr_attrs
+        assert url_sentinel not in json.dumps(zdr_attrs, default=str)

@@ -226,6 +226,14 @@ async def test_account_credit_balance_text_plain_team_isolation_and_counters(
         ("GET", "/v1/reddit/search", {"query": "fastapi"}, None, {"posts", "after"}, "after"),
         (
             "GET",
+            "/v1/reddit/post",
+            {"url": "https://www.reddit.com/r/python/comments/abc/x"},
+            None,
+            {"id", "title", "selftext", "subreddit"},
+            None,
+        ),
+        (
+            "GET",
             "/v1/reddit/post/comments",
             {"url": "https://www.reddit.com/r/python/comments/abc/x"},
             None,
@@ -523,6 +531,9 @@ async def test_platform_wire_shapes_and_cursor_roundtrips(
     assert required_keys <= set(body)
     if path == "/v1/reddit/post/comments":
         assert "cursor" not in body
+        assert isinstance(body["comments"][0]["replies"], dict)
+        assert len(body["comments"][0]["replies"]["items"]) == 1
+        assert body["comments"][0]["replies"]["more"] == {"has_more": False}
         if method == "POST":
             assert body["more"] == {"has_more": False, "cursor": None}
     if path == "/v1/twitter/tweet":
@@ -662,6 +673,16 @@ async def test_credit_tiers_0_1_10_15_25_26_empty_and_live_quirks(
     assert snap_404.status_code == 404
     assert snap_404.json()["success"] is True and snap_404.json()["error"] == "not_found"
     assert snap_404.json()["credits_charged"] == 0
+
+    # Live quirk 1b: Reddit /v1/reddit/post returns 404 on trailing slash or missing post
+    rd_slash = await client.get(
+        "/v1/reddit/post",
+        params={"url": "https://www.reddit.com/r/python/comments/abc/x/"},
+        headers=hdr,
+    )
+    assert rd_slash.status_code == 404
+    assert rd_slash.json()["message"] == "Post not found"
+    assert rd_slash.json()["credits_charged"] == 0
 
     # Live quirk 2: Nonexistent Twitter profile returns HTTP 200 and charges 1 cr
     tw_missing = await client.get(

@@ -926,8 +926,8 @@ describe("TraceDetailDialog inspector workspace", () => {
     }
   })
 
-  it("shows ScrapeCreators privacy suppression, native credits, retries, upstream cache origin, and zero sentinel leakage", () => {
-    const scTrace = mapTraceDetail(traceDetailFixture({
+  it("renders historical metadata-only ScrapeCreators traces with standard policy copy", () => {
+    const metadataOnlyTrace = mapTraceDetail(traceDetailFixture({
       trace_id: "f".repeat(32),
       provider: "scrapecreators",
       operation: "fetch",
@@ -946,13 +946,44 @@ describe("TraceDetailDialog inspector workspace", () => {
       cache_savings_usd: "0.00188",
       spans: [],
     }))
-    renderDialog(scTrace)
+    renderDialog(metadataOnlyTrace)
     const dialog = screen.getByRole("dialog")
     expect(within(dialog).getByText("ScrapeCreators")).toBeInTheDocument()
-    expect(within(dialog).getByText(/ScrapeCreators queries, full URLs, cursors/i)).toBeInTheDocument()
+    expect(within(dialog).getByText("URL not stored")).toBeInTheDocument()
+    expect(within(dialog).getByText("Metadata only")).toBeInTheDocument()
+    expect(within(dialog).queryByText(/ScrapeCreators queries, full URLs, cursors/i)).not.toBeInTheDocument()
+    expect(within(dialog).getByText(/Request options not stored under metadata-only or zero-data-retention policy/i)).toBeInTheDocument()
     expect(within(dialog).getByText("$0.00 · 0 credits")).toBeInTheDocument()
     expect(within(dialog).getByText("1 retry")).toBeInTheDocument()
     expect(within(dialog).getByText("Upstream cache")).toBeInTheDocument()
     expect(within(dialog).getByText("Upstream")).toBeInTheDocument()
+  })
+
+  it("renders full ScrapeCreators fetch traces with URL and Markdown results", () => {
+    const fullTrace = mapTraceDetail(traceDetailFixture({
+      trace_id: "e".repeat(32),
+      provider: "scrapecreators",
+      operation: "fetch",
+      outcome: "success",
+      input: "https://www.reddit.com/r/python/comments/abc/title",
+      output: {
+        kind: "fetch_document",
+        url: "https://www.reddit.com/r/python/comments/abc/title",
+        title: "Reddit Thread",
+        content: "# Reddit Thread\n\n- **alice** (10 pts): Great breakdown",
+        content_length: 55,
+        truncated: false,
+      },
+      billed: true,
+      cost_usd: "0.00188",
+      native_units: "1",
+      unit_kind: "CREDIT",
+      spans: [],
+    }))
+    renderDialog(fullTrace)
+    const fullDialog = screen.getByRole("dialog")
+    expect(within(fullDialog).getByText("https://www.reddit.com/r/python/comments/abc/title")).toBeInTheDocument()
+    expect(within(fullDialog).getByText(/Great breakdown/)).toBeInTheDocument()
+    expect(within(fullDialog).queryByText("Metadata only")).not.toBeInTheDocument()
   })
 })

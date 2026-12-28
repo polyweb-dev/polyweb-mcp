@@ -212,16 +212,21 @@ def render_transcript(
     return title, content, meta
 
 
+def _extract_reply_items(raw: Any) -> list[Any] | None:
+    items = raw.get("items") if isinstance(raw, Mapping) else raw
+    return items if isinstance(items, list) else None
+
+
 def _comment_summary(item: Mapping[str, Any]) -> dict[str, Any] | None:
     text = _first_str(item, "body", "text", "content", "comment", max_chars=500)
     if not text:
         return None
     author = _first_str(item, "author", "username") or _nested_str(item, ("user", "username"))
     score = _first_int(item, "score", "comment_like_count", "like_count", "likes")
-    replies = item.get("replies")
+    replies = _extract_reply_items(item.get("replies"))
     reply_count = (
         len(replies)
-        if isinstance(replies, list)
+        if replies is not None
         else _first_int(item, "child_comment_count", "reply_count")
     )
     summary: dict[str, Any] = {
@@ -234,15 +239,18 @@ def _comment_summary(item: Mapping[str, Any]) -> dict[str, Any] | None:
     return {k: v for k, v in summary.items() if v is not None}
 
 
-def _reply_lines(entry: Mapping[str, Any]) -> list[str]:
-    raw_reps = entry.get("replies")
-    if not isinstance(raw_reps, list):
+def _reply_lines(entry: Mapping[str, Any], *, depth: int = 1) -> list[str]:
+    raw_reps = _extract_reply_items(entry.get("replies")) if depth <= 3 else None
+    if not raw_reps:
         return []
-    return [
-        f"  - Reply: {rt}"
-        for rep in raw_reps[:5]
-        if isinstance(rep, Mapping) and (rt := _first_str(rep, "text", "body"))
-    ]
+    lines: list[str] = []
+    for rep in raw_reps[:5]:
+        if isinstance(rep, Mapping) and (s := _comment_summary(rep)) is not None:
+            who = f"**{s['author']}**" if "author" in s else "Reply"
+            pts = f" ({s['score']} pts)" if "score" in s else ""
+            lines.append(f"{'  ' * depth}- {who}{pts}: {s['text']}")
+            lines.extend(_reply_lines(rep, depth=depth + 1))
+    return lines
 
 
 def _collect_comments(raw_comments: Any) -> tuple[list[dict[str, Any]], list[str]]:
@@ -269,7 +277,12 @@ def render_comments(
     payload: Mapping[str, Any], descriptor: ScrapeCreatorsRouteDescriptor
 ) -> RenderedDocument:
     """Render comments or comment replies with optional parent post context."""
-    raw_comments = payload.get("comments") or payload.get("replies") or payload.get("items") or []
+    raw_comments = (
+        payload.get("comments")
+        or _extract_reply_items(payload.get("replies"))
+        or payload.get("items")
+        or []
+    )
     post = payload.get("post") if isinstance(payload.get("post"), Mapping) else None
     title = (
         _first_str(post, "title", max_chars=200)

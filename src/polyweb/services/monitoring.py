@@ -597,6 +597,7 @@ async def record_failure_telemetry(
     *,
     provider: str | None,
     credential_id: UUID | None = None,
+    failure: BaseException | None = None,
 ) -> None:
     """Persist a degraded health observation for ``provider``; never raise.
 
@@ -607,6 +608,8 @@ async def record_failure_telemetry(
     """
 
     if repository is None or provider is None:
+        return
+    if failure is not None and _is_target_resource_not_found(failure):
         return
     try:
         await repository.record_health(
@@ -1910,6 +1913,7 @@ async def _record_failure_telemetry_for(
         repository,
         provider=adapter.name,
         credential_id=credential_id,
+        failure=exc,
     )
     await _record_vendor_cooldown(
         limits,
@@ -2083,6 +2087,16 @@ async def _record_terminal_402_with_reset(
     if reset_at is not None and "reset_at" in inspect.signature(fn).parameters:
         kw["reset_at"] = reset_at
     await fn(adapter.name, auth_mode, **kw)
+
+
+def _is_target_resource_not_found(exc: BaseException) -> bool:
+    """Return whether one failure is a target-resource miss (not a provider outage)."""
+    if not isinstance(exc, ProviderOperationError):
+        return False
+    err = exc.error
+    return err.code == "not_found" or bool(
+        isinstance(err.details, dict) and err.details.get("scope") == "resource"
+    )
 
 
 def _is_caller_bad_request(exc: BaseException) -> bool:

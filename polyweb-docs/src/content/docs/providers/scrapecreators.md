@@ -165,12 +165,12 @@ Configured per project under **General → Settings** (or via `PUT /api/v1/proje
 | `execution.scrapecreators_upstream_cache_enabled` | `false` | Admin opt-in allowing Polyweb to send `cache_max_age` on the 34 eligible Fetch routes |
 | `execution.scrapecreators_fetch_cache_ttl_seconds` | `604800` (7 d) | `0..2592000` (up to 30 d) ScrapeCreators-specific Fetch cache TTL cap; unrelated providers keep `fetch_cache_ttl_seconds` |
 
-## Telemetry and capture-time trace privacy
+## Telemetry and trace policy
 
-Whenever a request explicitly targets or can route to ScrapeCreators (including `auto` when enabled and `fanout` legs), Polyweb forces **metadata-only trace capture at capture and export time**:
+ScrapeCreators follows the project's **Trace policy → Payload detail** setting (`Full requests` or `Metadata only`) and per-request `zero_data_retention` rules identically to all other providers:
 
-- **Never stored** in `trace_spans`, trace API responses, logs, or the in-memory `get_result` replay store: raw query text, full target URLs, cursors, normalized response payloads, API keys, credit balances, or raw vendor diagnostic envelopes.
-- **Cache admin privacy:** ScrapeCreators entries in `polyweb-cache.db` redact raw labels/queries (`query_preview=None`, safe entry labels) in entry listings and analytics.
+- **Secrets & billing strictly stripped:** API keys (`x-api-key`, `sc_*`), auth headers, cookies, passwords, tokens, vault credentials, and raw vendor balance/diagnostic fields (`creditCount`, `credits_remaining`) are always stripped from `trace_spans`, trace API responses, logs, and replay storage.
+- **Full vs metadata-only capture:** Under `Full requests`, public queries, URLs, normalized Markdown/results, `get_result` replay entries, and project-scoped cache entry labels remain auditable. Under `Metadata only` or `zero_data_retention: true`, request and response payloads are suppressed at capture and export time and excluded from `get_result` replay.
 - **Usage & cache analytics:** Distinguishes confirmed `0`-credit calls from `Unknown` / `pending` metering holds, separates local cache savings from upstream (`L4`) cache savings with zero double-counting, and reports same-provider retries without duplicating cost attribution.
 
 ## Dual-tier caching and upstream freshness buckets

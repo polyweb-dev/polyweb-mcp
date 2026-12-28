@@ -73,7 +73,7 @@ from polyweb.models.observability import (
     sanitize_cache_code,
 )
 from polyweb.models.projects import ProjectTracePolicy, TraceDetailPolicy
-from polyweb.models.provider_names import ProviderName, provider_display_name
+from polyweb.models.provider_names import provider_display_name
 
 logger = logging.getLogger(__name__)
 
@@ -931,8 +931,6 @@ class OtelObservability:
     ) -> Generator[SpanHandle, None, None]:
         initial: dict[str, object] = {TraceAttribute.SCHEMA_VERSION: TRACE_SCHEMA_VERSION}
         initial.update(attributes or {})
-        if initial.get(TraceAttribute.PROVIDER) == ProviderName.SCRAPECREATORS.value:
-            suppress_payload_capture()
         parent = _remote_parent(trace_id, parent_span_id) if kind is SpanKindName.SERVER else None
         with self._tracer.start_as_current_span(
             name,
@@ -974,15 +972,7 @@ class OtelObservability:
                     _ROOT_SPAN.reset(token)
 
     def annotate_root(self, attributes: Mapping[str, object]) -> None:
-        routing_providers = attributes.get(TraceAttribute.ROUTING_PROVIDERS)
-        sc_in_routing = isinstance(routing_providers, (list, tuple)) and (
-            ProviderName.SCRAPECREATORS.value in routing_providers
-        )
-        if (
-            attributes.get(TraceAttribute.PROVIDER) == ProviderName.SCRAPECREATORS.value
-            or attributes.get(TraceAttribute.CAPTURE_PAYLOAD) is False
-            or sc_in_routing
-        ):
+        if attributes.get(TraceAttribute.CAPTURE_PAYLOAD) is False:
             suppress_payload_capture()
         root = _ROOT_SPAN.get()
         if root is not None:

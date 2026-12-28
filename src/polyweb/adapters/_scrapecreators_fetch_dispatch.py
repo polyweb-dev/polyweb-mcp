@@ -13,7 +13,7 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Final
-from urllib.parse import SplitResult, parse_qs, urlsplit
+from urllib.parse import SplitResult, parse_qs, urlsplit, urlunsplit
 
 from polyweb.adapters._scrapecreators_support import (
     ScrapeCreatorsWireRequest,
@@ -495,6 +495,10 @@ def build_scrapecreators_fetch_request(
         raise ValueError(f"route {descriptor.route_id!r} is not an enabled Fetch route")
 
     canonical_url = canonicalize_public_url(target_url)
+    if descriptor.route_id == "reddit.post":
+        p = urlsplit(canonical_url)
+        if p.path not in ("", "/") and p.path.endswith("/"):
+            canonical_url = urlunsplit(p._replace(path=p.path.rstrip("/") or "/"))
     values = _option_map(options)
     override = _CACHE_MAX_AGE_OVERRIDE.get()
     if override is not _UNSET:

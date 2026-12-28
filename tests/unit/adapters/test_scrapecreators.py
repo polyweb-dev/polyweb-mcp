@@ -1200,37 +1200,34 @@ async def test_content_capture_disabled_on_success_and_error_even_under_full_pol
     attr = ExecutionAttribution(project_id=_PID, actor_type=ActorType.HUMAN, actor_id=_ACTOR)
 
     try:
-        # 1. Successful search under FULL project trace policy -> downgraded to metadata-only
+        metadata_policy = ProjectTracePolicy(detail=TraceDetailPolicy.METADATA)
+        # 1. Successful search under FULL project trace policy retains capture (secrets stripped)
         with use_observability(rt):
             bind_execution_attribution(attr)
             bind_trace_capture(full_policy)
             with rt.span(TraceSpanName.PROVIDER):
                 resp = await adapter.search(SearchRequest(project_id=_PID, query=secret_query))
 
-        # 2. Failed fetch under FULL project trace policy -> downgraded to metadata-only
+        # 2. Failed fetch under METADATA project trace policy suppresses payload capture
         with use_observability(rt):
             bind_execution_attribution(attr)
-            bind_trace_capture(full_policy)
+            bind_trace_capture(metadata_policy)
             with rt.span(TraceSpanName.PROVIDER), pytest.raises(ProviderOperationError):
                 await adapter.fetch(FetchRequest(project_id=_PID, url=AnyHttpUrl(secret_url)))
 
-        # Verify spans carry capture_payload=False and zero content/secrets
         all_spans = exporter.get_finished_spans()
         assert all_spans
         for span in all_spans:
-            attrs = dict(span.attributes or {})
-            assert attrs.get(TraceAttribute.CAPTURE_PAYLOAD) is False
-            blob = repr(attrs) + repr([e.attributes for e in span.events])
-            for needle in (
-                secret_query,
-                secret_url,
-                "Secret Title 991",
-                "Secret snippet 991",
-                _SECRET,
-            ):
-                assert needle not in blob
+            blob = repr(dict(span.attributes or {})) + repr([e.attributes for e in span.events])
+            assert _SECRET not in blob
+        assert any(
+            (s.attributes or {}).get(TraceAttribute.CAPTURE_PAYLOAD) is True for s in all_spans
+        )
+        assert any(
+            (s.attributes or {}).get(TraceAttribute.CAPTURE_PAYLOAD) is False for s in all_spans
+        )
 
-        # 3. Sibling fallback span (Serper -> ScrapeCreators) scrubbed both in-batch and cross-batch
+        # 3. Cross-batch scrubbing still enforces METADATA policy across sibling spans
         repo = await SQLiteRepository.open(tmp_path / "cross-batch.db")
         try:
             seeded = await seed_execution_project(repo)
@@ -1238,7 +1235,7 @@ async def test_content_capture_disabled_on_success_and_error_even_under_full_pol
             sibling_needle = "sibling-fallback-query-needle-992"
             with use_observability(rt):
                 bind_execution_attribution(seeded)
-                bind_trace_capture(full_policy)
+                bind_trace_capture(metadata_policy)
                 with rt.span(TraceRootSpan.SEARCH, kind=SpanKindName.SERVER):
                     with rt.span(
                         TraceSpanName.PROVIDER, attributes={TraceAttribute.PROVIDER: "serper"}
@@ -1254,7 +1251,6 @@ async def test_content_capture_disabled_on_success_and_error_even_under_full_pol
             assert skipped == 0 and len(rows) == 3
             assert sibling_needle not in json.dumps(rows)
 
-            # Cross-batch: earlier Serper span persisted in batch 1 is scrubbed when SC span exports
             sql_exporter = SQLiteSpanExporter(repo.database_path)
             serper_only = [
                 s
@@ -1274,7 +1270,7 @@ async def test_content_capture_disabled_on_success_and_error_even_under_full_pol
         finally:
             await repo.close()
 
-        # Verify replay store suppresses both pinned and auto-routed ScrapeCreators responses
+        # Replay follows project trace policy & ZDR identically to other providers
         replay = ResultReplayStore()
         auto_req = SearchRequest(project_id=_PID, query=secret_query)
         pinned_req = SearchRequest(
@@ -1282,11 +1278,65 @@ async def test_content_capture_disabled_on_success_and_error_even_under_full_pol
             query=secret_query,
             routing=RoutingPreference(mode=RoutingMode.REQUIRE, providers=("scrapecreators",)),
         )
-        assert should_suppress_replay(pinned_req, policy=full_policy) is True
+        assert should_suppress_replay(pinned_req, policy=full_policy) is False
+        assert should_suppress_replay(pinned_req, policy=metadata_policy) is True
+        zdr_fetch = FetchRequest(
+            project_id=_PID,
+            url=AnyHttpUrl(secret_url),
+            zero_data_retention=True,
+            routing=RoutingPreference(mode=RoutingMode.REQUIRE, providers=("scrapecreators",)),
+        )
+        assert should_suppress_replay(zdr_fetch, policy=full_policy) is True
         assert (
             replay.record_eligible(auto_req, resp, _PID, policy=full_policy, fallback_id="req-1")
+            is True
+        )
+        assert (
+            replay.record_eligible(
+                auto_req, resp, _PID, policy=metadata_policy, fallback_id="req-2"
+            )
             is False
         )
-        assert replay.entry_count == 0
+        assert replay.entry_count == 1
     finally:
         await client.aclose()
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"message": "Post not found"}, "ScrapeCreators target resource not found: Post not found"),
+        (
+            {"detail": "Subreddit\n  is private"},
+            "ScrapeCreators target resource not found: Subreddit is private",
+        ),
+        (
+            {"error": "not_found", "message": "Profile not found"},
+            "ScrapeCreators target resource not found: Profile not found",
+        ),
+        (
+            {"error": "not_found", "message": "Not Found"},
+            "ScrapeCreators target resource not found",
+        ),
+        ({"message": "<html>404 Not Found</html>"}, "ScrapeCreators target resource not found"),
+        (
+            {"message": "Missing https://internal.corp/secret?a=1"},
+            "ScrapeCreators target resource not found",
+        ),
+        (
+            {"message": "Bad key sc_live_1234567890abcdef1234"},
+            "ScrapeCreators target resource not found",
+        ),
+        (
+            {"message": "Post missing api_key=supersecretvalue999"},
+            "ScrapeCreators target resource not found",
+        ),
+        ({"message": "x" * 220}, f"ScrapeCreators target resource not found: {'x' * 160}"),
+    ],
+)
+def test_404_error_message_sanitization(body: dict[str, Any], expected: str) -> None:
+    parsed = parse_scrapecreators_response(httpx.Response(404, json=body), now=_FIXED_NOW)
+    assert parsed.error is not None
+    assert parsed.error.error.code == "not_found"
+    assert parsed.error.error.details == {"scope": "resource"}
+    assert parsed.error.error.message == expected

@@ -492,41 +492,64 @@ async def test_execution_retries_503_rest_errors_and_disables_trace_capture(
         assert blocked.json()["code"] == "budget_exhausted"
         assert len(wire.requests) == calls_after_team_402
 
-        # 3. Verify persisted traces (API + raw trace_spans) & replay store have ZERO leaks
+        # 3. Verify FULL trace capture keeps public query/results while stripping secrets,
+        # and switching to metadata_only suppresses payloads and replay.
         traces = client.get(f"/api/v1/projects/{pid}/traces", headers=headers)
         assert traces.status_code == 200, traces.text
         items = traces.json()["items"]
         assert len(items) >= 6
-        forbidden_needles = (
-            secret_query,
-            err_query,
-            fallback_query,
-            cache_miss_query,
-            "Synthetic Social Result",
-            "Synthetic snippet payload",
-            _KEY_V1,
-        )
+        found_full_query = False
+        found_full_output = False
         for item in items:
             detail = client.get(
                 f"/api/v1/projects/{pid}/traces/{item['trace_id']}", headers=headers
             )
             assert detail.status_code == 200
             detail_json = detail.json()
-            assert detail_json["input"] is None
-            assert detail_json["output"] is None
-            assert detail_json["request_options"] is None
-            blob = detail.text
-            for needle in forbidden_needles:
-                assert needle not in blob
+            assert _KEY_V1 not in detail.text
+            assert _KEY_V2 not in detail.text
+            if detail_json["input"] == secret_query:
+                found_full_query = True
+            if detail_json["output"] and "Synthetic Social Result" in detail.text:
+                found_full_output = True
+        assert found_full_query and found_full_output
         with sqlite3.connect(repository.database_path) as conn:
             raw_spans = conn.execute(
                 "SELECT input_text, output_json, attributes_json, events_json FROM trace_spans"
             ).fetchall()
         assert raw_spans
         raw_blob = repr(raw_spans)
-        for needle in forbidden_needles:
-            assert needle not in raw_blob
-        assert app.state.result_replay.entry_count == 0
+        assert _KEY_V1 not in raw_blob and _KEY_V2 not in raw_blob
+        assert app.state.result_replay.entry_count >= 2
+
+        # Switch trace policy to metadata -> new ScrapeCreators traces suppress payloads
+        cur_settings = client.get(f"/api/v1/projects/{pid}/settings", headers=headers).json()
+        meta_put = client.put(
+            f"/api/v1/projects/{pid}/settings",
+            headers=headers,
+            json={
+                "expected_revision": cur_settings["project_revision"],
+                "trace": {"detail": "metadata"},
+            },
+        )
+        assert meta_put.status_code == 200, meta_put.text
+        meta_query = "metadata-only-suppressed-query-99"
+        meta_resp = client.post(
+            "/search",
+            headers=headers,
+            json={
+                "project_id": pid,
+                "query": meta_query,
+                "routing": {"mode": "require", "providers": ["scrapecreators"]},
+            },
+        )
+        assert meta_resp.status_code == 402
+        meta_tid = meta_resp.headers["x-trace-id"]
+        meta_detail = client.get(f"/api/v1/projects/{pid}/traces/{meta_tid}", headers=headers)
+        assert meta_detail.status_code == 200
+        assert meta_detail.json()["input"] is None
+        assert meta_detail.json()["output"] is None
+        assert meta_query not in meta_detail.text
 
 
 @pytest.mark.asyncio
