@@ -11,7 +11,7 @@ import re
 from collections.abc import Sequence
 from ipaddress import IPv4Address, IPv6Address
 from typing import Final
-from urllib.parse import SplitResult, unquote_plus, urlsplit
+from urllib.parse import SplitResult, parse_qsl, unquote_plus, urlsplit
 
 import idna
 
@@ -54,6 +54,21 @@ _PII_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("ssn", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
     ("credit_card", re.compile(r"\b(?:\d[ -]*?){13,19}\b")),
 )
+
+
+def _words(raw: str) -> frozenset[str]:
+    return frozenset(raw.split())
+
+
+_ENTITY_ID_PARAMS: Final = _words(
+    "ad_id channel_id comment_id fbid group_id id item_id list page_id "
+    "pfbid post_id product_id story_fbid user_id v video_id view_all_page_id"
+)
+_CARD_PATH_SEGS: Final = _words(
+    "billing card cards cc checkout credit credit-card credit_card pan pay payment"
+)
+_SLUG_ID_RE: Final = re.compile(r"^[A-Za-z][A-Za-z0-9._-]*-\d{13,19}$")
+_CARD_RE: Final = _PII_PATTERNS[2][1]
 
 # Private / internal / metadata hosts that should never be cached.
 _INTERNAL_EXACT_HOSTS: Final = frozenset({"localhost", "metadata.goog", "instance-data"})
@@ -153,8 +168,14 @@ def _match_secret(text: str) -> str | None:
     return None
 
 
-def _match_pii(text: str) -> str | None:
+def _has_luhn(s: str) -> bool:
+    return any(_passes_luhn(re.sub(r"\D", "", m.group(0))) for m in _CARD_RE.finditer(s))
+
+
+def _match_pii(text: str, *, check_card: bool = True) -> str | None:
     for reason, pattern in _PII_PATTERNS:
+        if reason == "credit_card" and not check_card:
+            continue
         for match in pattern.finditer(text):
             if reason == "credit_card" and not _passes_luhn(re.sub(r"\D", "", match.group(0))):
                 continue
@@ -217,10 +238,32 @@ def _match_embedded_url(text: str) -> str | None:
     return None
 
 
-def _detect_text_or_unquoted(text: str) -> str | None:
-    if not text:
-        return None
-    return detect_sensitive_text(text) or detect_sensitive_text(unquote_plus(text))
+def _detect_text_or_unquoted(text: str, *, check_card: bool = True) -> str | None:
+    for c in (text, unquote_plus(text)) if text else ():
+        if r := _match_secret(c) or _match_embedded_url(c) or _match_pii(c, check_card=check_card):
+            return r
+    return None
+
+
+def _detect_path_card(path: str) -> str | None:
+    prev = ""
+    for raw in (s for s in path.split("/") if s):
+        seg = unquote_plus(raw)
+        ok = (seg.isascii() and seg.isdigit()) or (
+            bool(_SLUG_ID_RE.fullmatch(seg)) and not _has_luhn(seg.rsplit("-", 1)[0])
+        )
+        if (_has_luhn(raw) or _has_luhn(seg)) and (prev.lower() in _CARD_PATH_SEGS or not ok):
+            return "pii:credit_card"
+        prev = seg
+    return None
+
+
+def _detect_query_card(query: str) -> str | None:
+    for key, val in parse_qsl(query, keep_blank_values=True):
+        ok = key.lower() in _ENTITY_ID_PARAMS and val.isascii() and val.isdigit()
+        if _has_luhn(key) or (not ok and (_has_luhn(val) or _has_luhn(unquote_plus(val)))):
+            return "pii:credit_card"
+    return None
 
 
 def detect_sensitive_text(text: str) -> str | None:
@@ -239,10 +282,14 @@ def detect_sensitive_url(url: str) -> str | None:
         return _malformed_url_authority(url) or _detect_text_or_unquoted(url)
     if authority_reason is not None:
         return authority_reason
-    for part in (parsed.path, parsed.query, parsed.fragment):
-        if reason := _detect_text_or_unquoted(part):
+    for part in (parsed.path, parsed.query):
+        if reason := _detect_text_or_unquoted(part, check_card=False):
             return reason
-    return None
+    return (
+        _detect_path_card(parsed.path)
+        or _detect_query_card(parsed.query)
+        or _detect_text_or_unquoted(parsed.fragment)
+    )
 
 
 def _matches_soft_block(text: str) -> bool:

@@ -253,6 +253,7 @@ MICROBLOG_SEARCH_ROUTES: Final[tuple[ScrapeCreatorsRouteDescriptor, ...]] = (
         "/profile/{handle}",
         wire="handle",
         opts="user_id",
+        cursor=_CUR_STR,
         vol="feed",
     ),
     _BS.fetch("post", "/v1/bluesky/post", "/profile/{handle}/post/{id}", default=True),

@@ -318,3 +318,45 @@ def test_detect_sensitive_items_allows_public_emails_but_blocks_secrets_and_priv
     assert detect_sensitive_items(["See http://user:pass@[bad]/path"]) == "sensitive:url_userinfo"
     assert detect_sensitive_items(["Reference [https://example.com] for docs."]) is None
     assert detect_sensitive_items(["Template https://[your-host]:8080/api endpoint"]) is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.facebook.com/ads/library/?id=1100573405668438",
+        "https://www.facebook.com/permalink.php?story_fbid=1100573405668438&id=1100573405668438",
+        "https://www.facebook.com/photo/?fbid=1100573405668438",
+        "https://www.tiktok.com/@synth/video/7722948757733592333",
+        "https://www.tiktok.com/music/Synth-Track-7722948757733592333",
+        "https://library.tiktok.com/ads/detail/?ad_id=7722948757733592333",
+        "https://x.com/synth/status/2135014448427565210",
+        "https://truthsocial.com/@synth/posts/117862664949740809",
+        "https://www.pinterest.com/pin/244883298485537233/",
+    ],
+)
+def test_detect_sensitive_url_allows_luhn_passing_platform_entity_ids(url: str) -> None:
+    assert detect_sensitive_url(url) is None
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://shop.example.com/pay?card=4532015112830366", "pii:credit_card"),
+        ("https://shop.example.com/search?q=4532-0151-1283-0366", "pii:credit_card"),
+        ("https://shop.example.com/item?id=4532-0151-1283-0366", "pii:credit_card"),
+        ("https://shop.example.com/card/4532015112830366", "pii:credit_card"),
+        ("https://shop.example.com/checkout/4532015112830366", "pii:credit_card"),
+        ("https://shop.example.com/docs#4532015112830366", "pii:credit_card"),
+        (
+            "https://x.com/synth/status/2135014448427565210?api_key=sk-1234567890abcdef1234567890",
+            "sensitive:openai_key",
+        ),
+        ("https://x.com/synth/status/2135014448427565210?email=a@corp.com", "pii:email"),
+        ("http://127.0.0.1/status/2135014448427565210", "sensitive:private_host"),
+    ],
+)
+def test_detect_sensitive_url_still_flags_cards_secrets_and_private_hosts(
+    url: str, expected: str
+) -> None:
+    assert detect_sensitive_url(url) == expected
+    assert detect_sensitive_text("Charge 4532-0151-1283-0366 now") == "pii:credit_card"

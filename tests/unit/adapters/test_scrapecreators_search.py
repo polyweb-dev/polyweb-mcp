@@ -1724,3 +1724,88 @@ def test_search_normalizer_edge_cases_dedup_invalid_urls_caps_errors_and_sanitiz
     assert ProviderName.SCRAPECREATORS.value in {p.value for p in ProviderName}
     assert adapter_factory("scrapecreators") is ScrapeCreatorsAdapter
     assert get_provider_configs()[ProviderName.SCRAPECREATORS].enabled is True
+
+
+def test_twitter_search_note_tweet_and_luhn_platform_urls_preserved() -> None:
+    tw = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "tweets": [
+                {
+                    "rest_id": "2135014448427565210",
+                    "url": "https://x.com/synth_dev/status/2135014448427565210",
+                    "legacy": {"full_text": "Truncated..."},
+                    "note_tweet": {
+                        "note_tweet_results": {"result": {"text": "Full note tweet search text."}}
+                    },
+                    "core": {"user_results": {"result": {"core": {"screen_name": "synth_dev"}}}},
+                }
+            ],
+        },
+        descriptor=ROUTE_BY_ID["twitter.search.posts"],
+        query="polyweb",
+        now=FIXED_NOW,
+    )
+    assert len(tw.results) == 1
+    assert str(tw.results[0].url) == "https://x.com/synth_dev/status/2135014448427565210"
+    assert "Full note tweet search text." in tw.results[0].snippet
+    assert tw.results[0].metadata["author"] == "synth_dev"
+
+    fb = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "searchResults": [
+                {
+                    "ad_archive_id": "1100573405668438",
+                    "url": "https://www.facebook.com/ads/library/?id=1100573405668438",
+                    "snapshot": {"title": "Synth Ad", "body": {"text": "Promo copy"}},
+                }
+            ],
+        },
+        descriptor=ROUTE_BY_ID["facebook.search.ad_library"],
+        query="synth",
+        now=FIXED_NOW,
+    )
+    assert [str(r.url) for r in fb.results] == [
+        "https://www.facebook.com/ads/library/?id=1100573405668438"
+    ]
+
+    pin = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "pins": [
+                {
+                    "id": "244883298485537233",
+                    "url": "https://www.pinterest.com/pin/244883298485537233/",
+                    "title": "Synth Pin",
+                }
+            ],
+        },
+        descriptor=ROUTE_BY_ID["pinterest.search.search"],
+        query="synth",
+        now=FIXED_NOW,
+    )
+    assert [str(r.url) for r in pin.results] == [
+        "https://www.pinterest.com/pin/244883298485537233/"
+    ]
+
+    tt = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "search_item_list": [
+                {
+                    "aweme_info": {
+                        "aweme_id": "7722948757733592333",
+                        "desc": "Synth TikTok",
+                        "author": {"unique_id": "synth"},
+                    }
+                }
+            ],
+        },
+        descriptor=ROUTE_BY_ID["tiktok.search.keyword"],
+        query="synth",
+        now=FIXED_NOW,
+    )
+    assert [str(r.url) for r in tt.results] == [
+        "https://www.tiktok.com/@synth/video/7722948757733592333"
+    ]
