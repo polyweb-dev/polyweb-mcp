@@ -1875,7 +1875,7 @@ def test_search_remaining_renderers_reddit_pinterest_spotify() -> None:
     assert pin.results[0].source == "Synth Pinner"
     assert pin.results[1].source == "pinterest"
 
-    # Spotify search: topResultsV2 prioritized + artists/albums/playlists/tracks snippets
+    # Spotify search: topResultsV2 (incl. section containers) + artists/albums/playlists/tracks
     sp = normalize_scrapecreators_search_response(
         {
             "success": True,
@@ -1891,7 +1891,42 @@ def test_search_remaining_renderers_reddit_pinterest_spotify() -> None:
                             "duration": {"totalMilliseconds": 195000},
                         }
                     }
-                }
+                },
+                {
+                    "sectionType": "PLAYLISTS",
+                    "items": [
+                        {
+                            "__typename": "PlaylistResponseWrapper",
+                            "data": {
+                                "__typename": "Playlist",
+                                "name": "Deep Synth Mix",
+                                "description": "",
+                                "uri": "spotify:playlist:pl_top1",
+                                "ownerV2": {
+                                    "__typename": "UserResponseWrapper",
+                                    "data": {
+                                        "__typename": "User",
+                                        "name": "Synth Curator",
+                                        "username": "synth_curator",
+                                    },
+                                },
+                            },
+                        },
+                        {
+                            "__typename": "PlaylistResponseWrapper",
+                            "data": {
+                                "__typename": "Playlist",
+                                "name": "Handle Mix",
+                                "description": "",
+                                "uri": "spotify:playlist:pl_top2",
+                                "ownerV2": {
+                                    "__typename": "UserResponseWrapper",
+                                    "data": {"__typename": "User", "username": "only_handle"},
+                                },
+                            },
+                        },
+                    ],
+                },
             ],
             "tracksV2": [
                 {"id": "top1", "__typename": "Track", "name": "Top Track"},
@@ -1931,13 +1966,43 @@ def test_search_remaining_renderers_reddit_pinterest_spotify() -> None:
         query="synth",
         now=FIXED_NOW,
     )
-    assert len(sp.results) == 4
+    assert sp.parse_errors == ()
+    assert len(sp.results) == 6
     assert str(sp.results[0].url) == "https://open.spotify.com/track/top1"
     assert sp.results[0].source == "Synth Band"
     assert sp.results[0].snippet == "Synth Band · Neon Album · 3:15"
-    assert sp.results[1].snippet == "Album Act · 2025"
-    assert sp.results[2].title == "Solo Synth" and sp.results[2].snippet == "Spotify artist"
-    assert sp.results[3].source == "Playlist Host" and sp.results[3].snippet == "Playlist Host"
+    assert str(sp.results[1].url) == "https://open.spotify.com/playlist/pl_top1"
+    assert sp.results[1].title == "Deep Synth Mix"
+    assert sp.results[1].source == "Synth Curator"
+    assert sp.results[1].snippet == "Synth Curator"
+    assert str(sp.results[2].url) == "https://open.spotify.com/playlist/pl_top2"
+    assert sp.results[2].source == "only_handle"
+    assert sp.results[2].snippet == "only_handle"
+    assert sp.results[3].snippet == "Album Act · 2025"
+    assert sp.results[4].title == "Solo Synth" and sp.results[4].snippet == "Spotify artist"
+    assert sp.results[5].source == "Playlist Host" and sp.results[5].snippet == "Playlist Host"
+
+    # Wrapped entity in topResultsV2 that also has an 'items' key is NOT flattened as a container
+    sp_wrap = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "topResultsV2": [
+                {
+                    "data": {
+                        "__typename": "Album",
+                        "uri": "spotify:album:keep1",
+                        "name": "Wrapped Album",
+                    },
+                    "items": [{"uri": "spotify:track:ignored"}],
+                }
+            ],
+        },
+        descriptor=ROUTE_BY_ID["spotify.search.search"],
+        query="synth",
+        now=FIXED_NOW,
+    )
+    assert sp_wrap.parse_errors == ()
+    assert [str(r.url) for r in sp_wrap.results] == ["https://open.spotify.com/album/keep1"]
 
 
 def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
@@ -1970,7 +2035,7 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
     )
     assert ig_prof.results[0].snippet == "@synth_p · 900 followers · Instagram profile"
 
-    # TikTok users & Threads users snippets (with populated fields and empty fallback)
+    # TikTok users keep signature bio while non-TikTok search ignores opaque signature tokens
     tt_u = normalize_scrapecreators_search_response(
         {
             "success": True,
@@ -1985,6 +2050,13 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
                     }
                 },
                 {"user_info": {"uid": "2", "url": "https://www.tiktok.com/@anon"}},
+                {
+                    "user_info": {
+                        "uid": "3",
+                        "unique_id": "sig_tt",
+                        "signature": "Synthetic TikTok bio",
+                    }
+                },
             ],
         },
         descriptor=ROUTE_BY_ID["tiktok.search.users"],
@@ -1993,6 +2065,26 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
     )
     assert tt_u.results[0].snippet == "@synth_tt · Verified Creator · 12,000 followers · 45 videos"
     assert tt_u.results[1].snippet == "TikTok user"
+    assert tt_u.results[2].snippet == "Synthetic TikTok bio"
+
+    non_tt_sig = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "posts": [
+                {
+                    "id": "p1",
+                    "code": "C1",
+                    "user": {"username": "synth_th"},
+                    "signature": "WyJhbm9uOnN5bnRoIiwxLDBd",
+                }
+            ],
+        },
+        descriptor=ROUTE_BY_ID["threads.search.search"],
+        query="synth",
+        now=FIXED_NOW,
+    )
+    assert "WyJhbm9u" not in non_tt_sig.results[0].title
+    assert "WyJhbm9u" not in non_tt_sig.results[0].snippet
 
     th_u = normalize_scrapecreators_search_response(
         {
@@ -2009,7 +2101,7 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
     assert th_u.results[0].snippet == "@synth_th · Verified"
     assert th_u.results[1].snippet == "Threads user"
 
-    # TikTok shop: internal promotion_label_* IDs stripped from snippet and metadata.category
+    # TikTok shop: internal promotion_label_* and warehouse_label_* IDs stripped
     tt_shop = normalize_scrapecreators_search_response(
         {
             "success": True,
@@ -2018,18 +2110,27 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
                     "product_id": "pr1",
                     "title": "Synth Lamp",
                     "product_label": "promotion_label_flash_99",
-                    "category": "promotion_label_internal_42",
+                    "category": "warehouse_label_us_east_1",
                     "price": "$19.99",
-                }
+                },
+                {
+                    "product_id": "pr2",
+                    "title": "Synth Desk",
+                    "product_label": "warehouse_label_hub_2",
+                    "category": "promotion_label_internal_42",
+                    "price": "$49.99",
+                },
             ],
         },
         descriptor=ROUTE_BY_ID["tiktok.search.shop"],
         query="lamp",
         now=FIXED_NOW,
     )
-    assert "promotion_label_" not in tt_shop.results[0].snippet
-    assert "$19.99" in tt_shop.results[0].snippet
-    assert tt_shop.results[0].metadata.get("category") is None
+    for hit, price in zip(tt_shop.results, ("$19.99", "$49.99"), strict=True):
+        assert "promotion_label_" not in hit.snippet
+        assert "warehouse_label_" not in hit.snippet
+        assert price in hit.snippet
+        assert hit.metadata.get("category") is None
 
     # Facebook ad library: carousel cards + placeholder filtering + real body over bare page_name
     fb_ads = normalize_scrapecreators_search_response(
@@ -2064,7 +2165,13 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
                     "ad_archive_id": "ad3",
                     "url": "https://www.facebook.com/ads/library/?id=ad3",
                     "page_name": "Fallback Advertiser",
-                    "snapshot": {},
+                    "snapshot": {"caption": "{{product.brand}}"},
+                },
+                {
+                    "ad_archive_id": "ad4",
+                    "url": "https://www.facebook.com/ads/library/?id=ad4",
+                    "page_name": "Brand Co",
+                    "snapshot": {"caption": "Visit {{product.brand}} store"},
                 },
             ],
         },
@@ -2079,3 +2186,5 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
     assert "Get today." in fb_ads.results[1].snippet and "{{" not in fb_ads.results[1].snippet
     assert "Bonus card copy" in fb_ads.results[1].snippet
     assert fb_ads.results[2].title == "Fallback Advertiser"
+    assert "{{" not in fb_ads.results[2].snippet
+    assert fb_ads.results[3].snippet == "Visit store" and "{{" not in fb_ads.results[3].snippet

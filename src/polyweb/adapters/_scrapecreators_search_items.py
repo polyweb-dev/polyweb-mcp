@@ -35,6 +35,7 @@ _MAX_TITLE_CHARS: Final[int] = 200
 _MAX_SNIPPET_CHARS: Final[int] = 2_000
 _MAX_SOURCE_CHARS: Final[int] = 120
 _MAX_UNIX_SECONDS: Final[float] = 4_102_444_800.0  # 2100-01-01T00:00:00Z
+_INTERNAL_LABEL_RE: Final = re.compile(r"(?:promotion|warehouse)_label_[A-Za-z0-9_-]+", re.I)
 
 ExtractedSearchItem = tuple[str, str, str, str, datetime | None, float | None, dict[str, Any]]
 
@@ -189,7 +190,23 @@ def _join_parts(*parts: str | None) -> str:
     return " · ".join(part for part in parts if part)
 
 
+def _flatten_top_results(items: list[Any]) -> list[tuple[str, Any]]:
+    flattened: list[tuple[str, Any]] = []
+    for entry in items:
+        if (
+            isinstance(entry, Mapping)
+            and isinstance(sub := entry.get("items"), list)
+            and not any(entry.get(k) for k in ("uri", "id", "url", "item", "data"))
+        ):
+            flattened.extend(("topResultsV2", child) for child in sub)
+        else:
+            flattened.append(("topResultsV2", entry))
+    return flattened
+
+
 def _flatten_bucket(bucket: str, items: list[Any]) -> list[tuple[str, Any]]:
+    if bucket == "topResultsV2":
+        return _flatten_top_results(items)
     if bucket != "shelves":
         return [(bucket, item) for item in items]
     flattened: list[tuple[str, Any]] = []
@@ -232,6 +249,8 @@ def _fb_snap(s: Mapping[str, Any], m: dict[str, Any]) -> None:
             pts.extend(x for x in (ct, cb) if x and x not in pts)
     if ti:
         m.setdefault("title", ti)
+    if cap := _t(s.get("caption")):
+        m.setdefault("caption", cap)
     cs = " · ".join(pts)
     if txt := f"{bt}\n{cs}" if bt and cs and cs not in bt else (bt or cs):
         m["description"] = txt[:_MAX_SNIPPET_CHARS]
@@ -257,7 +276,6 @@ def _unwrap_item(raw: Mapping[str, Any], route_id: str) -> dict[str, Any]:
         merged.setdefault("share_count", _first_int(stats, "share_count"))
     if isinstance(snap := base.get("snapshot"), Mapping):
         _fb_snap(snap, merged)
-        merged.setdefault("caption", snap.get("caption"))
     return merged
 
 
@@ -499,7 +517,7 @@ def _resolve_item_url(item: Mapping[str, Any], route_id: str, bucket: str) -> st
     return canonicalize_public_url(safe) if safe is not None else None
 
 
-def _extract_caption_or_body(item: Mapping[str, Any]) -> str | None:
+def _extract_caption_or_body(item: Mapping[str, Any], *, platform: str = "") -> str | None:
     raw_caption = item.get("caption")
     if isinstance(raw_caption, Mapping) and (
         text := clean_public_text(raw_caption.get("text"), max_chars=_MAX_SNIPPET_CHARS)
@@ -518,7 +536,7 @@ def _extract_caption_or_body(item: Mapping[str, Any]) -> str | None:
         "google_description",
         "product_description",
         "auto_alt_text",
-        "signature",
+        *(("signature",) if platform == "tiktok" else ()),
         "subtitle",
         "text",
         max_chars=_MAX_SNIPPET_CHARS,
@@ -558,13 +576,23 @@ def _nested_entity_source(item: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _sp_owner(item: Mapping[str, Any]) -> str | None:
+    owner = item.get("ownerV2")
+    if not isinstance(owner, Mapping):
+        return None
+    inner = owner.get("data")
+    target = inner if isinstance(inner, Mapping) else owner
+    return _first_str(target, "name", "username", max_chars=_MAX_SOURCE_CHARS)
+
+
 def _sp_artists(item: Mapping[str, Any]) -> str | None:
     seq = raw.get("items") if isinstance(raw := item.get("artists"), Mapping) else raw
-    if not isinstance(seq, list):
-        return _nested_str(item, ("ownerV2", "data", "name"), max_chars=_MAX_SOURCE_CHARS)
-    ok = [a for a in seq[:3] if isinstance(a, Mapping)]
-    nm = [_nested_str(a, ("profile", "name")) or _first_str(a, "name") for a in ok]
-    return ", ".join(filter(None, nm))[:_MAX_SOURCE_CHARS] or None
+    if isinstance(seq, list):
+        ok = [a for a in seq[:3] if isinstance(a, Mapping)]
+        nm = [_nested_str(a, ("profile", "name")) or _first_str(a, "name") for a in ok]
+        if joined := ", ".join(filter(None, nm))[:_MAX_SOURCE_CHARS]:
+            return joined
+    return _sp_owner(item)
 
 
 def _extract_source(
@@ -643,7 +671,7 @@ def _extract_title(item: Mapping[str, Any], body: str | None, fallback: str) -> 
 
 
 def _pub(val: str | None) -> str | None:
-    return None if val is None or "promotion_label_" in val.lower() else val
+    return None if val is None or _INTERNAL_LABEL_RE.search(val) else val
 
 
 def _fallback_snip(item: Mapping[str, Any], rid: str, bucket: str, src: str) -> str:
@@ -781,7 +809,7 @@ def project_search_item(
     if url is None:
         return None
     source = _extract_source(item, descriptor, url)
-    body = _extract_caption_or_body(item)
+    body = _extract_caption_or_body(item, platform=descriptor.platform)
     title = _extract_title(item, body, fallback=source or descriptor.platform)
     snippet = _extract_snippet(item, body, descriptor, source, bucket)
     published_at = _extract_published_at(item, reference=reference)
