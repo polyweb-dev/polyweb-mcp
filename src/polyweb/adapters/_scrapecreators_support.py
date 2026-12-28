@@ -126,9 +126,8 @@ _PLATFORM_ID_KEYS: Final[frozenset[str]] = frozenset(
     | {"aweme_id", "cid", "comment_id", "feedback_id", "page_id", "product_id", "uid", "user_id"}
 )
 _ALLOWED_PAGINATION_KEYS: Final = frozenset({"expansiontoken", "repliescontinuationtoken"})
-_HTML_BLOCK_BREAK_RE: Final[re.Pattern[str]] = re.compile(
-    r"[ \t]*(?:(?:<br\s*/?>|</(?:p|div|li|blockquote|h[1-6]|tr)\s*>)[ \t]*)+", re.IGNORECASE
-)
+_OPAQUE_KEYS: Final = frozenset({"expansion_token", "repliesContinuationToken", "reply_cursor"})
+_BLOCK_TAG_RE: Final = re.compile(r"(?:<br\s*/?>|</(?:p|div|li|blockquote|h[1-6]|tr)\s*>)+", re.I)
 _TERMINAL_FALSE_FLAGS: Final[tuple[str, ...]] = (
     "has_more",
     "hasMore",
@@ -433,13 +432,11 @@ def _is_falsy_flag(val: object) -> bool:
 
 
 def _is_terminal_page(payload: Mapping[str, Any]) -> bool:
-    for src in (payload, payload.get("paging_info"), payload.get("data")):
-        if isinstance(src, Mapping) and (
-            any(_is_falsy_flag(src.get(f)) for f in _TERMINAL_FALSE_FLAGS)
-            or any(src.get(f) is True for f in _TERMINAL_TRUE_FLAGS)
-        ):
-            return True
-    return False
+    sub = [m for k in ("paging_info", "data") if isinstance(m := payload.get(k), Mapping)]
+    srcs = (payload, *sub)
+    return any(_is_falsy_flag(s.get(f)) for s in srcs for f in _TERMINAL_FALSE_FLAGS) or any(
+        s.get(f) is True for s in srcs for f in _TERMINAL_TRUE_FLAGS
+    )
 
 
 def _extract_reddit_comments_cursor(
@@ -467,12 +464,16 @@ def extract_next_cursor(
         if handled:
             return reddit_cur
     primary_key = "next_page" if spec.wire_param == "page" else spec.wire_param
-    keys = tuple(dict.fromkeys((primary_key, *spec.alias_wire_params, *_FALLBACK_CURSOR_KEYS)))
     for src in (payload, payload.get("paging_info"), payload.get("data")):
-        if isinstance(src, Mapping):
-            for key in keys:
-                if key != "page" and (cur := _coerce_cursor(src.get(key), spec)) is not None:
-                    return cur
+        if not isinstance(src, Mapping):
+            continue
+        seen: set[str] = set()
+        for key in (primary_key, *spec.alias_wire_params, *_FALLBACK_CURSOR_KEYS):
+            if key in seen or key == "page":
+                continue
+            seen.add(key)
+            if (cur := _coerce_cursor(src.get(key), spec)) is not None:
+                return cur
     return None
 
 
@@ -556,11 +557,17 @@ def _redact_sensitive_urls_in_text(text: str) -> str:
     return _INLINE_INTERNAL_HOST_RE.sub(REDACTED, text)
 
 
+def _strip_html_plain(value: str) -> str:
+    if "<" not in value:
+        return strip_markup(value)
+    return re.sub(r"[ \t]{2,}", " ", strip_markup(_BLOCK_TAG_RE.sub(" ", value)))
+
+
 def clean_public_text(value: object, *, max_chars: int | None = None) -> str | None:
     """Strip HTML tags, normalize whitespace, and redact credentials/PII/private URLs."""
     if not isinstance(value, str):
         return None
-    plain = strip_markup(_HTML_BLOCK_BREAK_RE.sub(" ", value))
+    plain = _strip_html_plain(value)
     lines = [line.rstrip() for line in plain.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
     cleaned = "\n".join(lines).strip()
     if not cleaned:
@@ -591,9 +598,11 @@ def _contains_sensitive_metadata_string(text: str, *, key: str | None = None) ->
 
 
 def _sanitize_public_str(value: str, *, key: str | None) -> str | None:
-    text = strip_markup(_HTML_BLOCK_BREAK_RE.sub(" ", value)).strip()
+    text = _strip_html_plain(value).strip()
     if not text or _contains_sensitive_metadata_string(text, key=key):
         return None
+    if key in _OPAQUE_KEYS:
+        return text if len(text) <= 1_024 else None
     if len(text) > MAX_METADATA_STRING_CHARS:
         text = text[:MAX_METADATA_STRING_CHARS].rstrip()
     return text or None

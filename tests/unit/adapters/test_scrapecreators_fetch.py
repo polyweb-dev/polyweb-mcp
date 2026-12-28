@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1433,8 +1434,15 @@ def test_comments_render_social_authors_metrics_tokens_and_totals() -> None:
                     "id": "rc1",
                     "body": "Root",
                     "author": "op",
+                    "created_at": "2026-04-01T00:00:00Z",
                     "replies": {"items": [], "more": {"has_more": True, "cursor": "rd_cur_1"}},
-                }
+                },
+                {
+                    "id": "rc2",
+                    "body": "Done",
+                    "author": "op2",
+                    "replies": {"items": [], "more": {"has_more": "false", "cursor": "ignored"}},
+                },
             ]
         },
         descriptor=ROUTE_BY_ID["reddit.comments"],
@@ -1442,6 +1450,50 @@ def test_comments_render_social_authors_metrics_tokens_and_totals() -> None:
         fetched_at=FIXED_NOW,
     )
     assert rd.document.metadata["comments"][0]["reply_cursor"] == "rd_cur_1"
+    assert rd.document.metadata["comments"][0]["created_at"] == "2026-04-01T00:00:00Z"
+    assert "reply_cursor" not in rd.document.metadata["comments"][1]
+
+    # 35 rendered comments report comment_count=35 (not capped at 20 metadata slice)
+    many = normalize_scrapecreators_fetch_response(
+        {"comments": [{"id": f"m{i}", "text": f"Comment {i}", "author": "u"} for i in range(35)]},
+        descriptor=ROUTE_BY_ID["youtube.comments"],
+        requested_url="https://www.youtube.com/watch?v=many",
+        fetched_at=FIXED_NOW,
+    )
+    assert many.document.metadata["comment_count"] == 35
+    assert "- **Comments Returned:** 35" in many.document.content
+    assert "total_comments" not in many.document.metadata
+    assert len(many.document.metadata["comments"]) == 20
+
+    # 20 x 400-char comments + 400-char tokens survive 16 KB cap; 1024-char kept, 1025 omitted
+    tok_400, tok_1024, tok_1025 = "t" * 400, "x" * 1024, "y" * 1025
+    heavy = normalize_scrapecreators_fetch_response(
+        {
+            "comments": [
+                {"id": f"h{i}", "text": "a" * 400, "author": "u", "expansion_token": tok_400}
+                for i in range(20)
+            ]
+        },
+        descriptor=ROUTE_BY_ID["facebook.comments"],
+        requested_url="https://www.facebook.com/acme/posts/heavy",
+        fetched_at=FIXED_NOW,
+    )
+    assert heavy.document.metadata["comments"]
+    assert heavy.document.metadata["comments"][0]["expansion_token"] == tok_400
+    assert len(json.dumps(heavy.document.metadata).encode("utf-8")) <= MAX_METADATA_BYTES
+    tok_bounds = normalize_scrapecreators_fetch_response(
+        {
+            "comments": [
+                {"id": "b1", "text": "Exact 1024", "expansion_token": tok_1024},
+                {"id": "b2", "text": "Over 1024", "expansion_token": tok_1025},
+            ]
+        },
+        descriptor=ROUTE_BY_ID["facebook.comments"],
+        requested_url="https://www.facebook.com/acme/posts/tok",
+        fetched_at=FIXED_NOW,
+    )
+    assert tok_bounds.document.metadata["comments"][0]["expansion_token"] == tok_1024
+    assert "expansion_token" not in tok_bounds.document.metadata["comments"][1]
 
     sn = normalize_scrapecreators_fetch_response(
         {
@@ -1468,9 +1520,9 @@ def test_render_top6_social_items_profiles_and_sponsors() -> None:
 
     yt_sp = normalize_scrapecreators_fetch_response(
         {
-            "videoId": "vid1",
+            "video": {"id": "vid1", "title": "Nested Sponsor Video"},
             "suspectedSponsors": [
-                {"name": "SynthVPN", "url": "https://synthvpn.example", "reason": "Midroll"}
+                {"name": "SynthVPN", "website": "synthvpn.example/promo", "reason": "Midroll"}
             ],
             "sponsorDetection": {"hasSponsor": True, "summary": "Sponsored segment at 02:00."},
         },
@@ -1478,14 +1530,31 @@ def test_render_top6_social_items_profiles_and_sponsors() -> None:
         requested_url="https://www.youtube.com/watch?v=vid1",
         fetched_at=FIXED_NOW,
     )
-    assert "SynthVPN (https://synthvpn.example) — Midroll" in yt_sp.document.content
+    assert yt_sp.document.title == "Nested Sponsor Video"
+    assert yt_sp.document.metadata["video_id"] == "vid1"
+    assert "SynthVPN (https://synthvpn.example/promo) — Midroll" in yt_sp.document.content
     assert yt_sp.document.metadata["has_sponsor"] is True
+
+    yt_vid = normalize_scrapecreators_fetch_response(
+        {
+            "id": "v1",
+            "title": "Demo",
+            "channel": {"title": "Google for Developers", "handle": "@GoogleDevelopers"},
+        },
+        descriptor=ROUTE_BY_ID["youtube.video"],
+        requested_url="https://www.youtube.com/watch?v=v1",
+        fetched_at=FIXED_NOW,
+    )
+    assert yt_vid.document.metadata["author"] == "Google for Developers"
 
     ig_post = normalize_scrapecreators_fetch_response(
         {
             "data": {
                 "xdt_shortcode_media": {
                     "shortcode": "IG123",
+                    "caption": None,
+                    "like_count": None,
+                    "play_count": None,
                     "edge_media_to_caption": {"edges": [{"node": {"text": "Edge caption"}}]},
                     "edge_media_preview_like": {"count": 321},
                     "video_play_count": 9000,
@@ -1596,7 +1665,7 @@ def test_render_top6_social_items_profiles_and_sponsors() -> None:
     tt_live = normalize_scrapecreators_fetch_response(
         {
             "is_live": True,
-            "liveRoomUserInfo": {"user": {"nickname": "LiveHost"}},
+            "liveRoomUserInfo": {"nickname": "LiveHost"},
             "liveRoom": {
                 "title": "Coding Stream",
                 "roomId": "rm_1",
@@ -1607,9 +1676,28 @@ def test_render_top6_social_items_profiles_and_sponsors() -> None:
         requested_url="https://www.tiktok.com/@livehost/live",
         fetched_at=FIXED_NOW,
     )
+    assert tt_live.document.metadata["author"] == "LiveHost"
     assert (
         tt_live.document.metadata["is_live"] is True and tt_live.document.metadata["views"] == 420
     )
+
+    # Huge integer timestamp never raises OverflowError; linear DoS safety on spaces & <script>
+    big_ts = normalize_scrapecreators_fetch_response(
+        {"id": "fb_big", "message": "Safe", "creation_time": 10**400},
+        descriptor=ROUTE_BY_ID["facebook.post"],
+        requested_url="https://www.facebook.com/acme/posts/fb_big",
+        fetched_at=FIXED_NOW,
+    )
+    assert "published_at" not in big_ts.document.metadata
+    t0 = time.perf_counter()
+    assert clean_public_text(" " * 32_000) is None
+    normalize_scrapecreators_fetch_response(
+        {"html": "<script>" * 4_096},
+        descriptor=ROUTE_BY_ID["instagram.embed"],
+        requested_url="https://www.instagram.com/p/IG123/",
+        fetched_at=FIXED_NOW,
+    )
+    assert time.perf_counter() - t0 < 0.5
 
     tt_reg = normalize_scrapecreators_fetch_response(
         {"handle": "synth", "region": "US"},
@@ -1801,7 +1889,7 @@ def test_render_collections_envelopes_urls_and_truthsocial_html() -> None:
                 {
                     "review_id": "rv1",
                     "review_text": "Solid build",
-                    "review_rating": 5,
+                    "review_rating": 4.5,
                     "reviewer_name": "Buyer",
                 }
             ]
@@ -1811,7 +1899,33 @@ def test_render_collections_envelopes_urls_and_truthsocial_html() -> None:
         fetched_at=FIXED_NOW,
     )
     rev0 = tt_rev.document.metadata["items"][0]
-    assert rev0["text"] == "Solid build" and rev0["rating"] == 5 and rev0["author"] == "Buyer"
+    assert rev0["text"] == "Solid build" and rev0["rating"] == 4.5 and rev0["author"] == "Buyer"
+
+    # Facebook profile/group posts keep reactionCount, publishTime, and parent URL over media.url
+    for rid, url in (
+        ("facebook.posts", "https://www.facebook.com/acme"),
+        ("facebook.group_posts", "https://www.facebook.com/groups/acme"),
+    ):
+        fb_feed = normalize_scrapecreators_fetch_response(
+            {
+                "posts": [
+                    {
+                        "id": "fbp1",
+                        "text": "FB update",
+                        "url": "https://www.facebook.com/acme/posts/1100573405668438",
+                        "reactionCount": 77,
+                        "publishTime": 1700000000,
+                        "media": {"url": "https://cdn.example.com/asset.jpg"},
+                    }
+                ]
+            },
+            descriptor=ROUTE_BY_ID[rid],
+            requested_url=url,
+            fetched_at=FIXED_NOW,
+        )
+        fb0 = fb_feed.document.metadata["items"][0]
+        assert fb0["score"] == 77 and fb0["published_at"] == "2023-11-14T22:13:20Z"
+        assert fb0["url"] == "https://www.facebook.com/acme/posts/1100573405668438"
 
     ts = normalize_scrapecreators_fetch_response(
         {

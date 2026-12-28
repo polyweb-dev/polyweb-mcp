@@ -8,12 +8,14 @@ fields.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final
 
+from polyweb.adapters import _scrapecreators_support as _sup
 from polyweb.adapters._scrapecreators_support import clean_public_text, safe_public_http_url
 from polyweb.models.scrapecreators.descriptor import ScrapeCreatorsRouteDescriptor
 
@@ -32,40 +34,36 @@ __all__ = [
 _MAX_MARKDOWN_ITEMS: Final[int] = 50
 _MAX_METADATA_ITEMS: Final[int] = 20
 _MAX_TITLE_CHARS: Final[int] = 200
-_MAX_UNIX_S: Final[float] = 4_102_444_800.0
+_MAX_COMMENTS_META_BYTES: Final[int] = 13_500
 _SAFE_CODE_RE: Final = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
-_STRIP_EMBED_RE: Final = re.compile(r"<(script|style)\b[^>]*>.*?</\1\s*>", re.I | re.S)
+_EMBED_TAG_RE: Final = re.compile(r"<(/?)(script|style)\b[^<>]*>", re.I)
 _NOTE_PATH: Final = ("note_tweet", "note_tweet_results", "result", "text")
 _TEXT_PATHS: Final = (_NOTE_PATH, ("caption", "text"), ("record", "text"))
+_OPT_TOK: Final = ("feedback_id", "expansion_token", "repliesContinuationToken", "reply_cursor")
+_K: Final[dict[str, tuple[str, ...]]] = {}
+for _row in """
+au name displayName display_name fullName full_name nickname title username unique_id
+au uniqueId handle acct login
+sh share_count shareCount retweet_count repostCount reblogs_count repinCount
+ct body text content comment replyText
+cs score digg_count reaction_count comment_like_count like_count likeCount likes
+cr reply_comment_total child_comment_count reply_count replyCount
+c commentCountInt comment_count commentCount num_comments reply_count replyCount replies_count
+pr formatted_amount real_price format_price sale_price_format amount
+ft title name headline full_name nickname username unique_id
+fx selftext description text caption full_text desc review_text content signature
+fi rest_id id post_id aweme_id review_id pk cid uid
+fs score likeCountInt like_count likeCount digg_count favorite_count favourites_count
+fs reactionCount reaction_count viewCountInt
+fd created_at_iso created_at createdAt create_time_utc publishedAt publishTime date_posted
+il digg_count reactionCount reaction_count favourites_count
+ii product_id roomId pk code cid
+cl shorts playlists lives allVideos feed product_reviews activity developers followings
+""".strip().splitlines():
+    _name, *_vals = _row.split()
+    _K[_name] = (*_K.get(_name, ()), *_vals)
 
 
-def _k(raw: str) -> tuple[str, ...]:
-    return tuple(raw.split())
-
-
-_AUTHOR_KEYS: Final = _k(
-    "name displayName display_name fullName full_name nickname "
-    "username unique_id uniqueId handle acct title login"
-)
-_SHARE_KEYS: Final = _k("share_count shareCount retweet_count repostCount reblogs_count repinCount")
-_CM_SCORE: Final = _k(
-    "score digg_count reaction_count comment_like_count like_count likeCount likes"
-)
-_CM_KEYS: Final = _k(
-    "commentCountInt comment_count commentCount num_comments reply_count replyCount replies_count"
-)
-_PRICE_KEYS: Final = _k("formatted_amount real_price format_price sale_price_format amount")
-_FEED_TITLE: Final = _k("title name headline full_name nickname username unique_id")
-_FEED_TEXT: Final = _k(
-    "selftext description text caption full_text desc review_text content signature"
-)
-_FEED_SCORE: Final = _k(
-    "score likeCountInt like_count likeCount digg_count "
-    "favorite_count favourites_count reaction_count viewCountInt"
-)
-_FEED_DATE: Final = _k(
-    "created_at_iso created_at createdAt create_time_utc publishedAt date_posted"
-)
 _PLATFORM_LABELS: Final[dict[str, str]] = {
     "apple_music": "Apple Music",
     "github": "GitHub",
@@ -130,25 +128,32 @@ def _dig(mapping: Mapping[str, Any], path: tuple[str, ...]) -> Any:
     return cur
 
 
-def _nested_str(
-    mapping: Mapping[str, Any], path: tuple[str, ...], *, max_chars: int | None = None
-) -> str | None:
-    return clean_public_text(_dig(mapping, path), max_chars=max_chars)
+def _nested_str(m: Mapping[str, Any], path: tuple[str, ...], mx: int | None = None) -> str | None:
+    return clean_public_text(_dig(m, path), max_chars=mx)
+
+
+def _first_num(mapping: Mapping[str, Any], *keys: str) -> int | float | None:
+    for v in (mapping.get(k) for k in keys):
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+            return v
+        if isinstance(v, str) and re.fullmatch(r"-?\d+(?:\.\d+)?", s := v.strip()):
+            return float(s) if "." in s else int(s)
+    return None
 
 
 def _extract_unix_ts(src: Mapping[str, Any]) -> str | None:
-    for key in ("creation_time", "taken_at", "taken_at_timestamp", "create_time"):
+    for key in ("creation_time", "publishTime", "taken_at", "taken_at_timestamp", "create_time"):
         if isinstance(val := src.get(key), str) and (cleaned := clean_public_text(val)):
             return cleaned
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and abs(val) <= 10**16:
             ts = float(val) / 1000.0 if float(val) > 1e12 else float(val)
-            if ts == ts and 1.0 <= ts <= _MAX_UNIX_S:
+            if math.isfinite(ts) and 1.0 <= ts <= 4_102_444_800.0:
                 return datetime.fromtimestamp(ts, tz=UTC).isoformat().replace("+00:00", "Z")
     return None
 
 
 def _extract_nested_text(src: Mapping[str, Any], *, max_chars: int | None = None) -> str | None:
-    return next((t for p in _TEXT_PATHS if (t := _nested_str(src, p, max_chars=max_chars))), None)
+    return next((t for p in _TEXT_PATHS if (t := _nested_str(src, p, max_chars))), None)
 
 
 def _extract_media_fallback(src: Mapping[str, Any]) -> str | None:
@@ -157,23 +162,29 @@ def _extract_media_fallback(src: Mapping[str, Any]) -> str | None:
     maps = [a for a in atts if isinstance(a, Mapping)]
     if descs := [d for a in maps if (d := clean_public_text(a.get("description"), max_chars=240))]:
         return "; ".join(descs[:3])
-    kinds = dict.fromkeys(k for a in maps if (k := clean_public_text(a.get("type"))))
-    return f"[{len(atts)} {', '.join(kinds) or 'media'} attachment{'s' if len(atts) != 1 else ''}]"
+    kinds = ", ".join(dict.fromkeys(k for a in maps if (k := clean_public_text(a.get("type")))))
+    return f"[{len(atts)} {kinds or 'media'} attachment{'s' if len(atts) != 1 else ''}]"
 
 
 def _extract_embed_html_summary(raw_html: object) -> tuple[str | None, int | None]:
     if not isinstance(raw_html, str) or not raw_html.strip():
         return None, None
+    chunks, skip = _EMBED_TAG_RE.split(raw_html), ""
+    out = [chunks[0]]
+    for i in range(1, len(chunks), 3):
+        tag = chunks[i + 1].lower()
+        skip = tag if not skip and not chunks[i] else ("" if chunks[i] and skip == tag else skip)
+        if not skip:
+            out.append(chunks[i + 2])
     nbytes = len(raw_html.encode("utf-8"))
-    text = clean_public_text(_STRIP_EMBED_RE.sub(" ", raw_html), max_chars=2_000)
-    return text or f"Embed HTML returned ({nbytes} bytes).", nbytes
+    txt = clean_public_text(" ".join(out), max_chars=2_000)
+    return txt or f"Embed HTML ({nbytes} bytes).", nbytes
 
 
 def unwrap_twitter_fields(src: Mapping[str, Any], dst: dict[str, Any], author_key: str) -> None:
-    """Merge Twitter legacy, full note_tweet text, views, and screen name."""
     if leg := _map(src, "legacy"):
         dst.update(leg)
-    if note := _nested_str(src, _NOTE_PATH):
+    if note := _nested_str(src, _TEXT_PATHS[0]):
         dst["full_text"] = note
     if isinstance(u := _dig(src, ("core", "user_results", "result")), Mapping):
         who = _nested_str(u, ("core", "screen_name")) or _nested_str(u, ("legacy", "screen_name"))
@@ -315,38 +326,40 @@ def _comment_replies(entry: Mapping[str, Any]) -> list[Any] | None:
     return _extract_reply_items(entry.get("replies") or entry.get("reply_comment"))
 
 
+def _opaque_token(m: Mapping[str, Any], k: str) -> str | None:
+    s = raw.strip() if isinstance(raw := m.get(k), str) else ""
+    return clean_public_text(s) if s and len(s) <= 1_024 else None
+
+
 def _comment_stats(
     src: Mapping[str, Any], item: Mapping[str, Any], replies: list[Any] | None
 ) -> dict[str, Any]:
-    eng = _map(src, "engagement")
-    score = _first_int(src, *_CM_SCORE)
-    if score is None and eng:
-        score = _first_int(eng, "likes", "like_count")
-    rc = _first_int(src, *_k("reply_comment_total child_comment_count reply_count replyCount"))
-    if rc is None and eng:
-        rc = _first_int(eng, "replies", "reply_count")
+    eng = _map(src, "engagement") or {}
+    m = {**eng, **{k: v for k, v in src.items() if isinstance(v, (int, str))}}
+    rc = _first_int(m, *_K["cr"], "replies")
     vals = [x for x in (rc, len(replies) if replies is not None else None) if x is not None]
-    out: dict[str, Any] = {"score": score, "reply_count": max(vals) if vals else None}
-    for k in ("feedback_id", "expansion_token", "repliesContinuationToken"):
-        if (v := _first_str(item, k, max_chars=1_000)) is not None:
-            out[k] = v
-    more = _map(rep, "more") if (rep := _map(item, "replies")) else None
-    cur = _first_str(more, "cursor", max_chars=1_000) if more else None
-    if more and more.get("has_more") not in (False, 0) and cur and cur != "null":
+    out: dict[str, Any] = {
+        "score": _first_int(m, *_K["cs"]),
+        "reply_count": max(vals) if vals else None,
+    }
+    out |= {k: v for k in _OPT_TOK[:3] if (v := _opaque_token(item, k)) is not None}
+    more = _dig(item, ("replies", "more"))
+    cur = _opaque_token(more, "cursor") if isinstance(more, Mapping) else None
+    if isinstance(more, Mapping) and not _sup._is_terminal_page(more) and cur and cur != "null":
         out["reply_cursor"] = cur
     return out
 
 
 def _comment_summary(item: Mapping[str, Any]) -> dict[str, Any] | None:
     src = item["post"] if isinstance(item.get("post"), Mapping) else item
-    k_txt = ("body", "text", "content", "comment", "replyText")
-    text = _extract_nested_text(src, max_chars=500) or _first_str(src, *k_txt, max_chars=500)
-    if not (text := text or _first_str(item, *k_txt, max_chars=500)):
+    text = _extract_nested_text(src, max_chars=500) or _first_str(src, *_K["ct"], max_chars=500)
+    if not (text := text or _first_str(item, *_K["ct"], max_chars=500)):
         return None
     summary: dict[str, Any] = {
         "id": _first_str(src, "id", "cid", "pk") or _first_str(item, "id", "cid", "pk"),
         "author": _item_author(src) or _first_str(src, "username", "replyPosterDisplayName"),
         "text": text,
+        "created_at": _first_str(src, *_K["fd"]) or _extract_unix_ts(src),
         **_comment_stats(src, item, _comment_replies(item)),
     }
     return {k: v for k, v in summary.items() if v is not None}
@@ -369,6 +382,7 @@ def _reply_lines(entry: Mapping[str, Any], *, depth: int = 1) -> list[str]:
 def _collect_comments(raw_comments: Any) -> tuple[list[dict[str, Any]], list[str]]:
     summaries: list[dict[str, Any]] = []
     lines: list[str] = []
+    used = 2
     if not isinstance(raw_comments, list):
         return summaries, lines
     for entry in raw_comments[:_MAX_MARKDOWN_ITEMS]:
@@ -378,7 +392,12 @@ def _collect_comments(raw_comments: Any) -> tuple[list[dict[str, Any]], list[str
         if summary is None:
             continue
         if len(summaries) < _MAX_METADATA_ITEMS:
-            summaries.append(summary)
+            for cand in (summary, {k: v for k, v in summary.items() if k not in _OPT_TOK}):
+                sz = len(json.dumps(cand, ensure_ascii=False, separators=(",", ":")).encode()) + 1
+                if used + sz <= _MAX_COMMENTS_META_BYTES:
+                    summaries.append(cand)
+                    used += sz
+                    break
         prefix = f"**{summary['author']}**" if "author" in summary else "Comment"
         score_txt = f" ({summary['score']} pts)" if "score" in summary else ""
         lines.append(f"- {prefix}{score_txt}: {summary['text']}")
@@ -411,20 +430,19 @@ def render_comments(
         "## Comments\n\n" + "\n".join(comment_lines) if comment_lines else "No comments returned."
     )
 
-    returned = len(summaries)
-    total = _first_int(payload, "comment_count", "num_comments", "total")
-    if total is None and post is not None:
-        total = _first_int(post, "comment_count", "num_comments", "total")
-    distinct_total = total if total is not None and total > returned else None
+    count = sum(1 for ln in comment_lines if ln.startswith("- "))
+    tk = ("comment_count", "num_comments", "total")
+    total = _first_int(payload, *tk) or (_first_int(post, *tk) if post is not None else None)
+    distinct_total = total if total is not None and total > count else None
     facts = [
         ("Subreddit", _first_str(post, "subreddit") if post else None),
         ("Author", _item_author(post) if post else None),
-        ("Comments Returned", returned),
+        ("Comments Returned", count),
         ("Total Comments", distinct_total),
     ]
     content = _render_sections(title, facts, blocks, title)
     meta: dict[str, Any] = {
-        "comment_count": returned,
+        "comment_count": count,
         "total_comments": distinct_total,
         "post_id": _first_str(post, "id") if post else _first_str(payload, "post_id"),
         "feedback_id": _first_str(payload, "feedback_id"),
@@ -683,38 +701,33 @@ _ITEM_SUBPATHS: Final[dict[str, tuple[tuple[str, ...], ...]]] = {
 def _unwrap_tiktok_item(payload: Mapping[str, Any], dst: dict[str, Any]) -> None:
     if music := _map(payload, "music_info"):
         dst.update(music)
-        if id_str := _first_str(music, "id_str"):
-            dst["id"] = id_str
-        if not dst.get("author") and (own := _first_str(music, "owner_nickname", "owner_handle")):
-            dst["author_name"] = own
+        dst["id"] = _first_str(music, "id_str") or dst.get("id")
+        if not dst.get("author"):
+            dst.setdefault("author_name", _first_str(music, "owner_nickname", "owner_handle"))
     if pinfo := _map(payload, "product_info"):
-        dst.update(pinfo)
-        dst.update(_map(pinfo, "product_base") or {})
-        shop = _map(pinfo, "shop_info") or _map(payload, "shop_info")
-        if shop and (s := _first_str(shop, "name", "shop_name")):
-            dst.setdefault("author_name", s)
+        dst.update({**pinfo, **(_map(pinfo, "product_base") or {})})
+        if shop := _map(pinfo, "shop_info") or _map(payload, "shop_info"):
+            dst.setdefault("author_name", _first_str(shop, "name", "shop_name"))
     if uinfo := _map(payload, "liveRoomUserInfo"):
-        if user := _map(uinfo, "user"):
-            dst.setdefault("author", user)
+        dst.setdefault("author", _map(uinfo, "user") or uinfo)
         dst.update(_map(uinfo, "liveRoom") or {})
     if room := _map(payload, "liveRoom"):
         dst.update(room)
-        rs = _map(room, "liveRoomStats")
-        if rs and (vc := _first_int(rs, "userCount", "viewer_count")) is not None:
-            dst.setdefault("view_count", vc)
+        if rs := _map(room, "liveRoomStats"):
+            dst.setdefault("view_count", _first_int(rs, "userCount", "viewer_count"))
 
 
 def _unwrap_instagram_item(dst: dict[str, Any]) -> None:
     edges = _dig(dst, ("edge_media_to_caption", "edges"))
     e0 = edges[0] if isinstance(edges, list) and edges and isinstance(edges[0], Mapping) else None
-    if e0 and (t := _nested_str(e0, ("node", "text"))):
-        dst.setdefault("caption", t)
-    if (vp := _first_int(dst, "video_play_count")) is not None:
-        dst.setdefault("play_count", vp)
+    if e0 and dst.get("caption") is None:
+        dst["caption"] = _nested_str(e0, ("node", "text"))
+    if dst.get("play_count") is None:
+        dst["play_count"] = _first_int(dst, "video_play_count")
     ig = (("like_count", "edge_media_preview_like"), ("comment_count", "edge_media_to_comment"))
     for k, ek in (*ig, ("comment_count", "edge_media_to_parent_comment")):
-        if (em := _map(dst, ek)) and (cnt := _first_int(em, "count")) is not None:
-            dst.setdefault(k, cnt)
+        if dst.get(k) is None and (em := _map(dst, ek)):
+            dst[k] = _first_int(em, "count")
 
 
 def _unwrap_item(payload: Mapping[str, Any], platform: str) -> dict[str, Any]:
@@ -730,22 +743,23 @@ def _unwrap_item(payload: Mapping[str, Any], platform: str) -> dict[str, Any]:
     elif platform == "tiktok":
         _unwrap_tiktok_item(payload, merged)
     elif platform == "threads" and (tpai := _map(merged, "text_post_app_info")):
-        for k, tk in (("reply_count", "direct_reply_count"), ("share_count", "repost_count")):
-            if (cnt := _first_int(tpai, tk)) is not None:
-                merged.setdefault(k, cnt)
+        if merged.get("reply_count") is None:
+            merged["reply_count"] = _first_int(tpai, "direct_reply_count")
+        if merged.get("share_count") is None:
+            merged["share_count"] = _first_int(tpai, "repost_count")
     return merged
 
 
 def _item_author(src: Mapping[str, Any]) -> str | None:
-    direct = _first_str(src, "author_name", "pageName", "uploader", "reviewer_name")
-    if direct is not None:
+    if direct := _first_str(src, "author_name", "pageName", "uploader", "reviewer_name"):
         return direct
     for key in ("author", "user", "account", "pinner", "owner", "channel", "firstArtist"):
         val = src.get(key)
         if isinstance(val, str) and (txt := clean_public_text(val)):
             return txt
         if isinstance(val, Mapping):
-            if name := _first_str(val, *_AUTHOR_KEYS):
+            name = _first_str(val, *_K["au"])
+            if name:
                 return name
             if (
                 isinstance(items := val.get("items"), list)
@@ -762,7 +776,7 @@ def _item_price(src: Mapping[str, Any]) -> str | None:
     if isinstance(raw, str):
         return clean_public_text(raw)
     if isinstance(raw, Mapping):
-        amt = _first_str(raw, *_PRICE_KEYS)
+        amt = _first_str(raw, *_K["pr"])
         cur = _first_str(raw, "currency")
         if amt and cur and cur not in amt:
             return f"{cur} {amt}"
@@ -770,25 +784,28 @@ def _item_price(src: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _sponsor_row(entry: Any) -> tuple[Any, str] | None:
-    if isinstance(entry, str) and (n := clean_public_text(entry, max_chars=200)):
+def _sponsor_row(e: Any) -> tuple[Any, str] | None:
+    if isinstance(e, str) and (n := clean_public_text(e, max_chars=200)):
         return n, f"- {n}"
-    if not isinstance(entry, Mapping):
+    if not isinstance(e, Mapping):
         return None
-    n = _first_str(entry, "name", "sponsor", "brand", "title", "domain", max_chars=200)
-    r = _first_str(entry, "reason", "description", "summary", "confidence", max_chars=300)
-    u = safe_public_http_url(entry.get("url") or entry.get("website") or entry.get("link"))
+    n = _first_str(e, "name", "sponsor", "brand", "title", "domain", max_chars=200)
+    r = _first_str(e, "reason", "description", "summary", "confidence", max_chars=300)
+    raw = e.get("url") or e.get("website") or e.get("link")
+    s = raw.strip() if isinstance(raw, str) else ""
+    if s and "://" not in s and "." in s and s[0] not in "/." and ":" not in s.split("/", 1)[0]:
+        raw = f"https://{s}"
+    u = safe_public_http_url(raw)
     if not (n or u or r):
         return None
     row = {k: v for k, v in (("name", n), ("url", u), ("reason", r)) if v is not None}
-    tail = (f" ({u})" if n and u else "") + (f" — {r}" if r else "")
-    return row, f"- {n or u or 'Sponsor'}{tail}"
+    return row, f"- {f'{n} ({u})' if n and u else (n or u or 'Sponsor')}{f' — {r}' if r else ''}"
 
 
 def _render_youtube_sponsors(payload: Mapping[str, Any]) -> RenderedDocument:
-    vid = _first_str(payload, "videoId", "video_id", "id")
-    title = _first_str(payload, "title", max_chars=200) or "YouTube Sponsors"
-    det = _map(payload, "sponsorDetection")
+    src, det = {**(_map(payload, "video") or {}), **payload}, _map(payload, "sponsorDetection")
+    vid = _first_str(src, "videoId", "video_id", "id")
+    title = _first_str(src, "title", max_chars=200) or "YouTube Sponsors"
     raw = payload.get("suspectedSponsors") or (det.get("sponsors") if det else None)
     rows = [r for e in (raw[:20] if isinstance(raw, list) else ()) if (r := _sponsor_row(e))]
     sponsors, lines = [r[0] for r in rows], [r[1] for r in rows]
@@ -836,14 +853,13 @@ def render_item(
         "likeCountInt",
         "like_count",
         "likeCount",
-        *_k("digg_count reactionCount reaction_count"),
+        *_K["il"],
         "favorite_count",
-        "favourites_count",
         "score",
         "stargazers_count",
     )
-    comments = _first_int(src, *_CM_KEYS)
-    shares = _first_int(src, *_SHARE_KEYS)
+    comments = _first_int(src, *_K["c"])
+    shares = _first_int(src, *_K["sh"])
     published = _first_str(
         src,
         "created_at_iso",
@@ -872,7 +888,7 @@ def render_item(
         "adArchiveID",
         "creativeId",
         "shortcode",
-        *_k("product_id roomId pk code cid"),
+        *_K["ii"],
     )
     fmt = _first_str(src, "format")
     facts = [
@@ -946,7 +962,7 @@ _COLLECTION_KEYS: Final[tuple[str, ...]] = (
     "lists",
     "curations",
     "trendingPicks",
-    *_k("shorts playlists lives allVideos feed product_reviews activity developers followings"),
+    *_K["cl"],
     "refinements",
     "data",
 )
@@ -954,13 +970,12 @@ _COLLECTION_KEYS: Final[tuple[str, ...]] = (
 
 def _unwrap_feed_entry(item: Mapping[str, Any]) -> dict[str, Any]:
     sub = _map(item, "media") or _map(item, "post")
-    base: Mapping[str, Any] = {**item, **sub} if sub else item
+    base = {**sub, **{k: v for k, v in item.items() if v is not None}} if sub else item
     dst = {**(_map(base, "record") or {}), **base}
     unwrap_twitter_fields(base, dst, "author_name")
     if stats := _map(base, "statistics"):
         for k in ("digg_count", "play_count", "comment_count", "share_count"):
-            if (val := _first_int(stats, k)) is not None:
-                dst.setdefault(k, val)
+            dst.setdefault(k, _first_int(stats, k))
     return dst
 
 
@@ -981,31 +996,29 @@ def _feed_item_url(src: Mapping[str, Any], desc: ScrapeCreatorsRouteDescriptor) 
     return None
 
 
-def _collection_item_summary(
-    item: Mapping[str, Any], descriptor: ScrapeCreatorsRouteDescriptor
-) -> dict[str, Any] | None:
+type _Route = ScrapeCreatorsRouteDescriptor
+
+
+def _collection_item_summary(item: Mapping[str, Any], desc: _Route) -> dict[str, Any] | None:
     item = _unwrap_feed_entry(item)
-    title = _first_str(item, *_FEED_TITLE, max_chars=200)
-    text = (
-        _extract_nested_text(item, max_chars=300)
-        or _first_str(item, *_FEED_TEXT, max_chars=300)
-        or _extract_media_fallback(item)
-    )
-    url = _feed_item_url(item, descriptor)
+    title = _first_str(item, *_K["ft"], max_chars=200)
+    text = _extract_nested_text(item, max_chars=300) or _first_str(item, *_K["fx"], max_chars=300)
+    text = text or _extract_media_fallback(item)
+    url = _feed_item_url(item, desc)
     if title is None and text is None and url is None:
         return None
     summary: dict[str, Any] = {
-        "id": _first_str(item, *_k("rest_id id post_id aweme_id review_id pk cid uid")),
+        "id": _first_str(item, *_K["fi"]),
         "title": title,
         "text": text if text != title else None,
         "url": url,
         "author": _item_author(item),
-        "published_at": _first_str(item, *_FEED_DATE) or _extract_unix_ts(item),
-        "score": _first_int(item, *_FEED_SCORE),
+        "published_at": _first_str(item, *_K["fd"]) or _extract_unix_ts(item),
+        "score": _first_int(item, *_K["fs"]),
         "video_count": _first_int(item, "videoCount", "video_count"),
-        "rating": _first_int(item, "review_rating", "rating"),
-        "comments": _first_int(item, *_CM_KEYS),
-        "shares": _first_int(item, *_SHARE_KEYS),
+        "rating": _first_num(item, "review_rating", "rating"),
+        "comments": _first_int(item, *_K["c"]),
+        "shares": _first_int(item, *_K["sh"]),
     }
     return {k: v for k, v in summary.items() if v is not None}
 
@@ -1018,15 +1031,13 @@ def _first_collection_list(payload: Mapping[str, Any]) -> list[Any]:
     return []
 
 
-def _collect_item_summaries(
-    raw_items: Sequence[Any], descriptor: ScrapeCreatorsRouteDescriptor
-) -> tuple[list[dict[str, Any]], list[str]]:
+def _collect_item_summaries(raw_items: Sequence[Any], desc: _Route) -> tuple[list[Any], list[str]]:
     summaries: list[dict[str, Any]] = []
     lines: list[str] = []
     for entry in raw_items[:_MAX_MARKDOWN_ITEMS]:
         if not isinstance(entry, Mapping):
             continue
-        summary = _collection_item_summary(entry, descriptor)
+        summary = _collection_item_summary(entry, desc)
         if summary is None:
             continue
         if len(summaries) < _MAX_METADATA_ITEMS:
