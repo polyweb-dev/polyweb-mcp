@@ -1313,11 +1313,11 @@ def test_normalizer_renders_link_in_bio_audience_collection_and_items() -> None:
 
 def test_luhn_entity_urls_and_pagination_edge_cases() -> None:
     for url in (
-        "https://www.facebook.com/ads/library/?id=1100573405668438",
-        "https://www.tiktok.com/@synth/video/7722948757733592333",
-        "https://x.com/synth/status/2135014448427565210",
-        "https://truthsocial.com/@synth/posts/117862664949740809",
-        "https://www.pinterest.com/pin/244883298485537233/",
+        "https://www.facebook.com/ads/library/?id=9900000000003030",
+        "https://www.tiktok.com/@synth/video/9900000000000002024",
+        "https://x.com/synth/status/9900000000000001018",
+        "https://truthsocial.com/@synth/posts/990000000000004046",
+        "https://www.pinterest.com/pin/990000000000005050/",
     ):
         assert safe_public_http_url(url) == url
         assert bound_public_metadata({"url": url}) == {"url": url}
@@ -1384,7 +1384,7 @@ def test_comments_render_social_authors_metrics_tokens_and_totals() -> None:
 
     fb = normalize_scrapecreators_fetch_response(
         {
-            "feedback_id": "1100573405668438",
+            "feedback_id": "9900000000003030",
             "comments": [
                 {
                     "id": "fbc1",
@@ -1392,7 +1392,7 @@ def test_comments_render_social_authors_metrics_tokens_and_totals() -> None:
                     "author": {"name": "Synth Reader"},
                     "reaction_count": 7,
                     "reply_count": 2,
-                    "feedback_id": "1100573405668438",
+                    "feedback_id": "9900000000003030",
                     "expansion_token": "fb_exp_tok",
                 }
             ],
@@ -1401,7 +1401,7 @@ def test_comments_render_social_authors_metrics_tokens_and_totals() -> None:
         requested_url="https://www.facebook.com/acme/posts/1",
         fetched_at=FIXED_NOW,
     )
-    assert fb.document.metadata["feedback_id"] == "1100573405668438"
+    assert fb.document.metadata["feedback_id"] == "9900000000003030"
     assert fb.document.metadata["comments"][0]["expansion_token"] == "fb_exp_tok"
     assert fb.document.metadata["comments"][0]["score"] == 7
 
@@ -1421,7 +1421,7 @@ def test_comments_render_social_authors_metrics_tokens_and_totals() -> None:
             ]
         },
         descriptor=ROUTE_BY_ID["tiktok.comments"],
-        requested_url="https://www.tiktok.com/@synth/video/7722948757733592333",
+        requested_url="https://www.tiktok.com/@synth/video/9900000000000002024",
         fetched_at=FIXED_NOW,
     )
     assert tt.document.metadata["comments"][0]["author"] == "Synth TT"
@@ -1605,7 +1605,7 @@ def test_render_top6_social_items_profiles_and_sponsors() -> None:
 
     tw_post = normalize_scrapecreators_fetch_response(
         {
-            "rest_id": "2135014448427565210",
+            "rest_id": "9900000000000001018",
             "legacy": {"full_text": "Truncated..."},
             "note_tweet": {
                 "note_tweet_results": {"result": {"text": "Full long note tweet body."}}
@@ -1613,7 +1613,7 @@ def test_render_top6_social_items_profiles_and_sponsors() -> None:
             "core": {"user_results": {"result": {"core": {"screen_name": "synth_x"}}}},
         },
         descriptor=ROUTE_BY_ID["twitter.post"],
-        requested_url="https://x.com/synth_x/status/2135014448427565210",
+        requested_url="https://x.com/synth_x/status/9900000000000001018",
         fetched_at=FIXED_NOW,
     )
     assert "Full long note tweet body." in tw_post.document.content
@@ -1630,7 +1630,7 @@ def test_render_top6_social_items_profiles_and_sponsors() -> None:
     tt_vid = normalize_scrapecreators_fetch_response(
         {
             "aweme_detail": {
-                "aweme_id": "7722948757733592333",
+                "aweme_id": "9900000000000002024",
                 "desc": "Synth TT",
                 "create_time_utc": "2026-01-02T03:04:05Z",
                 "author": {"nickname": "Creator TT", "unique_id": "creator_tt"},
@@ -1638,7 +1638,7 @@ def test_render_top6_social_items_profiles_and_sponsors() -> None:
             }
         },
         descriptor=ROUTE_BY_ID["tiktok.video"],
-        requested_url="https://www.tiktok.com/@creator_tt/video/7722948757733592333",
+        requested_url="https://www.tiktok.com/@creator_tt/video/9900000000000002024",
         fetched_at=FIXED_NOW,
     )
     assert tt_vid.document.metadata["author"] == "Creator TT"
@@ -1649,17 +1649,17 @@ def test_render_top6_social_items_profiles_and_sponsors() -> None:
         {
             "music_info": {
                 "id": 999,
-                "id_str": "7722948757733592333",
+                "id_str": "9900000000000002024",
                 "title": "Synth Beat",
                 "owner_nickname": "DJ",
             }
         },
         descriptor=ROUTE_BY_ID["tiktok.song"],
-        requested_url="https://www.tiktok.com/music/Synth-Beat-7722948757733592333",
+        requested_url="https://www.tiktok.com/music/Synth-Beat-9900000000000002024",
         fetched_at=FIXED_NOW,
     )
     assert (
-        tt_song.document.metadata["id"] == "7722948757733592333"
+        tt_song.document.metadata["id"] == "9900000000000002024"
         and tt_song.document.metadata["author"] == "DJ"
     )
 
@@ -1856,7 +1856,7 @@ def test_render_collections_envelopes_urls_and_truthsocial_html() -> None:
         {
             "tweets": [
                 {
-                    "rest_id": "2135014448427565210",
+                    "rest_id": "9900000000000001018",
                     "legacy": {"full_text": "Cut..."},
                     "note_tweet": {
                         "note_tweet_results": {"result": {"text": "Full timeline note"}}
@@ -1928,7 +1928,7 @@ def test_render_collections_envelopes_urls_and_truthsocial_html() -> None:
                     {
                         "id": "fbp1",
                         "text": "FB update",
-                        "permalink": "https://www.facebook.com/acme/posts/1100573405668438",
+                        "permalink": "https://www.facebook.com/acme/posts/9900000000003030",
                         "reactionCount": 77,
                         "publishTime": 1700000000,
                         "media": {"url": "https://cdn.example.com/asset.jpg"},
@@ -1941,14 +1941,14 @@ def test_render_collections_envelopes_urls_and_truthsocial_html() -> None:
         )
         fb0 = fb_feed.document.metadata["items"][0]
         assert fb0["score"] == 77 and fb0["published_at"] == "2023-11-14T22:13:20Z"
-        assert fb0["url"] == "https://www.facebook.com/acme/posts/1100573405668438"
+        assert fb0["url"] == "https://www.facebook.com/acme/posts/9900000000003030"
 
     ts = normalize_scrapecreators_fetch_response(
         {
             "posts": [
                 {
-                    "id": "117862664949740809",
-                    "url": "https://truthsocial.com/@synth/posts/117862664949740809",
+                    "id": "990000000000004046",
+                    "url": "https://truthsocial.com/@synth/posts/990000000000004046",
                     "created_at": "2026-03-10T12:00:00Z",
                     "account": {"display_name": "Synth Account"},
                     "content": "<p>STATES</p><p>At<br/>noon</p>",

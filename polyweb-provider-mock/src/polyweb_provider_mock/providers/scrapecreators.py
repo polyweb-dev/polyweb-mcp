@@ -53,11 +53,6 @@ _NO_CACHE_TOKENS: Final = ("cache-miss", "nocache", "uncached")
 _DOWNLOAD_OPS: Final = frozenset({"instagram.post", "tiktok.video", "truthsocial.post"})
 _AI_TRANSCRIPT_OPS: Final = frozenset({"instagram.media.transcript"})
 _DUR_RE: Final = re.compile(r"(?:^|[?&/._-])dur=(\d+)|dur(\d+)s")
-_LUHN_X: Final = "2135014448427565210"
-_LUHN_TT: Final = "7722948757733592333"
-_LUHN_FB: Final = "1100573405668438"
-_LUHN_TS: Final = "117862664949740809"
-_LUHN_PIN: Final = "244883298485537233"
 _ISO_TS: Final = "2026-12-15T10:00:00Z"
 _ERRORS: Final[dict[ErrorKind, tuple[int, str, str]]] = {
     ErrorKind.AUTH_INVALID: (401, "unauthorized", "Invalid or missing API key."),
@@ -131,14 +126,21 @@ def _handle_from(p: Mapping[str, Any], fallback: str = "synth") -> str:
     return (_str(p, "handle") or _str(p, "user_id") or _slug(_str(p, "url"), fallback)).lstrip("@")
 
 
+def _synth_luhn_id(*parts: object, length: int = 18) -> str:
+    body = f"99{str(int(content.hex_id(16, *parts), 16)).zfill(length - 3)[: length - 3]}"
+    tot = sum((d := int(c) * (2 - i % 2)) - 9 * (d > 9) for i, c in enumerate(reversed(body)))
+    return f"{body}{(10 - tot % 10) % 10}"
+
+
 def _x_tweet_obj(
-    handle: str, note: str, *, views: str = "4200", with_source: bool = False
+    handle: str, note: str, *, seed: str, views: str = "4200", with_source: bool = False
 ) -> dict[str, Any]:
-    leg = _obj(id_str=_LUHN_X, full_text=f"Truncated @{handle}...", favorite_count=90)
+    tid = _synth_luhn_id("x", handle, seed, length=19)
+    leg = _obj(id_str=tid, full_text=f"Truncated @{handle}...", favorite_count=90)
     leg.update(created_at="Tue Dec 15 12:00:00 +0000 2026", retweet_count=12, reply_count=4)
     leg.update(quote_count=2, bookmark_count=15)
     usr = _obj(core=_obj(screen_name=handle, name=f"{handle.title()} Official"))
-    out = _obj(rest_id=_LUHN_X, url=f"https://x.com/{handle}/status/{_LUHN_X}", legacy=leg)
+    out = _obj(rest_id=tid, url=f"https://x.com/{handle}/status/{tid}", legacy=leg)
     out.update(views=_obj(count=views, state="EnabledWithCount"))
     out.update(core=_obj(user_results=_obj(result=usr)))
     out["note_tweet"] = _obj(note_tweet_results=_obj(result=_obj(text=note)))
@@ -147,9 +149,10 @@ def _x_tweet_obj(
     return out
 
 
-def _tt_vid_item(handle: str, desc: str) -> dict[str, Any]:
-    it = _obj(aweme_id=_LUHN_TT, id=_LUHN_TT, desc=desc, create_time_utc=_ISO_TS)
-    it.update(url=f"https://www.tiktok.com/@{handle}/video/{_LUHN_TT}")
+def _tt_vid_item(handle: str, desc: str, *, seed: str) -> dict[str, Any]:
+    vid = _synth_luhn_id("tt", handle, seed, length=19)
+    it = _obj(aweme_id=vid, id=vid, desc=desc, create_time_utc=_ISO_TS)
+    it.update(url=f"https://www.tiktok.com/@{handle}/video/{vid}")
     it.update(author=_obj(unique_id=handle, nickname=f"{handle.title()} TT"))
     it.update(statistics=_obj(play_count=15000, digg_count=800, comment_count=20))
     return it
@@ -333,27 +336,24 @@ def _b_linkedin(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         slug, url = _slug(_str(p, "url"), "acme-corp"), _str(p, "url")
         d = _obj(id=hid, name=slug.replace("-", " ").title(), url=url, handle=slug, followers=12400)
         d.update(description=f"Synthetic LinkedIn {slug}.", employeeCount=240, industry="Software")
-        d.update(website=f"https://{slug}.example.com", size="201-500", founded=_obj(year=2019))
+        d.update(website=f"https://{slug}.example.com", size="201-500", founded=2019)
         d.update(headquarters="San Francisco, CA", type="Private", specialties=["Developer Tools"])
         d.update(location=_obj(city="San Francisco", state="CA", country="US"), funding=_obj())
         d.update(logo=_cdn("li", slug, "png"), coverImage=_cdn("li", f"{slug}-c", "png"))
         post = _obj(id="1", url=f"https://www.linkedin.com/posts/{slug}_1", text="Update.")
         post["datePublished"] = "2026-12-10"
         d.update(slogan="Build faster", posts=[post], paginationToken=f"li:{hid}:p2")
-        d.update(similarPages=[_obj(name="PeerCo", headline="Cloud Infra")])
-        d.update(employees=[_obj(fullName="Alex Dev", headline="CTO")])
+        d["similarPages"] = [_obj(name="PeerCo", link="https://www.linkedin.com/company/peerco")]
+        d["employees"] = [_obj(name="Alex Dev", title="CTO", link="https://www.linkedin.com/in/ad")]
         return d
     if kind == "profile":
         slug = _slug(_str(p, "url"), "alex-dev")
         d = _obj(id=hid, name=slug.replace("-", " ").title(), handle=slug, url=_str(p, "url"))
         d.update(headline="Principal Engineer", followers=4200)
-        exp = _obj(title="Principal Engineer", company=_obj(name="SynthCorp"), dates="2023-Now")
-        edu = _obj(school=_obj(name="State Tech"), degree="BS CS")
-        edu["member"] = _obj(startDate=2016, endDate=2020)
-        rp = _obj(text=f"Update by {slug}.", url=f"https://www.linkedin.com/posts/{slug}_1")
-        rp["datePublished"] = "2026-12-10"
-        art = _obj(title="Scaling", url=f"https://www.linkedin.com/pulse/s-{slug}")
-        art["publishedDate"] = "2026-11-20"
+        exp = _obj(name="SynthCorp", location="Austin, TX", member=_obj(startDate=2023))
+        edu = _obj(name="State Tech", member=_obj(startDate=2016, endDate=2020))
+        rp = _obj(title=f"Update by {slug}.", link=f"https://www.linkedin.com/posts/{slug}_1")
+        art = _obj(headline="Scaling Systems", datePublished="2026-11-20T12:00:00Z")
         d.update(experience=[exp], education=[edu], recentPosts=[rp], articles=[art])
         return d
     if kind == "jobs":
@@ -568,7 +568,8 @@ def _b_facebook(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
     s1 = _obj(title="{{product.name}}", body=_obj(text=f"Get {{{{product.name}}}} {t}."))
     s1["cards"] = [c1, _obj(title="Pack", body="Free shipping.")]
     s2 = _obj(title=f"Ad {pg}.2", body=_obj(text=f"Campaign {t}."))
-    for i, aid, snap in ((1, _LUHN_FB, s1), (2, f"ad_{hid[:6]}_{pg}_2", s2)):
+    for i, snap in ((1, s1), (2, s2)):
+        aid = _synth_luhn_id("fb", kind, t, pg, i, length=16)
         ad = _obj(ad_archive_id=aid, collation_count=1, collation_id=f"c_{i}", snapshot=snap)
         ad.update(url=f"https://www.facebook.com/ads/library/?id={aid}")
         ad.update(is_active=True, page_id=f"pg_{hid[:6]}", page_is_deleted=False, currency="USD")
@@ -616,27 +617,28 @@ def _b_fb_item(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
 def _b_creators(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
     hid, p2 = content.hex_id(8, kind, t), _p2(p)
     if kind == "pin_search":
-        pins = []
-        for i, pid, dom in ((1, _LUHN_PIN, "Uploaded by user"), (2, f"{hid}2", "example.com")):
-            pn = _obj(node_id=f"pn_{hid}_{i}", id=pid, title=f"{t.title()} Idea {i}")
-            pn.update(url=f"https://www.pinterest.com/pin/{pid}/", grid_title=f"Idea {i}")
-            pn.update(description=f"Synthetic pin {i}.", is_promoted=False, domain=dom)
-            pn.update(created_at="2026-12-14", images=_obj(orig=_obj(url=_cdn("pin", pid))))
+        pg, pins = (2 if p2 else 1), []
+        for i, dom in ((1, "Uploaded by user"), (2, "example.com")):
+            pid = _synth_luhn_id("pin", t, pg, i, length=18)
+            pn = _obj(node_id=f"pn_{hid}_{pg}_{i}", id=pid, title=f"{t.title()} Idea {pg}.{i}")
+            pn.update(url=f"https://www.pinterest.com/pin/{pid}/", grid_title=f"Idea {pg}.{i}")
+            pn.update(description=f"Synthetic pin {pg}.{i}.", is_promoted=False, domain=dom)
+            img = _cdn("pin", f"thumb-{hid[:6]}-{pg}-{i}")
+            pn.update(created_at="2026-12-14", images=_obj(orig=_obj(url=img)))
             pinner = _obj(username=f"pinner_{i}", fullName=f"Synth Pinner {i}")
             pn.update(board=_obj(name="Design"), pinner=pinner)
             pins.append(pn)
         return _obj(pins=pins, cursor=_cur("pin.search", t, p2))
     if kind == "pin_item":
-        pin = _obj(id="YmFzZTY0", entityId=_LUHN_PIN, url=_str(p, "url"))
-        pin.update(title=f"Synth Pin {hid[:5]}", description=f"Synthetic pin {hid}.")
+        pid = _synth_luhn_id("pini", t, length=18)
+        pin = _obj(entityId=pid, description=f"Synthetic pin {hid}.", url=_str(p, "url"))
         pin.update(
-            pinner=_obj(entityId=f"u_{hid}", username="synth_pinner", fullName="Synth Pinner")
+            pinner=_obj(entityId=f"u_{hid}", username="synth_pinner", fullName="Synth Pinner"),
+            imageSpec_orig=_obj(url=_cdn("pin", hid)),
         )
-        pin.update(imageSpec_orig=_obj(url=_cdn("pin", hid)), board=_obj(name="Synth UI"))
-        pin.update(
-            link="https://synth.example/guide",
-            aggregatedPinData=_obj(aggregatedStats=_obj(saves=240)),
-        )
+        pin.update(id="YmFzZTY0", title=f"Synth Pin {hid[:5]}", board=_obj(name="Synth UI"))
+        pin.update(link="https://synth.example/guide")
+        pin["aggregatedPinData"] = _obj(aggregatedStats=_obj(saves=240))
         return pin
     if kind == "twitch":
         h = _str(p, "handle")
@@ -647,14 +649,14 @@ def _b_creators(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         d.update(isPartner=True, allVideos=[], featuredClips=[], similarStreamers=[])
         return d
     if kind == "spotify":
-        td = {"__typename": "Track", "uri": f"spotify:track:top_{hid}", "name": f"{t.title()}"}
-        td.update(artists=[_obj(profile=_obj(name="Synth Band"))], albumOfTrack=_obj(name="Neon"))
-        td["duration"] = _obj(totalMilliseconds=239700)
+        td = {"__typename": "Track", "id": f"top_{hid}", "uri": f"spotify:track:top_{hid}"}
+        td.update(name=t.title(), artists=[_obj(profile=_obj(name="Synth Band"))])
+        td.update(albumOfTrack=_obj(name="Neon"), duration=_obj(totalMilliseconds=239700))
         d = _obj(albumsV2=[{"id": f"alb_{hid}", "__typename": "Album", "name": t.title()}])
         d.update(artists=[{"id": f"art_{hid}", "__typename": "Artist", "profile": _obj(name=t)}])
         d.update(tracksV2=[{"id": f"trk_{hid}", "__typename": "Track", "name": f"{t} Theme"}])
         d.update(audiobooks=[], chipOrder=[_obj(typeName="TRACK")], episodes=[], genres=[])
-        d.update(playlists=[], podcasts=[], topResultsV2=[_obj(item=_obj(data=td))], users=[])
+        d.update(playlists=[], podcasts=[], topResultsV2=[td], users=[])
         return d
     if kind == "spotify_track":
         tid = _str(p, "id") or _slug(_str(p, "url"), hid)
@@ -699,8 +701,8 @@ def _b_misc(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         d.update(description=f"Synthetic Linktree {slug}.", verticals=["tech"], links=[lnk])
         return d
     if kind == "truthsocial":
-        plain = f"Synthetic Truth Social {hid}."
-        d = _obj(id=_LUHN_TS, url=_str(p, "url"), text=plain, content=f"<p>{plain}</p>")
+        plain, tid = f"Synthetic Truth Social {hid}.", _synth_luhn_id("ts", t, length=18)
+        d = _obj(id=tid, url=_str(p, "url"), text=plain, content=f"<p>{plain}</p>")
         d["account"] = _obj(acct="synth_ts", display_name="Synth Truth")
         if _is_true(p, "download_media"):
             d["downloaded_media_url"] = _cdn("ts", hid, "mp4")
@@ -715,7 +717,9 @@ def _b_misc(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         d.update(privacy=_obj(protected=False), affiliates_highlighted_label=_obj())
         return d
     if kind == "x_tweet":
-        return _x_tweet_obj("synth_x", f"Full synthetic X note tweet {hid}.", with_source=True)
+        m = re.search(r"/([^/]+)/status/", _str(p, "url"))
+        h = m.group(1) if m else "synth_x"
+        return _x_tweet_obj(h, f"Full synthetic X note tweet {hid}.", seed=t, with_source=True)
     return _b_tiktok(kind, p, t, hid, p2)
 
 
@@ -726,7 +730,8 @@ def _b_tiktok(kind: str, p: Mapping[str, Any], t: str, hid: str, p2: bool) -> di
         u = _obj(id=hid, uniqueId=h, nickname=h.title(), verified=True, privateAccount=False)
         return _obj(user=u, stats=st, statsV2={k: str(v) for k, v in st.items()}, itemList=[])
     if kind == "tt_video":
-        aw = _obj(aweme_id=_LUHN_TT, desc=f"Synthetic TikTok {hid}.", create_time_utc=_ISO_TS)
+        vid = _synth_luhn_id("ttv", t, length=19)
+        aw = _obj(aweme_id=vid, desc=f"Synthetic TikTok {hid}.", create_time_utc=_ISO_TS)
         aw.update(author=_obj(unique_id="synth_tt", nickname="Synth TT"))
         aw.update(statistics=_obj(play_count=48000, digg_count=850, comment_count=24))
         tr = "Transcript." if _is_true(p, "get_transcript") else None
@@ -815,7 +820,8 @@ def _b_social_search(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
     if kind == "fb_companies":
         co = _obj(page_id=f"pg_{hid}", name=f"{t.title()} Co", category="Software", likes=5200)
         return _obj(searchResults=[co])
-    post = _x_tweet_obj("synth_x", f"Full synthetic X search note {t}.", views="3200")
+    note = f"Full synthetic X search note {t}."
+    post = _x_tweet_obj("synth_x", note, seed=f"xs:{t}:{p2}", views="3200")
     return _obj(query=_str(p, "query"), posts=[post], cursor=None if p2 else "2")
 
 
@@ -829,7 +835,7 @@ def _b_tt_ext(kind: str, p: Mapping[str, Any], t: str, hid: str, p2: bool) -> di
         return _obj(users=[u], has_more=hm, cursor=c30)
     if kind == "tt_suggest":
         return _obj(suggestions=[_obj(text=f"{t} guide", position=0, language="en", score=0.92)])
-    vid_item = _tt_vid_item("synth_tt", f"Synthetic TikTok {t}")
+    vid_item = _tt_vid_item("synth_tt", f"Synthetic TikTok {t}", seed=f"{kind}:{t}:{p2}")
     if kind == "tt_kw":
         return _obj(search_item_list=[_obj(aweme_info=vid_item)], has_more=hm, cursor=c30)
     if kind == "tt_top":
@@ -903,26 +909,24 @@ def _b_media_search(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
 
 
 def _live_social(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
-    hid, h = content.hex_id(8, "lsoc", kind, t), _handle_from(p, "synth")
-    h6 = hid[:6]
+    h6, h = content.hex_id(6, "lsoc", kind, t), _handle_from(p, "synth")
     if kind == "ig_reels":
-        p2 = _p2(p, "max_id")
-        c = f"RL{h6}{2 if p2 else 1}"
+        # Live audit wraps reels in items[].media + paging_info (OpenAPI example is flat).
+        c = f"RL{h6}{2 if (p2 := _p2(p, 'max_id')) else 1}"
         m = _obj(pk=f"igr_{h6}", code=c, url=f"https://www.instagram.com/reel/{c}/")
         m.update(caption=_obj(text=f"IG reel @{h}."), play_count=14200, like_count=640)
         pi = _obj(max_id=_cur("ig.reels", t, p2), more_available=not p2)
         return _obj(items=[_obj(media=m)], paging_info=pi)
     if kind == "ig_posts":
-        p2 = _p2(p, "next_max_id")
-        c = f"PT{h6}{2 if p2 else 1}"
+        c = f"PT{h6}{2 if (p2 := _p2(p, 'next_max_id')) else 1}"
         it = _obj(pk=f"igp_{h6}", code=c, url=f"https://www.instagram.com/p/{c}/")
         it.update(caption=_obj(text=f"IG post @{h}."), like_count=320, comment_count=14)
         return _obj(items=[it], next_max_id=_cur("ig.posts", t, p2), more_available=not p2)
     if kind == "x_posts":
-        return _obj(tweets=[_x_tweet_obj(h, f"Full synthetic timeline note for @{h}.")])
+        return _obj(tweets=[_x_tweet_obj(h, f"Full synthetic timeline note for @{h}.", seed=t)])
     if kind == "tt_videos":
-        p2 = _p2(p, "max_cursor")
-        it = _tt_vid_item(h, f"TikTok video @{h} p{2 if p2 else 1}")
+        pg = 2 if (p2 := _p2(p, "max_cursor")) else 1
+        it = _tt_vid_item(h, f"TikTok video @{h} p{pg}", seed=f"ttv:{t}:{pg}")
         return _obj(aweme_list=[it], has_more=0 if p2 else 1, max_cursor=_cur("tt.v", t, p2))
     p2 = _p2(p)
     rep = _obj(cid=f"tr_{h6}", text="Agreed.", digg_count=3)
@@ -953,8 +957,9 @@ def _live_yt(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         return _obj(comment_count=42, comments=[cm], continuationToken=tok)
     sp = _obj(name="SynthVPN", website="synthvpn.example/promo", reason="Midroll mention")
     det = _obj(hasSponsor=True, summary="Sponsored segment at 02:00.")
-    vid = _obj(id=f"yv{h6}", title=f"Video {h6}")
-    return _obj(video=vid, suspectedSponsors=[sp], sponsorDetection=det)
+    return _obj(
+        video=_obj(id=f"yv{h6}", title=f"Video {h6}"), suspectedSponsors=[sp], sponsorDetection=det
+    )
 
 
 def _live_fb_rd_li(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
@@ -962,15 +967,17 @@ def _live_fb_rd_li(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
     pg, h6 = (2 if p2 else 1), hid[:6]
     if kind in {"fb_posts", "fb_group_posts"}:
         seg = "groups/acme" if kind == "fb_group_posts" else "acme"
+        pid = _synth_luhn_id("fbp", kind, t, pg, length=16)
         pt = _obj(id=f"fb_{h6}_{pg}", text=f"FB update #{pg}.", publishTime=1797300000)
-        pt.update(permalink=f"https://www.facebook.com/{seg}/posts/{_LUHN_FB}", reactionCount=77)
-        pt.update(commentCount=8, share_count=3, media=_obj(url=_cdn("fb", f"p-{h6}")))
+        pt.update(permalink=f"https://www.facebook.com/{seg}/posts/{pid}", reactionCount=77)
+        pt.update(commentCount=8, share_count=3, media=_obj(url=_cdn("fb", f"p-{h6}-{pg}")))
         return _obj(posts=[pt], cursor=_cur(f"fb.{kind}", t, p2))
     if kind == "fb_comments":
-        cm = _obj(id=f"fc_{h6}", text=f"FB comment #{pg}.", reaction_count=7, created_at=_ISO_TS)
-        cm.update(author=_obj(name="Synth Reader"), reply_count=2, feedback_id=_LUHN_FB)
-        cm["expansion_token"] = f"fbexp:{h6}:p2"
-        return _obj(feedback_id=_LUHN_FB, comments=[cm], cursor=_cur("fb.cm", t, p2))
+        fid = _synth_luhn_id("fbc", t, length=16)
+        cm = _obj(id=f"fc_{h6}_{pg}", text=f"FB comment #{pg}.", reaction_count=7)
+        cm.update(created_at=_ISO_TS, author=_obj(name="Synth Reader"), reply_count=2)
+        cm.update(feedback_id=fid, expansion_token=f"fbexp:{h6}:{pg}")
+        return _obj(feedback_id=fid, comments=[cm], cursor=_cur("fb.cm", t, p2))
     if kind == "rd_profile":
         d = _obj(id=f"t2_{h6}", name=_slug(u, "synth_rd"), url=u, total_karma=2468)
         d.update(created_utc=1797300000, link_karma=None, comment_karma=None)
@@ -981,8 +988,8 @@ def _live_fb_rd_li(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         d.update(text=f"LinkedIn launch {h6}\nSecond line.", datePublished="2026-12-15")
         d.update(likeCount=42, commentCount=2, comments=[cm])
         return d
-    p2 = _p2(p, "page")
-    pg, slug = (2 if p2 else 1), _slug(u.rstrip("/").removesuffix("/posts"), "acme")
+    pg = 2 if (p2 := _p2(p, "page")) else 1
+    slug = _slug(u.rstrip("/").removesuffix("/posts"), "acme")
     pt = _obj(id=f"cp_{h6}_{pg}", url=f"https://www.linkedin.com/posts/{slug}_p{pg}")
     pt.update(datePublished="2026-12-15", text=f"Line one {slug} p{pg}\nLine two details.")
     return _obj(posts=[pt], page=pg, next_page=None if p2 else 2)
@@ -998,34 +1005,37 @@ def _live_micro(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         cm = _obj(pk=f"tc_{h6}", caption=_obj(text="Threads reply."), user=_obj(username="th_rep"))
         return _obj(post=pt, comments=[cm])
     if kind == "th_posts":
-        pt = _obj(pk=f"tp_{h6}", code=f"TP{h6}", url=f"https://www.threads.net/@{h}/post/TP{h6}")
-        pt.update(caption=_obj(text=f"Threads feed @{h}."), user=_obj(username=h), like_count=48)
-        pt["text_post_app_info"] = _obj(direct_reply_count=3, repost_count=2)
-        return _obj(posts=[_obj(post=pt)])
+        pt = _obj(id=f"tp_{h6}", pk=f"tp_{h6}", code=f"TP{h6}", like_count=48, taken_at=1797300000)
+        pt.update(url=f"https://www.threads.net/@{h}/post/TP{h6}", user=_obj(username=h))
+        return _obj(posts=[_obj(**pt, caption=_obj(text=f"Threads feed @{h}."))])
     if kind == "bs_posts":
-        p2 = _p2(p)
-        pt = _obj(uri=f"at://did:plc:{hid}/app.bsky.feed.post/3k{h6}", likeCount=22, replyCount=4)
-        pt.update(repostCount=5, author=_obj(handle=h, displayName=h.split(".")[0].title()))
-        pt["record"] = _obj(text=f"Bluesky feed #{2 if p2 else 1}.", createdAt=_ISO_TS)
-        return _obj(feed=[_obj(post=pt)], cursor=_cur("bsky.posts", t, p2))
+        pg = 2 if (p2 := _p2(p)) else 1
+        pt = _obj(uri=f"at://did:plc:{hid}/app.bsky.feed.post/3k{h6}{pg}", cid=f"bafy{h6}{pg}")
+        pt.update(likeCount=22, replyCount=4, repostCount=5, author=_obj(handle=h))
+        pt["record"] = _obj(text=f"Bluesky feed #{pg}.", createdAt=_ISO_TS)
+        return _obj(feed=[pt], cursor=_cur("bsky.posts", t, p2))
     if kind == "bs_post":
         pt = _obj(uri=f"at://did:plc:{hid}/app.bsky.feed.post/3p{h6}", url=u, likeCount=19)
         pt.update(author=_obj(displayName="Sky Dev", handle="sky.bsky.social"), replyCount=3)
         pt.update(repostCount=5, record=_obj(text=f"Bluesky post {h6}.", createdAt=_ISO_TS))
         rp = _obj(record=_obj(text="Inline reply."), author=_obj(handle="rep.bsky.social"))
         return _obj(post=pt, replies=[_obj(post=rp)])
-    p2, acct = _p2(p, "next_max_id"), _obj(acct=h, display_name=f"{h.title()} Truth")
-    p1 = _obj(id=_LUHN_TS, url=f"https://truthsocial.com/@{h}/posts/{_LUHN_TS}", account=acct)
-    p1.update(created_at=_ISO_TS, favourites_count=30, replies_count=4, reblogs_count=7)
+    pg = 2 if (p2 := _p2(p, "next_max_id")) else 1
+    acct, base_u = (
+        _obj(acct=h, display_name=f"{h.title()} Truth"),
+        f"https://truthsocial.com/@{h}/posts",
+    )
+    tid = _synth_luhn_id("tsp", t, pg, length=18)
+    p1 = _obj(id=tid, url=f"{base_u}/{tid}", account=acct, created_at=_ISO_TS)
+    p1.update(favourites_count=30, replies_count=4, reblogs_count=7)
     p1.update(content="<p>First paragraph.</p><p>Second paragraph.</p>", media_attachments=[])
-    p2i = _obj(id=f"ts_{h6}", url=f"https://truthsocial.com/@{h}/posts/{h6}", account=acct)
+    p2i = _obj(id=f"ts_{h6}_{pg}", url=f"{base_u}/{h6}_{pg}", account=acct)
     p2i.update(content="", media_attachments=[_obj(type="image", description="Chart graphic")])
     return _obj(posts=[p1, p2i], next_max_id=_cur("ts.posts", t, p2))
 
 
 def _live_stream(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
-    hid, h, u = content.hex_id(8, "lst", kind, t), _handle_from(p, "synth"), _str(p, "url")
-    h6 = hid[:6]
+    h6, h, u = content.hex_id(6, "lst", kind, t), _handle_from(p, "synth"), _str(p, "url")
     if kind == "tw_schedule":
         s1 = _obj(id=f"s1_{h6}", startAt="2026-12-20T18:00:00Z", endAt="2026-12-20T20:00:00Z")
         s1.update(title="Code Jam", category=_obj(name="Software"), isCancelled=False)
@@ -1037,17 +1047,19 @@ def _live_stream(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         cl["broadcaster"] = _obj(displayName="SynthPro", login="synthpro")
         return _obj(data=_obj(clip=cl))
     if kind == "tw_videos":
-        p2 = _p2(p)
-        v = _obj(id=f"tv_{h6}", title=f"VOD {h}", viewCount=3200, publishedAt=_ISO_TS)
-        v["url"] = f"https://www.twitch.tv/videos/{int(h6, 16)}"
-        return _obj(allVideos=[v], pageInfo=_obj(hasNextPage=not p2, endCursor=_cur("tw.v", t, p2)))
+        # Live audit returns videos[] + cursor/pageInfo (OpenAPI example pastes profile allVideos).
+        pg = 2 if (p2 := _p2(p)) else 1
+        cur = _cur("tw.v", t, p2)
+        v = _obj(id=f"tv_{h6}_{pg}", title=f"VOD {h} #{pg}", viewCount=3200, publishedAt=_ISO_TS)
+        v["url"] = f"https://www.twitch.tv/videos/{int(h6, 16) + pg}"
+        return _obj(videos=[v], cursor=cur, pageInfo=_obj(hasNextPage=not p2, endCursor=cur))
     if kind == "rm_video":
         d = _obj(id=f"rv_{h6}", title=f"Rumble {h6}", url=u, publishedAt=_ISO_TS)
         d.update(viewCountInt=1400, channel=_obj(name="Synth Rumble"))
         return d
     if kind == "kk_video":
-        v = _obj(id=f"kv_{h6}", session_title=f"Kick VOD {h6}", channel_slug="synthkick")
-        v.update(views=900, url=u)
+        v = _obj(id=f"kv_{h6}", title=f"Kick VOD {h6}", channel_slug="synthkick", view_count=900)
+        v.update(description=f"Synthetic Kick VOD {h6}.", created_at=_ISO_TS, url=u)
         return _obj(video=v)
     if kind == "kk_clip":
         c = _obj(id=f"kc_{h6}", title=f"Kick Clutch {h6}", likes_count=55, views=800)
@@ -1060,24 +1072,24 @@ def _live_stream(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
 
 def _live_sn_gh(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
     hid, h, u = content.hex_id(8, "lsg", kind, t), _handle_from(p, "synthdev"), _str(p, "url")
-    h6, p2 = hid[:6], _p2(p)
-    pg = 2 if p2 else 1
+    h6, pg = hid[:6], 2 if (p2 := _p2(p)) else 1
     if kind == "sn_comments":
         rc = [_obj(reactTypeId=1, reactCount=829), _obj(reactTypeId=2, reactCount=11)]
-        rep = _obj(id=f"sr_{h6}", replyText=f"Spotlight #{pg}!", threadedReplyCount=4)
-        rep.update(replyPosterDisplayName="SynthSnapper", reactCounts=rc)
-        return _obj(replies=[rep], cursor=_cur("sn.cm", t, p2))
+        cm = _obj(replyText=f"Spotlight #{pg}!", replyPosterDisplayName="SynthSnapper")
+        cm.update(replyTimestampMs="1797300000000", threadedReplyCount=4, reactCounts=rc)
+        return _obj(snapId=f"snap_{h6}", comments=[cm], cursor=_cur("sn.cm", t, p2), hasMore=not p2)
     if kind == "sn_spotlight":
         sp = _obj(id=f"sp_{h6}", title=f"Trick Shot {h6}", url=u, viewCount=5400)
         sp.update(uploadDateMs="1797300000000", creator=_obj(personCreator=_obj(name="SnapStar")))
         return _obj(spotlight=sp)
     if kind == "gh_activity":
         det = ["fix synthetic parser", _obj(repository=f"{h}/synth-repo", commits=3)]
-        act = _obj(summary=f"Pushed 3 (p{pg})", details=det)
-        return _obj(activity=[act], cursor=None if p2 else 2)
+        return _obj(
+            activity=[_obj(summary=f"Pushed 3 (p{pg})", details=det)], cursor=None if p2 else 2
+        )
     if kind == "gh_contrib":
-        d1, d2 = _obj(date="2026-12-14", contribution_count=5), _obj(date="2026-12-15")
-        d2["contribution_count"] = 0
+        d1 = _obj(date="2026-12-14", contribution_count=5)
+        d2 = _obj(date="2026-12-15", contribution_count=0)
         return _obj(username=h, contributions=_obj(total_contributions=412, days=[d1, d2]))
     if kind == "gh_repo":
         slug = _slug(u, "synth-repo")
@@ -1090,12 +1102,10 @@ def _live_sn_gh(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
 
 
 def _live_media_a(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
-    hid, aid = content.hex_id(8, "lma", kind, t), _str(p, "id") or _slug(_str(p, "url"), "1")
-    h6 = hid[:6]
+    h6, aid = content.hex_id(6, "lma", kind, t), _str(p, "id") or _slug(_str(p, "url"), "1")
     if kind == "pin_topic":
-        pin = _obj(
-            id=_LUHN_PIN, title=f"Desk {h6}", url=f"https://www.pinterest.com/pin/{_LUHN_PIN}/"
-        )
+        pid = _synth_luhn_id("pint", t, length=18)
+        pin = _obj(id=pid, title=f"Desk {h6}", url=f"https://www.pinterest.com/pin/{pid}/")
         return _obj(
             search_count="12k", pins=[pin], refinements=["minimal desk", _obj(title="desk")]
         )
@@ -1114,33 +1124,38 @@ def _live_media_a(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         d.update(release_date="2026-12-01", tracks=[_obj(name="Track 1", duration_ms=180000)])
         return _obj(data=d)
     d = _obj(id=aid, title="Dawn", artist_name="Synth Composer", album_name="Horizons")
-    d["duration_ms"] = 239700
-    return _obj(data=d)
+    return _obj(data=_obj(**d, duration_ms=239700))
 
 
 def _live_media_b(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
-    hid, u = content.hex_id(8, "lmb", kind, t), _str(p, "url")
-    h6, p2 = hid[:6], _p2(p)
-    h = (_str(p, "handle") or _slug(u.rstrip("/").removesuffix("/tracks"), "synth")).lstrip("@")
+    h6, u, p2 = content.hex_id(6, "lmb", kind, t), _str(p, "url"), _p2(p)
+    pg = 2 if p2 else 1
+    h = (_str(p, "handle") or urlsplit(u).path.strip("/").split("/")[0] or "synth").lstrip("@")
     if kind == "kw_profile":
-        d = _obj(kwai_id=h, user_name=f"{h.title()} Kwai", signature=f"Kwai @{h}.", followers=3400)
+        d = _obj(id=int(h6, 16), eid=f"3x{h6}", handle=h, username=f"{h.title()} Kwai")
+        d.update(bio=f"Kwai @{h}.", url=f"https://www.kwai.com/@{h}", verified=True)
+        d.update(follower_count=3400, following_count=12, like_count=85000, public_post_count=42)
         return _obj(data=d)
-    if kind == "kw_posts":
-        pg = 2 if p2 else 1
-        fd = _obj(id=f"kw_{h6}", caption=f"Kwai #{pg}", url=f"https://www.kwai.com/@{h}/v/{pg}")
-        return _obj(data=_obj(feeds=[fd], cursor=_cur("kw.p", t, p2), has_more=0 if p2 else 1))
-    if kind == "kw_post":
-        return _obj(data=_obj(id=f"kw_{h6}", caption=f"Kwai {h6}", url=u, likes_count=90))
+    if kind in {"kw_posts", "kw_post"}:
+        pt = _obj(id=f"kw_{h6}_{pg}", photo_id=int(h6, 16) + pg, url=u, caption=f"Kwai #{pg} {h6}")
+        pt.update(created_at=_ISO_TS, view_count=1200, like_count=90, comment_count=5)
+        pt["author"] = _obj(handle=h, username=f"{h.title()} Kwai")
+        if kind == "kw_post":
+            return _obj(data=pt)
+        pt["url"] = f"https://www.kwai.com/@{h}/photo/{h6}{pg}"
+        return _obj(data=_obj(posts=[pt], albums=[], cursor=_cur("kw.p", t, p2), has_more=not p2))
     if kind == "linkme":
         sl = _slug(u, "synthcreator")
-        wk = _obj(title="Work", linkValue=f"https://{sl}.example.com/w")
+        b = f"https://{sl}.example.com"
         wl = [
-            _obj(title="Social", links=[wk]),
-            _obj(title="Blog", linkValue=f"https://{sl}.example.com/b"),
+            _obj(title="Social", links=[_obj(title="Work", linkValue=f"{b}/w")]),
+            _obj(title="Blog", links=[_obj(title="Blog", linkValue=f"{b}/b")]),
         ]
-        il = [_obj(title="Email", linkValue="private-synth@example.invalid")]
-        pr = _obj(username=sl, bio=f"Linkme @{sl}.")
-        return _obj(profile=pr, webLinks=wl, infoLinks=il)
+        il = [
+            _obj(title="Email", links=[_obj(linkValue="private-synth@example.invalid")]),
+            _obj(title="Phone", links=[_obj(linkValue="+1-555-0199")]),
+        ]
+        return _obj(profile=_obj(username=sl, bio=f"Linkme @{sl}.", webLinks=wl, infoLinks=il))
     if kind == "sc_track":
         d = _obj(id=f"sc_{h6}", title=f"Beat {_slug(u, 'beat')}", url=u, likes_count=88)
         d.update(playback_count=4321, user=_obj(username="synthdj"))
@@ -1149,7 +1164,6 @@ def _live_media_b(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         d = _obj(id=f"sa_{h6}", username=h, full_name=f"{h.title()} DJ", likes_count=210)
         d.update(track_count=14, followers_count=6400)
         return d
-    pg = 2 if p2 else 1
     trk = _obj(id=f"st_{h6}", title=f"Loop #{pg}", url=f"https://soundcloud.com/{h}/l{pg}")
     trk.update(likes_count=33, playback_count=1500)
     return _obj(tracks=[trk], cursor=_cur("sc.t", t, p2))
@@ -1277,12 +1291,12 @@ _RAW_ROUTES: Final[tuple[str, ...]] = (
     "GET /v1/linkedin/company/posts|url||0|posts|live_fb_rd_li:li_company_posts",
     "GET /v1/twitch/user/schedule|handle||0|channel|live_stream:tw_schedule",
     "GET /v1/twitch/clip|url||1|data|live_stream:tw_clip",
-    "GET /v1/twitch/user/videos|handle||0|allVideos|live_stream:tw_videos",
+    "GET /v1/twitch/user/videos|handle||0|videos|live_stream:tw_videos",
     "GET /v1/rumble/video|url||0|title|live_stream:rm_video",
     "GET /v1/kick/video|url||0|video|live_stream:kk_video",
     "GET /v1/kick/clip|url||0|clip|live_stream:kk_clip",
     "GET /v1/kick/livestream|url||0|channel|live_stream:kk_live",
-    "GET /v1/snapchat/spotlight/comments|url||0|replies|live_sn_gh:sn_comments",
+    "GET /v1/snapchat/spotlight/comments|url||0|comments|live_sn_gh:sn_comments",
     "GET /v1/snapchat/spotlight|url||0|spotlight|live_sn_gh:sn_spotlight",
     "GET /v1/github/user/activity||url,handle|0|activity|live_sn_gh:gh_activity",
     "GET /v1/github/user/contributions||url,handle|0|contributions|live_sn_gh:gh_contrib",

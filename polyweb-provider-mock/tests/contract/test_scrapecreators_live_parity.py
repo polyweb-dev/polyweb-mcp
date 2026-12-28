@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -15,6 +16,7 @@ from polyweb.adapters._scrapecreators_fetch_normalize import normalize_scrapecre
 from polyweb.adapters._scrapecreators_search_normalize import (
     normalize_scrapecreators_search_response,
 )
+from polyweb.infrastructure.cache_scrubber import _passes_luhn, detect_sensitive_url
 from polyweb.models.contracts import FetchRequest
 from polyweb.models.scrapecreators.inventory import ROUTE_BY_ID
 
@@ -23,13 +25,34 @@ from polyweb_provider_mock.store import MockStore
 _HOST = {"Host": "api.scrapecreators.com"}
 _NOW = datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
 _PROJ = UUID("00000000-0000-4000-8000-000000000001")
-_X, _TT, _FB = "2135014448427565210", "7722948757733592333", "1100573405668438"
-_TS, _PIN = "117862664949740809", "244883298485537233"
+_SYNTH_X = "9900000000000001018"
+_SYNTH_TT = "9900000000000002024"
+_SYNTH_PIN = "990000000000005050"
+_URL_RE = re.compile(r"https?://[^\s'\"<>`]+")
 
 
 def _hdr(store: MockStore) -> dict[str, str]:
     key = next(k.key for k in store.keys("scrapecreators") if k.label == "team-a-primary")
     return {**_HOST, "x-api-key": key}
+
+
+def _assert_synth_luhn(val: Any, length: int) -> str:
+    assert isinstance(val, str) and len(val) == length and val.startswith("99") and val.isdigit()
+    assert _passes_luhn(val), f"expected Luhn-passing synthetic ID, got {val!r}"
+    return val
+
+
+def _assert_no_flagged_urls(payload: Any, label: str) -> None:
+    stack: list[Any] = [payload]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+        elif isinstance(cur, str) and "http" in cur:
+            for url in _URL_RE.findall(cur):
+                assert detect_sensitive_url(url) is None, f"{label}: flagged URL {url!r}"
 
 
 def _row(spec: str) -> tuple[str, str | None, tuple[str, ...], dict[str, Any]]:
@@ -46,18 +69,18 @@ _FETCH_ROWS: tuple[str, ...] = (
         '{"likes":321,"views":9000,"comments":18,"author":"Synth IG"}'
     ),
     'www.instagram.com/synth/||@synth|{"posts_count":88,"followers":15400}',
-    f"x.com/synth|posts|Full synthetic timeline note;;{_X}|",
+    "x.com/synth|posts|Full synthetic timeline note;;x.com/synth/status/99|",
     (
-        f"x.com/synth_x/status/{_X}||Full synthetic X note tweet|"
-        f'{{"id":"{_X}","author":"synth_x","views":4200}}'
+        f"x.com/synth_x/status/{_SYNTH_X}||Full synthetic X note tweet|"
+        '{"author":"synth_x","views":4200}'
     ),
-    f"www.tiktok.com/@synth|videos|{_TT}|",
+    "www.tiktok.com/@synth|videos|tiktok.com/@synth/video/99|",
     (
-        f"www.tiktok.com/@synth/video/{_TT}||Synthetic TikTok|"
-        f'{{"id":"{_TT}","author":"Synth TT","likes":850}}'
+        f"www.tiktok.com/@synth/video/{_SYNTH_TT}||Synthetic TikTok|"
+        '{"author":"Synth TT","likes":850}'
     ),
     (
-        f"www.tiktok.com/@synth/video/{_TT}|comments|**Synth TT**;;**Synth Reply**|"
+        f"www.tiktok.com/@synth/video/{_SYNTH_TT}|comments|**Synth TT**;;**Synth Reply**|"
         '{"comment_count":1}'
     ),
     'www.youtube.com/@GoogleDev||- **Handle:** @GoogleDev|{"handle":"GoogleDev"}',
@@ -72,9 +95,9 @@ _FETCH_ROWS: tuple[str, ...] = (
         "www.youtube.com/watch?v=SYNTH01|sponsors|SynthVPN (https://synthvpn.example/promo)|"
         '{"has_sponsor":true,"sponsor_count":1}'
     ),
-    f"www.facebook.com/acme|posts|facebook.com/acme/posts/{_FB}|",
-    f"www.facebook.com/groups/acme|group_posts|facebook.com/groups/acme/posts/{_FB}|",
-    f'www.facebook.com/acme/posts/1|comments|**Synth Reader**|{{"feedback_id":"{_FB}"}}',
+    "www.facebook.com/acme|posts|facebook.com/acme/posts/99|",
+    "www.facebook.com/groups/acme|group_posts|facebook.com/groups/acme/posts/99|",
+    "www.facebook.com/acme/posts/1|comments|**Synth Reader**|",
     'www.reddit.com/r/python/comments/abc/x/||Synthetic python|{"subreddit":"python"}',
     (
         "www.reddit.com/r/python/comments/abc/x/|comments|  - **u_reply_1** (4 pts):|"
@@ -83,28 +106,38 @@ _FETCH_ROWS: tuple[str, ...] = (
     'www.reddit.com/user/synth_rd||Total Karma:** 2468|{"total_karma":2468}',
     'www.threads.net/@synth/post/TH1||Threads post;;**th_rep**|{"comments":6,"shares":4}',
     "www.threads.net/@synth|posts|Threads feed @synth|",
-    "bsky.app/profile/synth.bsky.social|posts|bsky.app/profile/synth.bsky.social/post/3k|",
+    (
+        "bsky.app/profile/synth.bsky.social|posts|"
+        "Bluesky feed #1.;;bsky.app/profile/synth.bsky.social/post/3k|"
+    ),
     (
         "bsky.app/profile/sky.bsky.social/post/3p1||Bluesky post;;"
         '**rep.bsky.social**: Inline reply.|{"shares":5}'
     ),
-    f"truthsocial.com/@synth|posts|First paragraph. Second paragraph.;;Chart graphic;;{_TS}|",
     (
-        "www.linkedin.com/in/synth-dev||## Experience;;## Education;;2016 - 2020;;"
-        '## Recent Posts;;## Articles|{"handle":"synth-dev"}'
+        "truthsocial.com/@synth|posts|"
+        "First paragraph. Second paragraph.;;Chart graphic;;truthsocial.com/@synth/posts/99|"
+    ),
+    (
+        "www.linkedin.com/in/synth-dev||## Experience;;- SynthCorp (2023);;"
+        "## Education;;- State Tech (2016 - 2020);;## Recent Posts;;Update by synth-dev.;;"
+        '## Articles;;Scaling Systems (2026-11-20T12:00:00Z)|{"handle":"synth-dev"}'
     ),
     "www.linkedin.com/posts/synth_1||Second line.;;**Jane Synth** (7 pts · 2026-12-15): Great!|",
     "www.linkedin.com/company/acme/posts/|company_posts|Line one acme p1 Line two;;2026-12-15|",
     (
-        "www.linkedin.com/company/acme||PeerCo (Cloud Infra);;Alex Dev (CTO)|"
+        "www.linkedin.com/company/acme||- PeerCo;;Alex Dev (CTO)|"
         '{"employee_count":240,"company_size":"201-500","founded":"2019",'
         '"company_type":"Private","slogan":"Build faster"}'
     ),
     "www.twitch.tv/synth/schedule|schedule|Code Jam [Software];;[Cancelled];;[Just Chatting]|",
     'clips.twitch.tv/BossClear||Boss Clear|{"author":"SynthPro","views":9876}',
-    "www.twitch.tv/synth/videos|videos|VOD synth|",
+    "www.twitch.tv/synth/videos|videos|VOD synth #1|",
     'rumble.com/v1-synth.html||Rumble|{"published_at":"2026-12-15T10:00:00Z"}',
-    'kick.com/synthkick/videos/kv1||Kick VOD|{"author":"synthkick","views":900}',
+    (
+        "kick.com/synthkick/videos/kv1||Kick VOD|"
+        '{"author":"synthkick","views":900,"published_at":"2026-12-15T10:00:00Z"}'
+    ),
     'kick.com/synthkick/clips/kc1||Kick Clutch|{"author":"synthkick","likes":55}',
     'kick.com/synthlive|live|Rank synthlive|{"is_live":true,"status":"Live","category":"Chess"}',
     (
@@ -127,10 +160,10 @@ _FETCH_ROWS: tuple[str, ...] = (
     ),
     'github.com/synth/poly-synth||Python|{"likes":320,"forks":45,"language":"Python"}',
     "github.com/synth?tab=repositories|repositories|Python · 120 stars · 15 forks|",
-    f'www.pinterest.com/pin/{_PIN}/||Synth UI|{{"id":"{_PIN}","saves":240,"board":"Synth UI"}}',
+    f'www.pinterest.com/pin/{_SYNTH_PIN}/||Synth UI|{{"saves":240,"board":"Synth UI"}}',
     (
-        f"www.pinterest.com/ideas/desk/123/||Search Count:** 12k;;## Pins;;## Refinements;;{_PIN}|"
-        '{"search_count":"12k"}'
+        "www.pinterest.com/ideas/desk/123/||"
+        'Search Count:** 12k;;## Pins;;## Refinements;;pinterest.com/pin/99|{"search_count":"12k"}'
     ),
     (
         "open.spotify.com/artist/a1||Synthetic electronic duo.;;"
@@ -140,9 +173,15 @@ _FETCH_ROWS: tuple[str, ...] = (
     "music.apple.com/us/artist/synth/1||Ambient.;;Dawn (4:00);;Horizons|",
     'music.apple.com/us/album/horizons/1||Pads.;;Track 1 (3:00)|{"author":"Synth Composer"}',
     'music.apple.com/us/song/dawn/2||Duration:** 4:00|{"duration_ms":239700}',
-    'www.kwai.com/@kw_synth||Kw_Synth Kwai|{"handle":"kw_synth"}',
-    "www.kwai.com/@kw_synth|posts|Kwai #1|",
-    'www.kwai.com/@kw_synth/video/k1||Kwai|{"likes":90}',
+    (
+        "www.kwai.com/@kw_synth||Kwai @kw_synth.|"
+        '{"handle":"kw_synth","followers":3400,"likes":85000,"verified":true}'
+    ),
+    "www.kwai.com/@kw_synth|posts|Kwai #1;;Kw_Synth Kwai|",
+    (
+        "www.kwai.com/@kw_synth/video/k1||Kwai|"
+        '{"likes":90,"views":1200,"comments":5,"author":"Kw_Synth Kwai"}'
+    ),
     (
         "link.me/synthcreator||[Work](https://synthcreator.example.com/w);;"
         '[Blog](https://synthcreator.example.com/b)|{"username":"synthcreator","link_count":2}'
@@ -156,6 +195,51 @@ _FETCH_ROWS: tuple[str, ...] = (
     "soundcloud.com/synthdj/tracks|artist_tracks|1,500 plays|",
 )
 _FETCH_CASES = tuple(_row(r) for r in _FETCH_ROWS)
+
+
+def _assert_real_wire_shape(rid: str, b1: dict[str, Any], norm: Any) -> None:
+    meta = norm.document.metadata
+    if rid == "youtube.channel":
+        assert b1["handle"].startswith("@") and "@@" not in norm.document.content
+    elif rid == "linkme.link_in_bio":
+        assert "webLinks" not in b1 and "infoLinks" not in b1
+        assert b1["profile"]["webLinks"] and b1["profile"]["infoLinks"]
+        blob = norm.document.content + json.dumps(meta)
+        assert "private-synth@example.invalid" not in blob and "+1-555-0199" not in blob
+        assert "infolinks" not in blob.lower()
+    elif rid == "kwai.profile":
+        assert "handle" in b1["data"] and "kwai_id" not in b1["data"]
+    elif rid == "kwai.posts":
+        assert "posts" in b1["data"] and "feeds" not in b1["data"]
+        assert b1["data"]["has_more"] is True and meta["items"][0]["score"] == 90
+    elif rid == "kwai.post":
+        assert "like_count" in b1["data"] and "likes_count" not in b1["data"]
+    elif rid == "snapchat.comments":
+        assert "comments" in b1 and "replies" not in b1 and b1["hasMore"] is True
+        assert meta["comments"][0]["score"] == 840
+    elif rid == "bluesky.posts":
+        assert "post" not in b1["feed"][0] and "record" in b1["feed"][0]
+        assert meta["items"][0]["score"] == 22
+    elif rid == "threads.posts":
+        assert "post" not in b1["posts"][0] and "caption" in b1["posts"][0]
+        assert meta["items"][0]["score"] == 48 and meta["items"][0]["author"] == "synth"
+    elif rid == "linkedin.profile":
+        assert "title" not in b1["experience"][0] and "company" not in b1["experience"][0]
+        assert "headline" in b1["articles"][0] and "datePublished" in b1["articles"][0]
+        assert meta["experience"] == [{"company": "SynthCorp", "dates": "2023"}]
+    elif rid == "linkedin.company":
+        assert type(b1["founded"]) is int
+        assert "name" in b1["employees"][0] and "title" in b1["employees"][0]
+        assert "fullName" not in b1["employees"][0]
+    elif rid == "kick.video":
+        assert "title" in b1["video"] and "view_count" in b1["video"]
+        assert "session_title" not in b1["video"]
+    elif rid in {"twitter.post", "tiktok.video"}:
+        _assert_synth_luhn(meta["id"], 19)
+    elif rid == "pinterest.pin":
+        _assert_synth_luhn(meta["id"], 18)
+    elif rid == "facebook.comments":
+        _assert_synth_luhn(meta["feedback_id"], 16)
 
 
 @pytest.mark.parametrize(
@@ -181,6 +265,7 @@ async def test_fetch_live_parity_and_normalizer_replay(
     r1 = await client.request(wire.method, desc.path, params=dict(wire.query_params), headers=hdr)
     assert r1.status_code == 200, f"{desc.route_id}: {r1.text}"
     b1 = r1.json()
+    _assert_no_flagged_urls(b1, desc.route_id)
     norm = normalize_scrapecreators_fetch_response(
         b1, descriptor=desc, requested_url=url, fetched_at=_NOW
     )
@@ -189,19 +274,20 @@ async def test_fetch_live_parity_and_normalizer_replay(
         assert snippet in norm.document.content, f"{desc.route_id}: missing {snippet!r}"
     for key, val in meta_checks.items():
         assert norm.document.metadata.get(key) == val, f"{desc.route_id}.{key}"
-    if desc.route_id == "youtube.channel":
-        assert b1["handle"].startswith("@") and "@@" not in norm.document.content
-    if desc.route_id == "linkme.link_in_bio":
-        blob = norm.document.content + json.dumps(norm.document.metadata)
-        assert "private-synth@example.invalid" not in blob and "infolinks" not in blob.lower()
+    _assert_real_wire_shape(desc.route_id, b1, norm)
     if desc.route_id == "twitch.videos":
+        assert "videos" in b1 and "allVideos" not in b1 and b1["cursor"]
         assert b1["pageInfo"]["hasNextPage"] is True and b1["pageInfo"]["endCursor"]
         r2 = await client.get(
             desc.path,
             params={**dict(wire.query_params), "cursor": b1["pageInfo"]["endCursor"]},
             headers=hdr,
         )
-        assert r2.status_code == 200 and r2.json()["pageInfo"]["hasNextPage"] is False
+        b2 = r2.json()
+        _assert_no_flagged_urls(b2, f"{desc.route_id}:p2")
+        assert r2.status_code == 200 and b2["cursor"] is None
+        assert b2["pageInfo"]["hasNextPage"] is False
+        assert b2["videos"][0]["id"] != b1["videos"][0]["id"]
     if desc.cursor is not None:
         assert norm.next_cursor is not None, f"{desc.route_id}: missing page-1 next_cursor"
         cur_opt = (
@@ -221,13 +307,30 @@ async def test_fetch_live_parity_and_normalizer_replay(
         )
         assert r2.status_code == 200
         b2 = r2.json()
+        _assert_no_flagged_urls(b2, f"{desc.route_id}:p2")
         if desc.route_id in {"tiktok.videos", "tiktok.comments"}:
             assert b1["has_more"] == 1 and type(b1["has_more"]) is int
             assert b2["has_more"] == 0 and type(b2["has_more"]) is int
+        elif desc.route_id == "kwai.posts":
+            assert b2["data"]["has_more"] is False
+        elif desc.route_id == "snapchat.comments":
+            assert b2["hasMore"] is False
         norm2 = normalize_scrapecreators_fetch_response(
             b2, descriptor=desc, requested_url=url, fetched_at=_NOW
         )
         assert norm2.next_cursor is None, f"{desc.route_id}: page-2 should terminate"
+        if desc.route_id in {
+            "tiktok.videos",
+            "facebook.posts",
+            "facebook.group_posts",
+            "truthsocial.posts",
+            "bluesky.posts",
+            "kwai.posts",
+        }:
+            assert (
+                norm.document.metadata["items"][0]["url"]
+                != (norm2.document.metadata["items"][0]["url"])
+            )
 
 
 async def test_search_live_parity_luhn_ids_placeholders_and_reddit_sentinel(
@@ -239,17 +342,19 @@ async def test_search_live_parity_luhn_ids_placeholders_and_reddit_sentinel(
             "twitter.search.posts",
             "/v1/twitter/search/posts",
             {"query": "polyweb"},
-            _X,
+            "x.com/synth_x/status/99",
             "synth_x",
             "Full synthetic X search note",
+            19,
         ),
         (
             "tiktok.search.keyword",
             "/v1/tiktok/search/keyword",
             {"query": "coffee"},
-            _TT,
+            "tiktok.com/@synth_tt/video/99",
             "synth_tt",
             "Synthetic TikTok",
+            19,
         ),
         (
             "tiktok.search.users",
@@ -258,14 +363,16 @@ async def test_search_live_parity_luhn_ids_placeholders_and_reddit_sentinel(
             "tiktok.com/@tt_",
             None,
             "Verified Creator",
+            None,
         ),
         (
             "facebook.search.ad_library",
             "/v1/facebook/adLibrary/search/ads",
             {"query": "acme"},
-            _FB,
+            "facebook.com/ads/library/?id=99",
             "Acme Advertiser 1",
             "Save 20%.",
+            16,
         ),
         (
             "reddit.search.subreddit",
@@ -274,14 +381,16 @@ async def test_search_live_parity_luhn_ids_placeholders_and_reddit_sentinel(
             "reddit.com/r/python/",
             "dev_1",
             "Body",
+            None,
         ),
         (
             "pinterest.search.search",
             "/v1/pinterest/search",
             {"query": "desk"},
-            _PIN,
+            "pinterest.com/pin/99",
             "Synth Pinner 1",
             "Synthetic pin",
+            18,
         ),
         (
             "spotify.search.search",
@@ -290,18 +399,22 @@ async def test_search_live_parity_luhn_ids_placeholders_and_reddit_sentinel(
             "open.spotify.com/track/top_",
             "Synth Band",
             "Synth Band · Neon · 4:00",
+            None,
         ),
     )
-    for rid, path, params, url_part, exp_author, exp_snip in checks:
+    for rid, path, params, url_part, exp_author, exp_snip, luhn_len in checks:
         r1 = await client.get(path, params=params, headers=hdr)
         assert r1.status_code == 200, f"{rid}: {r1.text}"
         b1 = r1.json()
+        _assert_no_flagged_urls(b1, rid)
         norm = normalize_scrapecreators_search_response(
             b1, descriptor=ROUTE_BY_ID[rid], query=params["query"], now=_NOW
         )
         assert norm.parse_errors == (), f"{rid}: {norm.parse_errors}"
         assert norm.results and url_part in str(norm.results[0].url)
         assert exp_snip in norm.results[0].snippet
+        if luhn_len is not None:
+            _assert_synth_luhn(norm.results[0].metadata.get("id"), luhn_len)
         if exp_author is not None:
             assert norm.results[0].metadata.get("author") == exp_author
         if rid == "facebook.search.ad_library":
@@ -311,16 +424,63 @@ async def test_search_live_parity_luhn_ids_placeholders_and_reddit_sentinel(
             assert norm.results[0].source == "Synth Pinner 1"
         if rid == "reddit.search.subreddit":
             assert norm.results[0].source == "r/python"
-        if rid in {"tiktok.search.keyword", "tiktok.search.users"}:
-            assert b1["has_more"] == 1 and type(b1["has_more"]) is int
-            assert norm.next_cursor is not None
+        if rid == "spotify.search.search":
+            assert "item" not in b1["topResultsV2"][0]
+            assert b1["topResultsV2"][0]["__typename"] == "Track"
+        if norm.next_cursor is not None:
             r2 = await client.get(path, params={**params, "cursor": norm.next_cursor}, headers=hdr)
             b2 = r2.json()
-            assert b2["has_more"] == 0 and type(b2["has_more"]) is int
+            _assert_no_flagged_urls(b2, f"{rid}:p2")
+            if rid in {"tiktok.search.keyword", "tiktok.search.users"}:
+                assert b1["has_more"] == 1 and type(b1["has_more"]) is int
+                assert b2["has_more"] == 0 and type(b2["has_more"]) is int
             norm2 = normalize_scrapecreators_search_response(
                 b2, descriptor=ROUTE_BY_ID[rid], query=params["query"], now=_NOW
             )
             assert norm2.next_cursor is None
+            if luhn_len is not None:
+                id1 = _assert_synth_luhn(norm.results[0].metadata.get("id"), luhn_len)
+                id2 = _assert_synth_luhn(norm2.results[0].metadata.get("id"), luhn_len)
+                assert id1 != id2, f"{rid}: page 1 and page 2 returned duplicate ID {id1}"
+
+    # Distinct requests produce distinct synthetic Luhn-passing IDs (B1 + N1)
+    for path, p_a, p_b, id_fn, length in (
+        (
+            "/v1/twitter/tweet",
+            {"url": "https://x.com/alice/status/1111"},
+            {"url": "https://x.com/bob/status/2222"},
+            lambda b: b["rest_id"],
+            19,
+        ),
+        (
+            "/v2/tiktok/video",
+            {"url": "https://www.tiktok.com/@alice/video/1111"},
+            {"url": "https://www.tiktok.com/@bob/video/2222"},
+            lambda b: b["aweme_detail"]["aweme_id"],
+            19,
+        ),
+        (
+            "/v1/pinterest/pin",
+            {"url": "https://www.pinterest.com/pin/1111/"},
+            {"url": "https://www.pinterest.com/pin/2222/"},
+            lambda b: b["entityId"],
+            18,
+        ),
+        (
+            "/v1/truthsocial/post",
+            {"url": "https://truthsocial.com/@alice/posts/1111"},
+            {"url": "https://truthsocial.com/@bob/posts/2222"},
+            lambda b: b["id"],
+            18,
+        ),
+    ):
+        ra = await client.get(path, params=p_a, headers=hdr)
+        rb = await client.get(path, params=p_b, headers=hdr)
+        assert ra.status_code == 200 and rb.status_code == 200
+        ba, bb = ra.json(), rb.json()
+        _assert_no_flagged_urls(ba, path)
+        _assert_no_flagged_urls(bb, path)
+        assert _assert_synth_luhn(id_fn(ba), length) != _assert_synth_luhn(id_fn(bb), length)
 
     for url, code in (
         ("https://www.reddit.com/r/python/comments/abc/x", 200),
