@@ -1809,3 +1809,273 @@ def test_twitter_search_note_tweet_and_luhn_platform_urls_preserved() -> None:
     assert [str(r.url) for r in tt.results] == [
         "https://www.tiktok.com/@synth/video/7722948757733592333"
     ]
+
+
+def test_search_remaining_renderers_reddit_pinterest_spotify() -> None:
+    # Reddit subreddit search: metadata.author uses real post author, never "r/<subreddit>"
+    rd = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "posts": [
+                {
+                    "id": "p1",
+                    "subreddit": "python",
+                    "author": "synth_poster",
+                    "title": "Async tips",
+                    "url": "https://www.reddit.com/r/python/comments/p1/async_tips/",
+                },
+                {
+                    "id": "p2",
+                    "subreddit": "python",
+                    "author": {"name": "dict_author"},
+                    "title": "Dict author",
+                    "url": "https://www.reddit.com/r/python/comments/p2/dict/",
+                },
+                {
+                    "id": "p3",
+                    "subreddit": "python",
+                    "title": "No author",
+                    "url": "https://www.reddit.com/r/python/comments/p3/no_author/",
+                },
+            ],
+        },
+        descriptor=ROUTE_BY_ID["reddit.search.subreddit"],
+        query="async",
+        now=FIXED_NOW,
+    )
+    assert rd.results[0].source == "r/python"
+    assert rd.results[0].metadata["author"] == "synth_poster"
+    assert rd.results[1].metadata["author"] == "dict_author"
+    assert rd.results[2].metadata.get("author") is None
+
+    # Pinterest search: real pinner beats generic "Uploaded by user"
+    pin = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "pins": [
+                {
+                    "id": "101",
+                    "url": "https://www.pinterest.com/pin/101/",
+                    "title": "Desk Idea",
+                    "domain": "Uploaded by user",
+                    "pinner": {"username": "synth_pin", "fullName": "Synth Pinner"},
+                },
+                {
+                    "id": "102",
+                    "url": "https://www.pinterest.com/pin/102/",
+                    "title": "Bare Upload",
+                    "domain": "Uploaded by user",
+                },
+            ],
+        },
+        descriptor=ROUTE_BY_ID["pinterest.search.search"],
+        query="desk",
+        now=FIXED_NOW,
+    )
+    assert pin.results[0].source == "Synth Pinner"
+    assert pin.results[1].source == "pinterest"
+
+    # Spotify search: topResultsV2 prioritized + artists/albums/playlists/tracks snippets
+    sp = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "topResultsV2": [
+                {
+                    "item": {
+                        "data": {
+                            "__typename": "Track",
+                            "uri": "spotify:track:top1",
+                            "name": "Top Track",
+                            "artists": [{"profile": {"name": "Synth Band"}}],
+                            "albumOfTrack": {"name": "Neon Album"},
+                            "duration": {"totalMilliseconds": 195000},
+                        }
+                    }
+                }
+            ],
+            "tracksV2": [
+                {"id": "top1", "__typename": "Track", "name": "Top Track"},
+            ],
+            "albumsV2": [
+                {
+                    "data": {
+                        "__typename": "Album",
+                        "uri": "spotify:album:alb1",
+                        "name": "Neon Album",
+                        "artists": {"items": [{"profile": {"name": "Album Act"}}]},
+                        "date": {"year": 2025},
+                    }
+                }
+            ],
+            "playlists": [
+                {
+                    "data": {
+                        "__typename": "Playlist",
+                        "uri": "spotify:playlist:pl1",
+                        "name": "Focus Mix",
+                        "ownerV2": {"data": {"name": "Playlist Host"}},
+                    }
+                }
+            ],
+            "artists": [
+                {
+                    "data": {
+                        "__typename": "Artist",
+                        "uri": "spotify:artist:art1",
+                        "profile": {"name": "Solo Synth"},
+                    }
+                }
+            ],
+        },
+        descriptor=ROUTE_BY_ID["spotify.search.search"],
+        query="synth",
+        now=FIXED_NOW,
+    )
+    assert len(sp.results) == 4
+    assert str(sp.results[0].url) == "https://open.spotify.com/track/top1"
+    assert sp.results[0].source == "Synth Band"
+    assert sp.results[0].snippet == "Synth Band · Neon Album · 3:15"
+    assert sp.results[1].snippet == "Album Act · 2025"
+    assert sp.results[2].title == "Solo Synth" and sp.results[2].snippet == "Spotify artist"
+    assert sp.results[3].source == "Playlist Host" and sp.results[3].snippet == "Playlist Host"
+
+
+def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
+    # Instagram search & profiles: non-empty informative snippets across buckets
+    ig = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "users": [
+                {"id": "u1", "username": "synth_ig", "is_verified": True, "follower_count": 4200}
+            ],
+            "hashtags": [{"id": "h1", "name": "synthwave"}],
+            "places": [{"id": "p1", "title": "Synth Cafe"}],
+            "keywords": [{"id": "k1", "name": "analog"}],
+        },
+        descriptor=ROUTE_BY_ID["instagram.search.search"],
+        query="synth",
+        now=FIXED_NOW,
+    )
+    assert all(r.snippet for r in ig.results)
+    assert ig.results[0].snippet == "@synth_ig · Verified · 4,200 followers · Instagram user"
+    assert "#synthwave · Instagram hashtag" in [r.snippet for r in ig.results]
+    assert "Synth Cafe · Instagram place" in [r.snippet for r in ig.results]
+    assert "analog · Instagram keyword" in [r.snippet for r in ig.results]
+
+    ig_prof = normalize_scrapecreators_search_response(
+        {"success": True, "users": [{"id": "u2", "username": "synth_p", "follower_count": 900}]},
+        descriptor=ROUTE_BY_ID["instagram.search.profiles"],
+        query="synth",
+        now=FIXED_NOW,
+    )
+    assert ig_prof.results[0].snippet == "@synth_p · 900 followers · Instagram profile"
+
+    # TikTok users & Threads users snippets (with populated fields and empty fallback)
+    tt_u = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "user_list": [
+                {
+                    "user_info": {
+                        "uid": "1",
+                        "unique_id": "synth_tt",
+                        "follower_count": 12000,
+                        "aweme_count": 45,
+                        "custom_verify": "Verified Creator",
+                    }
+                },
+                {"user_info": {"uid": "2", "url": "https://www.tiktok.com/@anon"}},
+            ],
+        },
+        descriptor=ROUTE_BY_ID["tiktok.search.users"],
+        query="synth",
+        now=FIXED_NOW,
+    )
+    assert tt_u.results[0].snippet == "@synth_tt · Verified Creator · 12,000 followers · 45 videos"
+    assert tt_u.results[1].snippet == "TikTok user"
+
+    th_u = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "users": [
+                {"id": "t1", "username": "synth_th", "is_verified": True},
+                {"id": "t2", "url": "https://www.threads.net/@fallback"},
+            ],
+        },
+        descriptor=ROUTE_BY_ID["threads.search.users"],
+        query="synth",
+        now=FIXED_NOW,
+    )
+    assert th_u.results[0].snippet == "@synth_th · Verified"
+    assert th_u.results[1].snippet == "Threads user"
+
+    # TikTok shop: internal promotion_label_* IDs stripped from snippet and metadata.category
+    tt_shop = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "products": [
+                {
+                    "product_id": "pr1",
+                    "title": "Synth Lamp",
+                    "product_label": "promotion_label_flash_99",
+                    "category": "promotion_label_internal_42",
+                    "price": "$19.99",
+                }
+            ],
+        },
+        descriptor=ROUTE_BY_ID["tiktok.search.shop"],
+        query="lamp",
+        now=FIXED_NOW,
+    )
+    assert "promotion_label_" not in tt_shop.results[0].snippet
+    assert "$19.99" in tt_shop.results[0].snippet
+    assert tt_shop.results[0].metadata.get("category") is None
+
+    # Facebook ad library: carousel cards + placeholder filtering + real body over bare page_name
+    fb_ads = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "searchResults": [
+                {
+                    "ad_archive_id": "ad1",
+                    "url": "https://www.facebook.com/ads/library/?id=ad1",
+                    "page_name": "Synth Brand",
+                    "snapshot": {
+                        "title": "{{product.name}}",
+                        "body": {"text": "{{product.description}}"},
+                        "cards": [
+                            {"title": "Spring Kit", "body": {"text": "Save 20% today"}},
+                            "ignored-non-mapping",
+                            {"title": "Bundle", "body": "Free shipping"},
+                        ],
+                    },
+                },
+                {
+                    "ad_archive_id": "ad2",
+                    "url": "https://www.facebook.com/ads/library/?id=ad2",
+                    "page_name": "Synth Brand",
+                    "snapshot": {
+                        "title": "{{a}} Launch faster {{b}}",
+                        "body": {"text": "Get {{product.name}} today.\nSecond line."},
+                        "cards": [{"body": {"text": "Bonus card copy"}}],
+                    },
+                },
+                {
+                    "ad_archive_id": "ad3",
+                    "url": "https://www.facebook.com/ads/library/?id=ad3",
+                    "page_name": "Fallback Advertiser",
+                    "snapshot": {},
+                },
+            ],
+        },
+        descriptor=ROUTE_BY_ID["facebook.search.ad_library"],
+        query="synth",
+        now=FIXED_NOW,
+    )
+    assert fb_ads.results[0].title == "Spring Kit"
+    assert fb_ads.results[0].snippet == "Spring Kit · Save 20% today · Bundle · Free shipping"
+    assert "{{" not in fb_ads.results[0].title and "{{" not in fb_ads.results[0].snippet
+    assert fb_ads.results[1].title == "Launch faster"
+    assert "Get today." in fb_ads.results[1].snippet and "{{" not in fb_ads.results[1].snippet
+    assert "Bonus card copy" in fb_ads.results[1].snippet
+    assert fb_ads.results[2].title == "Fallback Advertiser"

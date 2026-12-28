@@ -154,11 +154,14 @@ def _candidate_urls(payload: Mapping[str, Any], platform: str) -> list[str]:
         ("post", "url"),
         ("repository", "html_url"),
         ("userProfile", "url"),
+        ("clip", "url"),
+        ("video", "url"),
+        ("data", "url"),
     ):
         if isinstance(sub := payload.get(outer), Mapping) and isinstance(u := sub.get(inner), str):
             urls.append(u)
     if isinstance(data := payload.get("data"), Mapping):
-        for inner_key in ("user", "xdt_shortcode_media"):
+        for inner_key in ("user", "xdt_shortcode_media", "clip"):
             if isinstance(sub := data.get(inner_key), Mapping) and isinstance(
                 u := sub.get("url"), str
             ):
@@ -216,7 +219,11 @@ def normalize_scrapecreators_fetch_response(
 
     next_cursor = extract_next_cursor(mapping, descriptor)
     canonical_url = resolve_canonical_fetch_url(mapping, descriptor, requested_url)
-    title, content, raw_meta = _select_renderer(descriptor.resource)(mapping, descriptor)
+    renderer = _select_renderer(descriptor.resource)
+    if renderer is render_profile:
+        title, content, raw_meta = render_profile(mapping, descriptor, requested_url=requested_url)
+    else:
+        title, content, raw_meta = renderer(mapping, descriptor)
 
     truncated = False
     if max_chars is not None and len(content) > max_chars:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -37,6 +38,7 @@ from polyweb.models.scrapecreators import (
     ROUTE_BY_ID,
     SCRAPECREATORS_POST_FALLBACK_THRESHOLD_BYTES,
 )
+from polyweb.models.scrapecreators.descriptor import CursorSpec
 
 FIXED_NOW = datetime(2026, 12, 21, 12, 0, 0, tzinfo=UTC)
 
@@ -1974,3 +1976,730 @@ def test_render_collections_envelopes_urls_and_truthsocial_html() -> None:
     assert clean_public_text("def f(a, b):\n    return a < b\n  - nested <3") == (
         "def f(a, b):\n    return a < b\n  - nested <3"
     )
+
+
+def _norm(rid: str, payload: dict[str, Any], url: str) -> Any:
+    return normalize_scrapecreators_fetch_response(
+        payload, descriptor=ROUTE_BY_ID[rid], requested_url=url, fetched_at=FIXED_NOW
+    )
+
+
+def test_render_linkedin_and_reddit_remaining_routes() -> None:
+    # LinkedIn profile: experience, education, recentPosts, articles + handle derived from /in/<h>
+    long_post = "P" * 240
+    li_prof = _norm(
+        "linkedin.profile",
+        {
+            "name": "Synth Founder",
+            "experience": [
+                {"title": "Principal Eng", "company": {"name": "SynthCorp"}, "dates": "2023-Now"},
+                {"companyName": "AlphaLabs", "startDate": "2020", "endDate": "2022"},
+                {},
+            ],
+            "education": [
+                {"school": {"name": "State Tech"}, "degree": "BS CS", "start_date": "2016"},
+                {"schoolName": "Bootcamp", "member": {"startDate": 2018, "endDate": 2020}},
+            ],
+            "recentPosts": [
+                {
+                    "text": long_post,
+                    "url": "https://www.linkedin.com/posts/synth-founder_1",
+                    "datePublished": "2026-04-01",
+                },
+                {},
+            ],
+            "articles": [
+                {
+                    "title": "Scaling Pipelines",
+                    "url": "https://www.linkedin.com/pulse/scaling-pipelines",
+                    "publishedDate": "2026-03-15",
+                }
+            ],
+        },
+        "https://www.linkedin.com/in/synth-founder/",
+    )
+    assert li_prof.document.metadata["handle"] == "synth-founder"
+    assert "- **Handle:** @synth-founder" in li_prof.document.content
+    assert "## Experience" in li_prof.document.content
+    assert "- Principal Eng at SynthCorp (2023-Now)" in li_prof.document.content
+    assert "- AlphaLabs (2020 - 2022)" in li_prof.document.content
+    assert "## Education" in li_prof.document.content
+    assert "- State Tech — BS CS (2016)" in li_prof.document.content
+    assert "- Bootcamp (2018 - 2020)" in li_prof.document.content
+    assert "## Recent Posts" in li_prof.document.content
+    assert "…](https://www.linkedin.com/posts/synth-founder_1) (2026-04-01)" in (
+        li_prof.document.content
+    )
+    assert "## Articles" in li_prof.document.content
+    assert (
+        "- [Scaling Pipelines](https://www.linkedin.com/pulse/scaling-pipelines) (2026-03-15)"
+        in (li_prof.document.content)
+    )
+    assert len(li_prof.document.metadata["experience"]) == 2
+    assert len(li_prof.document.metadata["education"]) == 2
+
+    # LinkedIn post: activityUrn/contentUrn ID, inline comments (reactionCount/date), dedup line 1
+    li_post = _norm(
+        "linkedin.post",
+        {
+            "activityUrn": "urn:li:activity:7100000001",
+            "text": "Launch announcement\nSecond paragraph details.",
+            "author": {"name": "Synth Author"},
+            "comments": [
+                {
+                    "author": {"name": "Jane Synth"},
+                    "text": "Great insights!",
+                    "date": "2026-04-01",
+                    "reactionCount": 7,
+                }
+            ],
+        },
+        "https://www.linkedin.com/posts/synth_7100000001",
+    )
+    assert li_post.document.metadata["id"] == "urn:li:activity:7100000001"
+    assert li_post.document.title == "Launch announcement"
+    assert li_post.document.content.count("Launch announcement") == 1
+    assert "Second paragraph details." in li_post.document.content
+    assert "- **Jane Synth** (7 pts · 2026-04-01): Great insights!" in li_post.document.content
+    assert li_post.document.metadata["top_comments"][0]["score"] == 7
+    assert li_post.document.metadata["top_comments"][0]["created_at"] == "2026-04-01"
+
+    # Single-line auto-derived title is not duplicated; long (>120) line keeps full body
+    li_one = _norm(
+        "linkedin.post",
+        {"contentUrn": "urn:li:ugcPost:99", "text": "Short standalone update"},
+        "https://www.linkedin.com/posts/synth_99",
+    )
+    assert li_one.document.metadata["id"] == "urn:li:ugcPost:99"
+    assert li_one.document.content.count("Short standalone update") == 1
+    long_line = "L" * 150
+    li_long = _norm(
+        "linkedin.post",
+        {"text": long_line},
+        "https://www.linkedin.com/posts/synth_100",
+    )
+    assert long_line in li_long.document.content
+
+    # LinkedIn company_posts: datePublished, clickable link, flattened newlines, explicit ellipsis
+    over_300 = "Line one\nLine two " + ("word " * 70)
+    li_cp = _norm(
+        "linkedin.company_posts",
+        {
+            "posts": [
+                {
+                    "id": "cp1",
+                    "text": over_300,
+                    "datePublished": "2026-04-10",
+                    "url": "https://www.linkedin.com/posts/acme_cp1",
+                }
+            ]
+        },
+        "https://www.linkedin.com/company/acme",
+    )
+    bullets = [ln for ln in li_cp.document.content.splitlines() if ln.startswith("- Line one")]
+    assert len(bullets) == 1
+    assert "Line one Line two" in bullets[0]
+    assert "… (2026-04-10 · [link](https://www.linkedin.com/posts/acme_cp1))" in bullets[0]
+
+    # LinkedIn company: employeeCount, size, founded (int & dict), type, slogan, lists
+    li_co = _norm(
+        "linkedin.company",
+        {
+            "name": "Synth Systems",
+            "employeeCount": 420,
+            "size": "201-500",
+            "founded": {"year": 2018},
+            "type": "Privately Held",
+            "slogan": "Build faster",
+            "similarPages": [
+                {"name": "PeerCo", "headline": "Cloud Infra"},
+                {"name": "SameTitle", "title": "SameTitle"},
+                {},
+            ],
+            "employees": [{"fullName": "Alex Dev", "headline": "CTO"}],
+            "posts": [
+                {
+                    "title": "Q1 Update",
+                    "url": "https://www.linkedin.com/posts/synth_q1",
+                    "datePublished": "2026-03-31",
+                }
+            ],
+        },
+        "https://www.linkedin.com/company/synth-systems",
+    )
+    meta = li_co.document.metadata
+    assert meta["employee_count"] == 420 and meta["company_size"] == "201-500"
+    assert meta["founded"] == "2018" and meta["company_type"] == "Privately Held"
+    assert meta["slogan"] == "Build faster" and meta["similar_pages_count"] == 3
+    assert "- PeerCo (Cloud Infra)" in li_co.document.content
+    assert "- Alex Dev (CTO)" in li_co.document.content
+    assert "- [Q1 Update](https://www.linkedin.com/posts/synth_q1) (2026-03-31)" in (
+        li_co.document.content
+    )
+    li_co_min = _norm(
+        "linkedin.company",
+        {"name": "MinCo", "founded": "2019", "posts": []},
+        "https://www.linkedin.com/company/minco",
+    )
+    assert li_co_min.document.metadata["founded"] == "2019"
+
+    # Reddit profile: total_karma when link/comment karma are null + created_utc ISO
+    rd_prof = _norm(
+        "reddit.profile",
+        {
+            "name": "synth_redditor",
+            "link_karma": None,
+            "comment_karma": None,
+            "total_karma": 2468,
+            "created_utc": 1700000000,
+        },
+        "https://www.reddit.com/user/synth_redditor",
+    )
+    assert "- **Total Karma:** 2468" in rd_prof.document.content
+    assert "- **Created:** 2023-11-14T22:13:20Z" in rd_prof.document.content
+    assert rd_prof.document.metadata["total_karma"] == 2468
+    assert rd_prof.document.metadata["created_at"] == "2023-11-14T22:13:20Z"
+    rd_str_ts = _norm(
+        "reddit.profile",
+        {"name": "str_ts", "creation_time": "2024-05-01"},
+        "https://www.reddit.com/user/str_ts",
+    )
+    assert rd_str_ts.document.metadata["created_at"] == "2024-05-01"
+
+
+def test_render_twitch_kick_rumble_snapchat_remaining_routes() -> None:
+    # Twitch schedule: channel.schedule.segments w/ labels, category, [Cancelled], empty fallback
+    tw_sch = _norm(
+        "twitch.schedule",
+        {
+            "channel": {
+                "displayName": "SynthCaster",
+                "schedule": {
+                    "segments": [
+                        {
+                            "id": "s1",
+                            "startAt": "2026-04-20T18:00:00Z",
+                            "endAt": "2026-04-20T20:00:00Z",
+                            "title": "Code Jam",
+                            "category": {"name": "Software"},
+                            "isCancelled": False,
+                        },
+                        {
+                            "id": "s2",
+                            "startAt": "2026-04-21T18:00:00Z",
+                            "title": "",
+                            "categories": [{"name": "Chess"}],
+                            "isCancelled": True,
+                        },
+                    ]
+                },
+            }
+        },
+        "https://www.twitch.tv/synthcaster/schedule",
+    )
+    assert "No items returned." not in tw_sch.document.content
+    assert tw_sch.document.title == "SynthCaster Schedule"
+    assert "2026-04-20T18:00:00Z - 2026-04-20T20:00:00Z: Code Jam [Software]" in (
+        tw_sch.document.content
+    )
+    assert "[Cancelled] 2026-04-21T18:00:00Z [Chess]" in tw_sch.document.content
+    assert tw_sch.document.metadata["items"][0]["published_at"] == "2026-04-20T18:00:00Z"
+    assert tw_sch.document.metadata["items"][0]["category"] == "Software"
+    assert tw_sch.document.metadata["items"][1]["is_cancelled"] is True
+    tw_empty = _norm("twitch.schedule", {"channel": {}}, "https://www.twitch.tv/empty/schedule")
+    assert "No items returned." in tw_empty.document.content
+
+    # Twitch clip: nested data.clip + viewCount + broadcaster
+    tw_clip = _norm(
+        "twitch.clip",
+        {
+            "data": {
+                "clip": {
+                    "id": "cl1",
+                    "title": "Boss Clear",
+                    "viewCount": 9876,
+                    "broadcaster": {"displayName": "SynthPro", "login": "synthpro"},
+                    "url": "https://clips.twitch.tv/BossClear",
+                }
+            }
+        },
+        "https://clips.twitch.tv/BossClear",
+    )
+    assert tw_clip.document.metadata["author"] == "SynthPro"
+    assert tw_clip.document.metadata["views"] == 9876
+    assert str(tw_clip.document.url) == "https://clips.twitch.tv/BossClear"
+
+    # Twitch videos: nested pageInfo.endCursor & hasNextPage terminal handling
+    assert ROUTE_BY_ID["twitch.videos"].cursor is None
+    paged_tw_videos = replace(ROUTE_BY_ID["twitch.videos"], cursor=CursorSpec("cursor"))
+    assert (
+        extract_next_cursor(
+            {"videos": [], "pageInfo": {"hasNextPage": True, "endCursor": "eyCur1"}},
+            paged_tw_videos,
+        )
+        == "eyCur1"
+    )
+    assert (
+        extract_next_cursor(
+            {"videos": [], "pageInfo": {"hasNextPage": False, "endCursor": "eyCur2"}},
+            paged_tw_videos,
+        )
+        is None
+    )
+
+    # Kick video, clip, live (online + offline)
+    kk_vid = _norm(
+        "kick.video",
+        {
+            "video": {
+                "id": "kv1",
+                "session_title": "VOD Run",
+                "channel_slug": "synthkick",
+                "views": 900,
+                "url": "https://kick.com/synthkick/videos/kv1",
+            }
+        },
+        "https://kick.com/synthkick/videos/kv1",
+    )
+    assert kk_vid.document.title == "VOD Run"
+    assert kk_vid.document.metadata["author"] == "synthkick"
+    assert kk_vid.document.metadata["views"] == 900
+
+    kk_clip = _norm(
+        "kick.clip",
+        {
+            "clip": {
+                "id": "kc1",
+                "title": "Clutch Play",
+                "likes_count": 55,
+                "views": 800,
+                "channel": {"slug": "kickpro"},
+                "url": "https://kick.com/kickpro/clips/kc1",
+            }
+        },
+        "https://kick.com/kickpro/clips/kc1",
+    )
+    assert kk_clip.document.metadata["likes"] == 55
+    assert kk_clip.document.metadata["author"] == "kickpro"
+
+    kk_on = _norm(
+        "kick.live",
+        {
+            "channel": "synthlive",
+            "is_live": True,
+            "livestream": {
+                "session_title": "Rank Push",
+                "viewer_count": 1200,
+                "categories": [{"name": "Chess"}],
+            },
+        },
+        "https://kick.com/synthlive",
+    )
+    assert kk_on.document.title == "Rank Push"
+    assert kk_on.document.metadata["is_live"] is True
+    assert kk_on.document.metadata["status"] == "Live"
+    assert kk_on.document.metadata["category"] == "Chess"
+    assert kk_on.document.metadata["views"] == 1200
+
+    kk_off = _norm(
+        "kick.live",
+        {"channel": "synthlive", "is_live": False, "livestream": None},
+        "https://kick.com/synthlive",
+    )
+    assert kk_off.document.metadata["is_live"] is False
+    assert kk_off.document.metadata["status"] == "Offline"
+    assert "synthlive is currently offline." in kk_off.document.content
+
+    # Rumble video: publishedAt surfaced cleanly
+    rm_vid = _norm(
+        "rumble.video",
+        {"id": "rv1", "title": "Synth Clip", "publishedAt": "2026-04-02T10:00:00Z"},
+        "https://rumble.com/v1-synth.html",
+    )
+    assert rm_vid.document.metadata["published_at"] == "2026-04-02T10:00:00Z"
+    assert "- **Published / Schedule:** 2026-04-02T10:00:00Z" in rm_vid.document.content
+
+    # Snapchat spotlight, comments (threadedReplyCount + reactCounts variants), profile websiteUrl
+    sn_sp = _norm(
+        "snapchat.spotlight",
+        {
+            "spotlight": {
+                "id": "sp1",
+                "title": "Trick Shot",
+                "viewCount": 5400,
+                "uploadDateMs": "1700000000000",
+                "creator": {"personCreator": {"name": "SnapStar"}},
+            }
+        },
+        "https://www.snapchat.com/spotlight/sp1",
+    )
+    assert sn_sp.document.metadata["author"] == "SnapStar"
+    assert sn_sp.document.metadata["views"] == 5400
+    assert sn_sp.document.metadata["published_at"] == "2023-11-14T22:13:20Z"
+
+    sn_cm = _norm(
+        "snapchat.comments",
+        {
+            "replies": [
+                {
+                    "id": "r1",
+                    "replyText": "Awesome!",
+                    "replyPosterDisplayName": "SnapOne",
+                    "threadedReplyCount": 4,
+                    "reactCounts": {"total": 12},
+                },
+                {
+                    "id": "r2",
+                    "replyText": "Nice!",
+                    "replyPosterDisplayName": "SnapTwo",
+                    "reactCounts": {"fire": 3, "heart": 2},
+                },
+                {
+                    "id": "r3",
+                    "replyText": "Cool!",
+                    "replyPosterDisplayName": "SnapThree",
+                    "reactCounts": 9,
+                },
+                {
+                    "id": "r4",
+                    "replyText": "Zero!",
+                    "replyPosterDisplayName": "SnapFour",
+                    "reactCounts": {},
+                },
+                {
+                    "id": "r5",
+                    "replyText": "List shape!",
+                    "replyPosterDisplayName": "SnapFive",
+                    "reactCounts": [
+                        {"reactTypeId": 1, "reactCount": 829},
+                        {"reactTypeId": 2, "reactCount": 11},
+                    ],
+                },
+            ]
+        },
+        "https://www.snapchat.com/spotlight/sp1",
+    )
+    assert "- **SnapOne** (12 pts · 4 replies): Awesome!" in sn_cm.document.content
+    assert "- **SnapFive** (840 pts): List shape!" in sn_cm.document.content
+    assert [c.get("score") for c in sn_cm.document.metadata["comments"]] == [12, 5, 9, None, 840]
+    assert sn_cm.document.metadata["comments"][0]["reply_count"] == 4
+
+    sn_prof = _norm(
+        "snapchat.profile",
+        {"userProfile": {"username": "snapdev", "websiteUrl": "https://synth.example/snap"}},
+        "https://www.snapchat.com/add/snapdev",
+    )
+    assert sn_prof.document.metadata["website"] == "https://synth.example/snap"
+    assert "- **Website:** https://synth.example/snap" in sn_prof.document.content
+
+
+def test_render_github_pinterest_media_linkme_amazon_soundcloud() -> None:
+    # GitHub activity, contributions, trending_developers, repository & repositories
+    gh_act = _norm(
+        "github.activity",
+        {
+            "activity": [
+                {
+                    "summary": "Pushed 3 commits",
+                    "details": ["fix parser", {"repository": "synth/repo", "commits": 3}, {}],
+                },
+                {},
+            ]
+        },
+        "https://github.com/synthdev",
+    )
+    assert "No items returned." not in gh_act.document.content
+    assert "Pushed 3 commits — fix parser; synth/repo (3)" in gh_act.document.content
+
+    gh_con = _norm(
+        "github.contributions",
+        {
+            "username": "synthdev",
+            "contributions": {
+                "total_contributions": 412,
+                "days": [
+                    {"date": "2026-04-01", "contribution_count": 5},
+                    {"date": "2026-04-02", "contribution_count": 0},
+                ],
+            },
+        },
+        "https://github.com/synthdev",
+    )
+    assert "- **Total Contributions:** 412" in gh_con.document.content
+    assert "- **Active Days:** 1 / 2" in gh_con.document.content
+    assert "412 total contributions — 1 / 2 active days" in gh_con.document.content
+
+    gh_con_sum = _norm(
+        "github.contributions",
+        {"contributions": [{"date": "2026-04-01", "contributionCount": 4}]},
+        "https://github.com/synthdev",
+    )
+    assert gh_con_sum.document.metadata["total_contributions"] == 4
+
+    gh_dev = _norm(
+        "github.trending_developers",
+        {
+            "developers": [
+                {
+                    "name": "Ada Synth",
+                    "username": "adasynth",
+                    "url": "https://github.com/adasynth",
+                    "popular_repository": {"name": "fast-kit", "description": "Zero-copy lib"},
+                },
+                {"name": "dev2", "username": "dev2"},
+            ]
+        },
+        "https://github.com/trending/developers",
+    )
+    assert (
+        "- Ada Synth (@adasynth) — fast-kit: Zero-copy lib ([link](https://github.com/adasynth))"
+        in gh_dev.document.content
+    )
+
+    gh_repo = _norm(
+        "github.repository",
+        {
+            "repository": {
+                "name": "poly-synth",
+                "stars_count": 320,
+                "forks_count": 45,
+                "language": "Python",
+            }
+        },
+        "https://github.com/synth/poly-synth",
+    )
+    assert gh_repo.document.metadata["likes"] == 320
+    assert gh_repo.document.metadata["forks"] == 45
+    assert gh_repo.document.metadata["language"] == "Python"
+
+    gh_repos = _norm(
+        "github.repositories",
+        {
+            "repositories": [
+                {
+                    "name": "poly-synth",
+                    "stars_count": 120,
+                    "forks_count": 15,
+                    "language": "Python",
+                    "url": "https://github.com/synth/poly-synth",
+                }
+            ]
+        },
+        "https://github.com/synth?tab=repositories",
+    )
+    assert "Python · 120 stars · 15 forks · [link](https://github.com/synth/poly-synth)" in (
+        gh_repos.document.content
+    )
+
+    # Pinterest topic & pin
+    pin_top = _norm(
+        "pinterest.topic",
+        {
+            "search_count": "12k",
+            "pins": [{"id": "p1", "title": "Minimal Desk"}],
+            "refinements": ["wood desk", {"title": "standing desk"}],
+        },
+        "https://www.pinterest.com/ideas/desk/123/",
+    )
+    assert "- **Search Count:** 12k" in pin_top.document.content
+    assert "## Pins" in pin_top.document.content and "## Refinements" in pin_top.document.content
+    assert "- wood desk" in pin_top.document.content
+
+    pin_item = _norm(
+        "pinterest.pin",
+        {
+            "id": "YmFzZTY0",
+            "entityId": "99887766",
+            "title": "Synth Grid",
+            "shareCount": 0,
+            "aggregatedPinData": {"aggregatedStats": {"saves": 240}},
+            "board": {"name": "Synth UI"},
+            "link": "https://synth.example/guide",
+            "images": {"orig": {"url": "https://i.pinimg.com/orig.jpg"}},
+        },
+        "https://www.pinterest.com/pin/99887766/",
+    )
+    assert pin_item.document.metadata["id"] == "99887766"
+    assert pin_item.document.metadata["saves"] == 240
+    assert pin_item.document.metadata["board"] == "Synth UI"
+    assert pin_item.document.metadata["link"] == "https://synth.example/guide"
+    assert pin_item.document.metadata["image_count"] == 1
+    pin_list_imgs = _norm(
+        "pinterest.pin",
+        {"entityId": "11", "title": "Multi", "images": [{}, {}]},
+        "https://www.pinterest.com/pin/11/",
+    )
+    assert pin_list_imgs.document.metadata["image_count"] == 2
+
+    # Spotify artist & track (list firstArtist)
+    sp_art = _norm(
+        "spotify.artist",
+        {
+            "profile": {"name": "Synth Wave", "biography": {"text": "Electronic duo."}},
+            "stats": {"followers": 5000, "monthlyListeners": 88000},
+            "discography": {
+                "topTracks": [{"track": {"id": "t1", "name": "Midnight", "playcount": "1200000"}}]
+            },
+        },
+        "https://open.spotify.com/artist/a1",
+    )
+    assert "Electronic duo." in sp_art.document.content
+    assert "- **Monthly Listeners:** 88000" in sp_art.document.content
+    assert "- Midnight (1,200,000 plays)" in sp_art.document.content
+
+    sp_trk = _norm(
+        "spotify.track",
+        {"id": "t2", "name": "Pulse", "firstArtist": [{"profile": {"name": "Synth List"}}]},
+        "https://open.spotify.com/track/t2",
+    )
+    assert sp_trk.document.metadata["author"] == "Synth List"
+
+    # Apple Music artist, album, track (data wrapper)
+    am_art = _norm(
+        "apple_music.artist",
+        {
+            "data": {
+                "name": "Synth Composer",
+                "editorial_notes": {"standard": "Ambient pioneer."},
+                "top_songs": [
+                    {"title": "Dawn", "duration_ms": 239700},
+                    {"title": "Short", "duration_ms": 59500},
+                    {"title": "Huge", "duration_ms": 10**400},
+                ],
+                "albums": [{"title": "Horizons", "url": "https://music.apple.com/us/album/h/1"}],
+            }
+        },
+        "https://music.apple.com/us/artist/synth/1",
+    )
+    assert "Ambient pioneer." in am_art.document.content
+    assert "- Dawn (4:00)" in am_art.document.content
+    assert "- Short (1:00)" in am_art.document.content
+    assert "- [Horizons](https://music.apple.com/us/album/h/1)" in am_art.document.content
+
+    am_alb = _norm(
+        "apple_music.album",
+        {
+            "data": {
+                "title": "Horizons",
+                "artist_name": "Synth Composer",
+                "editorial_notes": "Warm synths.",
+                "release_date": "2026-01-10",
+                "tracks": [{"name": "Track 1", "duration_ms": 180000}],
+            }
+        },
+        "https://music.apple.com/us/album/horizons/1",
+    )
+    assert am_alb.document.metadata["author"] == "Synth Composer"
+    assert (
+        "Warm synths." in am_alb.document.content and "- Track 1 (3:00)" in am_alb.document.content
+    )
+
+    am_trk = _norm(
+        "apple_music.track",
+        {
+            "data": {
+                "title": "Dawn",
+                "artist_name": "Synth Composer",
+                "album_name": "Horizons",
+                "duration_ms": 215000,
+            }
+        },
+        "https://music.apple.com/us/song/dawn/2",
+    )
+    assert "- **Duration:** 3:35" in am_trk.document.content
+    assert am_trk.document.metadata["duration_ms"] == 215000
+
+    # Kwai profile, posts, post (data wrapper)
+    kw_p = _norm(
+        "kwai.profile",
+        {"data": {"kwai_id": "kw_synth", "user_name": "Kwai Synth"}},
+        "https://www.kwai.com/@kw_synth",
+    )
+    assert kw_p.document.title == "Kwai Synth" and kw_p.document.metadata["handle"] == "kw_synth"
+    kw_posts = _norm(
+        "kwai.posts",
+        {"data": {"feeds": [{"id": "k1", "caption": "Kwai clip"}]}},
+        "https://www.kwai.com/@kw_synth",
+    )
+    assert "- Kwai clip" in kw_posts.document.content
+    kw_post = _norm(
+        "kwai.post",
+        {"data": {"id": "k1", "caption": "Single kwai", "url": "https://www.kwai.com/video/k1"}},
+        "https://www.kwai.com/video/k1",
+    )
+    assert kw_post.document.metadata["id"] == "k1"
+
+    # Linkme link_in_bio: unwrap profile + webLinks[].links[].linkValue, STRICTLY omit infoLinks!
+    lm = _norm(
+        "linkme.link_in_bio",
+        {
+            "profile": {"username": "synthcreator", "bio": "Public links"},
+            "webLinks": [
+                {
+                    "title": "Social",
+                    "links": [
+                        {"title": "Portfolio", "linkValue": "https://synth.example/work"},
+                        {"title": "BadMail", "linkValue": "mailto:bad@synth.example"},
+                    ],
+                },
+                {"title": "Direct", "linkValue": "https://synth.example/blog"},
+            ],
+            "infoLinks": [
+                {"title": "Email", "linkValue": "private-secret@synth.example"},
+                {"title": "Phone", "linkValue": "+1-555-019-9999"},
+                {"title": "Private", "linkValue": "https://private-contact.example/secret"},
+            ],
+        },
+        "https://link.me/synthcreator",
+    )
+    assert "- [Portfolio](https://synth.example/work)" in lm.document.content
+    assert "- [Direct](https://synth.example/blog)" in lm.document.content
+    lm_dump = lm.document.content + json.dumps(lm.document.metadata)
+    for forbidden in (
+        "private-secret@synth.example",
+        "555-019-9999",
+        "private-contact.example",
+        "bad@synth.example",
+        "infoLinks",
+        "infolinks",
+    ):
+        assert forbidden not in lm_dump
+
+    # Amazon shop: combine ALL non-empty sections (videos, lists, curations, trendingPicks)
+    amz = _norm(
+        "amazon.shop",
+        {
+            "videos": [{"id": "v1", "title": "Demo Video"}],
+            "lists": [{"id": "l1", "title": "Desk Setup"}],
+            "curations": [{"id": "c1", "title": "Studio Gear"}],
+            "trendingPicks": [{"id": "t1", "title": "Top Mic"}],
+        },
+        "https://www.amazon.com/shop/synthcreator",
+    )
+    for heading in ("## Videos", "## Lists", "## Curations", "## Trending Picks"):
+        assert heading in amz.document.content
+    assert amz.document.metadata["item_count"] == 4
+
+    # SoundCloud: likes_count and playback_count across track, artist, artist_tracks
+    sc_trk = _norm(
+        "soundcloud.track",
+        {"id": "sc1", "title": "Beat", "likes_count": 88, "playback_count": 4321},
+        "https://soundcloud.com/synth/beat",
+    )
+    assert sc_trk.document.metadata["likes"] == 88 and sc_trk.document.metadata["views"] == 4321
+    sc_art = _norm(
+        "soundcloud.artist",
+        {"username": "synthdj", "likes_count": 210, "track_count": 14},
+        "https://soundcloud.com/synthdj",
+    )
+    assert (
+        sc_art.document.metadata["likes"] == 210 and sc_art.document.metadata["posts_count"] == 14
+    )
+    sc_trks = _norm(
+        "soundcloud.artist_tracks",
+        {"tracks": [{"id": "st1", "title": "Loop", "likes_count": 33, "playback_count": 1500}]},
+        "https://soundcloud.com/synthdj/tracks",
+    )
+    assert "1,500 plays" in sc_trks.document.content
+    assert sc_trks.document.metadata["items"][0]["score"] == 33
+    assert sc_trks.document.metadata["items"][0]["plays"] == 1500

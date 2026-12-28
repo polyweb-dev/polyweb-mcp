@@ -8,6 +8,7 @@ private contact details, secrets, or diagnostics.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -18,6 +19,7 @@ from polyweb.adapters._scrapecreators_support import (
     bound_public_metadata,
     canonicalize_public_url,
     clean_public_text,
+    format_duration_ms,
     safe_public_http_url,
 )
 from polyweb.infrastructure.dates import parse_published_datetime
@@ -63,6 +65,7 @@ _COLLECTION_KEYS_BY_ROUTE: Final[dict[str, tuple[str, ...]]] = {
     "reddit.search.subreddit": ("posts", "comments", "media"),
     "rumble.search.search": ("videos", "shorts", "lives", "channels", "playlists"),
     "spotify.search.search": (
+        "topResultsV2",
         "tracksV2",
         "albumsV2",
         "artists",
@@ -70,7 +73,6 @@ _COLLECTION_KEYS_BY_ROUTE: Final[dict[str, tuple[str, ...]]] = {
         "podcasts",
         "episodes",
         "audiobooks",
-        "topResultsV2",
         "users",
         "genres",
     ),
@@ -217,12 +219,34 @@ def extract_collection_items(
     return found, collected
 
 
+def _fb_snap(s: Mapping[str, Any], m: dict[str, Any]) -> None:
+    def _t(v: object, mx: int = _MAX_SNIPPET_CHARS) -> str | None:
+        r = clean_public_text(v.get("text") if isinstance(v, Mapping) else v, max_chars=mx)
+        return (" ".join(re.sub(r"\{\{[^{}]*\}\}", "", r).split()) or None) if r else None
+
+    bt, pts, ti = _t(s.get("body")), [], _t(s.get("title"), _MAX_TITLE_CHARS)
+    for c in s["cards"][:10] if isinstance(s.get("cards"), list) else ():
+        if isinstance(c, Mapping):
+            ct, cb = _t(c.get("title"), _MAX_TITLE_CHARS), _t(c.get("body"), 400)
+            ti = ti or ct
+            pts.extend(x for x in (ct, cb) if x and x not in pts)
+    if ti:
+        m.setdefault("title", ti)
+    cs = " · ".join(pts)
+    if txt := f"{bt}\n{cs}" if bt and cs and cs not in bt else (bt or cs):
+        m["description"] = txt[:_MAX_SNIPPET_CHARS]
+
+
 def _unwrap_item(raw: Mapping[str, Any], route_id: str) -> dict[str, Any]:
     base: Mapping[str, Any] = raw
     for wrapper in ("aweme_info", "user_info"):
         if isinstance(inner := raw.get(wrapper), Mapping):
             base = inner
             break
+    if route_id == "spotify.search.search":
+        for w in ("item", "data"):
+            if isinstance(inner := base.get(w), Mapping):
+                base = inner
     merged = dict(base)
     if route_id == "twitter.search.posts":
         unwrap_twitter_fields(base, merged, "author")
@@ -232,9 +256,7 @@ def _unwrap_item(raw: Mapping[str, Any], route_id: str) -> dict[str, Any]:
         merged.setdefault("comment_count", _first_int(stats, "comment_count"))
         merged.setdefault("share_count", _first_int(stats, "share_count"))
     if isinstance(snap := base.get("snapshot"), Mapping):
-        merged.setdefault("title", snap.get("title"))
-        if isinstance(body := snap.get("body"), Mapping):
-            merged.setdefault("description", body.get("text"))
+        _fb_snap(snap, merged)
         merged.setdefault("caption", snap.get("caption"))
     return merged
 
@@ -524,6 +546,7 @@ def _nested_entity_source(item: Mapping[str, Any]) -> str | None:
                 "name",
                 "shop_name",
                 "full_name",
+                "fullName",
                 "username",
                 "unique_id",
                 "handle",
@@ -533,6 +556,15 @@ def _nested_entity_source(item: Mapping[str, Any]) -> str | None:
         ):
             return name
     return None
+
+
+def _sp_artists(item: Mapping[str, Any]) -> str | None:
+    seq = raw.get("items") if isinstance(raw := item.get("artists"), Mapping) else raw
+    if not isinstance(seq, list):
+        return _nested_str(item, ("ownerV2", "data", "name"), max_chars=_MAX_SOURCE_CHARS)
+    ok = [a for a in seq[:3] if isinstance(a, Mapping)]
+    nm = [_nested_str(a, ("profile", "name")) or _first_str(a, "name") for a in ok]
+    return ", ".join(filter(None, nm))[:_MAX_SOURCE_CHARS] or None
 
 
 def _extract_source(
@@ -548,6 +580,10 @@ def _extract_source(
         sub_name = _first_str(sub, "name") if isinstance(sub, Mapping) else clean_public_text(sub)
         if sub_name:
             return f"r/{sub_name}"[:_MAX_SOURCE_CHARS]
+    if descriptor.platform == "pinterest" and (pn := _nested_entity_source(item)):
+        return pn
+    if descriptor.platform == "spotify" and (sp := _sp_artists(item)):
+        return sp
     direct = _first_str(
         item,
         "advertiserName",
@@ -560,7 +596,7 @@ def _extract_source(
         "domain",
         max_chars=_MAX_SOURCE_CHARS,
     )
-    if direct:
+    if direct and not (descriptor.platform == "pinterest" and direct.lower() == "uploaded by user"):
         return direct
     if (nested := _nested_entity_source(item)) is not None:
         return nested
@@ -591,9 +627,6 @@ def _extract_title(item: Mapping[str, Any], body: str | None, fallback: str) -> 
         "nickname",
         "grid_title",
         "displayName",
-        "advertiserName",
-        "page_name",
-        "advertiser_name",
         "text",
         max_chars=_MAX_TITLE_CHARS,
     )
@@ -605,7 +638,41 @@ def _extract_title(item: Mapping[str, Any], body: str | None, fallback: str) -> 
         return f"@{username.lstrip('@')}"
     if body:
         return body.splitlines()[0][:_MAX_TITLE_CHARS].rstrip()
-    return fallback[:_MAX_TITLE_CHARS]
+    adv = _first_str(item, "advertiserName", "page_name", "advertiser_name", max_chars=200)
+    return adv or fallback[:_MAX_TITLE_CHARS]
+
+
+def _pub(val: str | None) -> str | None:
+    return None if val is None or "promotion_label_" in val.lower() else val
+
+
+def _fallback_snip(item: Mapping[str, Any], rid: str, bucket: str, src: str) -> str:
+    if rid == "spotify.search.search":
+        kind = (_first_str(item, "__typename") or bucket.removesuffix("V2").rstrip("s")).lower()
+        d, dt = item.get("duration"), item.get("date")
+        ms = _first_int(d, "totalMilliseconds") if isinstance(d, Mapping) else None
+        dur = format_duration_ms(ms)
+        yr = str(y) if isinstance(dt, Mapping) and (y := _first_int(dt, "year")) else None
+        alb, who = _nested_str(item, ("albumOfTrack", "name")), src if src != "spotify" else None
+        return _join_parts(who, alb, dur, yr) or f"Spotify {kind}"
+    u, fl = _first_str(item, "unique_id", "username"), _first_int(item, "follower_count")
+    at, fl_s = f"@{u.lstrip('@')}" if u else None, f"{fl:,} followers" if fl is not None else None
+    v = "Verified" if _first_bool(item, "is_verified", "verified") else None
+    if rid == "tiktok.search.users":
+        av = _first_int(item, "aweme_count")
+        vr = _first_str(item, "custom_verify", "enterprise_verify_reason")
+        vs = f"{av:,} videos" if av is not None else None
+        return _join_parts(at, vr, fl_s, vs) or "TikTok user"
+    if rid == "threads.search.users":
+        return _join_parts(at, v) or "Threads user"
+    if rid not in {"instagram.search.search", "instagram.search.profiles"}:
+        return src if src != rid.split(".", 1)[0] else ""
+    if bucket in {"hashtags", "keywords", "places"}:
+        val = _first_str(item, "city", "title", "name")
+        val = f"#{val.lstrip('#')}" if bucket == "hashtags" and val else val
+        return _join_parts(val, f"Instagram {bucket[:-1]}")
+    role = "Instagram profile" if rid == "instagram.search.profiles" else "Instagram user"
+    return _join_parts(at, v, fl_s, role)
 
 
 def _extract_snippet(
@@ -613,6 +680,7 @@ def _extract_snippet(
     body: str | None,
     descriptor: ScrapeCreatorsRouteDescriptor,
     source: str,
+    bucket: str,
 ) -> str:
     if body:
         return body
@@ -621,7 +689,7 @@ def _extract_snippet(
         item, ("location", "city")
     )
     summary = _join_parts(
-        _first_str(item, "day_time_sentence", "category", "kind", "format", "product_label"),
+        _pub(_first_str(item, "day_time_sentence", "category", "kind", "format", "product_label")),
         _nested_str(item, ("event_place", "name")),
         _nested_str(item, ("social_context", "text")),
         price,
@@ -632,7 +700,7 @@ def _extract_snippet(
         return summary[:_MAX_SNIPPET_CHARS]
     if descriptor.resource in {"suggestions", "typeahead"} and (txt := _first_str(item, "text")):
         return f"{descriptor.platform} suggestion: {txt}"
-    return source if source != descriptor.platform else ""
+    return _fallback_snip(item, descriptor.normalizer or descriptor.route_id, bucket, source)
 
 
 def _extract_score(item: Mapping[str, Any]) -> float | None:
@@ -648,6 +716,11 @@ def _build_item_metadata(
     bucket: str,
     source: str,
 ) -> dict[str, Any]:
+    author: str | None = source if source != descriptor.platform else None
+    if descriptor.platform == "reddit":
+        au = item.get("author")
+        ok = isinstance(au, Mapping)
+        author = _first_str(au, "name", "username") if ok else clean_public_text(au)
     raw_meta: dict[str, Any] = {
         "platform": descriptor.platform,
         "resource": descriptor.resource,
@@ -668,7 +741,7 @@ def _build_item_metadata(
             "uid",
             "shortcode",
         ),
-        "author": source if source != descriptor.platform else None,
+        "author": author,
         "price": _extract_price_text(item),
         "region": _first_str(item, "region", "country"),
         "language": _first_str(item, "language", "desc_language"),
@@ -685,7 +758,7 @@ def _build_item_metadata(
         "followers": _first_int(item, "follower_count", "followers_count"),
         "duration_seconds": _first_int(item, "lengthSeconds"),
         "duration_ms": _first_int(item, "duration_ms"),
-        "category": _first_str(item, "category", "category_id", "category_name"),
+        "category": _pub(_first_str(item, "category", "category_id", "category_name")),
         "publisher_platform": item.get("publisher_platform"),
         "regions": item.get("regions"),
         "variations": item.get("variations"),
@@ -710,7 +783,7 @@ def project_search_item(
     source = _extract_source(item, descriptor, url)
     body = _extract_caption_or_body(item)
     title = _extract_title(item, body, fallback=source or descriptor.platform)
-    snippet = _extract_snippet(item, body, descriptor, source)
+    snippet = _extract_snippet(item, body, descriptor, source, bucket)
     published_at = _extract_published_at(item, reference=reference)
     score = _extract_score(item)
     metadata = _build_item_metadata(item, descriptor, bucket, source)
