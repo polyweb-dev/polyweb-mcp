@@ -864,7 +864,7 @@ async def test_rest_local_mcp_forwarded_mcp_parity_traces_and_analytics(
             assert snap["hits_by_tier"].get("url", 0) >= 2
             assert any(b["upstream_hits"] >= 2 for b in snap["timeline"])
 
-            # 5. Traces report cache_hit_tier, cache_origin, billed=False, content suppressed!
+            # 5. Traces report cache_hit_tier, cache_origin, billed=False, full content, no secrets
             traces_resp = await api.get(f"/api/v1/projects/{pid_str}/traces", headers=admin_hdr)
             assert traces_resp.status_code == 200
             items = traces_resp.json()["items"]
@@ -874,15 +874,20 @@ async def test_rest_local_mcp_forwarded_mcp_parity_traces_and_analytics(
             assert all(t["cache_origin"] == "upstream" for t in up_traces)
             assert all(t["cache_origin"] == "upstream" for t in l3_traces)
             assert all(t["billed"] is False and t["cost_usd"] == "0" for t in up_traces)
-            # Verify content capture remained suppressed for ScrapeCreators traces!
+            # Default Full requests captures public transcript while stripping secrets/billing.
             assert repo.database_path is not None
             with sqlite3.connect(repo.database_path) as conn:
                 bodies = conn.execute(
                     "SELECT attributes_json FROM trace_spans WHERE provider = 'scrapecreators'"
                 ).fetchall()
                 assert bodies
+                assert any(
+                    "Synthetic parity transcript" in (raw_attrs or "") for (raw_attrs,) in bodies
+                )
                 for (raw_attrs,) in bodies:
-                    assert "Synthetic parity transcript" not in (raw_attrs or "")
+                    blob = raw_attrs or ""
+                    assert "credits_remaining" not in blob
+                    assert "x-api-key" not in blob.lower()
 
     # 6. After REST closes & releases A3 authority, standalone Local MCP achieves 1:1 parity!
     monkeypatch.delenv("POLYWEB_EXECUTION_AUTHORITY_URL", raising=False)

@@ -140,7 +140,9 @@ async def test_tool_description_examples_validate() -> None:
     assert '"platform": "linkedin", "resource": "jobs"' in tools["search"]
     assert '{"url": "https://example.com"}' in tools["fetch"]
     assert '"resource": "profile"' in tools["fetch"]
-    assert "ScrapeCreators" in tools["get_result"]
+    assert "ScrapeCreators" not in tools["get_result"]
+    assert "ZDR" in tools["get_result"]
+    assert "metadata-only" in tools["get_result"]
 
 
 def test_inline_schema_refs_preserves_siblings_and_nullable_unions() -> None:
