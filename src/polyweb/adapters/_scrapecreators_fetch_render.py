@@ -1146,8 +1146,7 @@ def render_collection(
         summaries.extend(ss[: max(0, _MAX_METADATA_ITEMS - len(summaries))])
         if sl:
             blocks.append(f"## {hd}\n\n" + "\n".join(sl))
-    if not blocks:
-        blocks.append("No items returned.")
+    blocks = blocks or ["No items returned."]
     total = sum(len(it) for _, it in groups)
     is_top = _first_bool(payload, "isTopCreator")
     facts = [("Item Count", total), ("Top Creator", is_top), *ex_facts]
@@ -1183,6 +1182,9 @@ def _flat(text: str, n: int = 300) -> str:
 
 
 def _react_total(raw: object) -> int | None:
+    if isinstance(raw, list):
+        vs = [_first_int(e, "reactCount", "count") for e in raw if isinstance(e, Mapping)]
+        return sum(ns) if (ns := [v for v in vs if v is not None]) else None
     if isinstance(raw, Mapping):
         vs = [v for v in raw.values() if isinstance(v, int) and not isinstance(v, bool)]
         return t if (t := _first_int(raw, "total")) is not None else (sum(vs) if vs else None)
@@ -1196,6 +1198,10 @@ def _comment_tag(s: _M, has_rep: bool) -> str:
     return f" ({' · '.join(t)})" if t else ""
 
 
+def _date_part(m: _M, *ks: str) -> str | None:
+    return _first_str(m, *ks) or (str(v) if (v := _first_int(m, *ks)) is not None else None)
+
+
 def _sec(raw: object, hd: str, mode: str = "date") -> tuple[str | None, list[Any]]:
     seq = [e for e in (raw[:10] if isinstance(raw, list) else ()) if isinstance(e, Mapping)]
     ps: list[tuple[str, Any]] = []
@@ -1206,16 +1212,15 @@ def _sec(raw: object, hd: str, mode: str = "date") -> tuple[str | None, list[Any
             b = _first_str(e, *_K["dk"]) if edu else _named(e, *_K["ck"])
             k1, k2, sep = ("school", "degree", " — ") if edu else ("role", "company", " at ")
             if head := f"{a}{sep}{b}" if a and b else (a or b):
-                st = _first_str(e, "startDate", "start_date")
-                en = _first_str(e, "endDate", "end_date")
-                dt = _first_str(e, "dates", "dateRange", "duration", "period")
+                dm = {**(_map(e, "member") or {}), **e}
+                st = _date_part(dm, "startDate", "start_date")
+                en = _date_part(dm, "endDate", "end_date")
+                dt = _first_str(dm, "dates", "dateRange", "duration", "period")
                 dt = dt or (f"{st} - {en}" if st and en else (st or en))
                 ps.append((f"- {head}{f' ({dt})' if dt else ''}", _nz({k1: a, k2: b, "dates": dt})))
         elif r := _link_row(e, mode):
             ps.append(r)
-    if not ps:
-        return None, []
-    return f"## {hd}\n\n" + "\n".join(x[0] for x in ps), [x[1] for x in ps]
+    return (f"## {hd}\n\n" + "\n".join(a for a, _ in ps), [b for _, b in ps]) if ps else (None, [])
 
 
 def _link_row(e: _M, mode: str = "date") -> tuple[str, Any] | None:
@@ -1232,8 +1237,7 @@ def _link_row(e: _M, mode: str = "date") -> tuple[str, Any] | None:
     ms = _first_int(t, "duration_ms") if mode == "dur" else None
     pl = _first_int(t, "playcount", "play_count") if mode == "plays" else None
     dt = _first_str(t, *_K["fd"]) if mode == "date" else None
-    ms_s = f"{ms // 60000}:{(round(ms / 1000) % 60):02d}" if ms is not None else dt
-    tag = f"{pl:,} plays" if pl is not None else ms_s
+    tag = f"{pl:,} plays" if pl is not None else (_sup.format_duration_ms(ms) or dt)
     body = f"[{lbl}]({url})" if lbl and url else (lbl or url)
     nk, rid = ("name", _first_str(t, "id")) if mode == "plays" else ("title", None)
     row = {nk: lbl, "id": rid, "url": url, "published_at": dt, "duration_ms": ms, "playcount": pl}
@@ -1243,8 +1247,8 @@ def _link_row(e: _M, mode: str = "date") -> tuple[str, Any] | None:
 def _li_company(src: _M) -> _D:
     ec, sz = _first_int(src, "employeeCount", "employee_count"), _first_str(src, "size")
     ct, sl = _first_str(src, "type"), _first_str(src, "slogan")
-    fv = fv.get("year") if isinstance(fv := src.get("founded"), Mapping) else src.get("founded")
-    fnd = str(fv) if isinstance(fv, int) and not isinstance(fv, bool) else clean_public_text(fv)
+    fv = src.get("founded")
+    fnd = _date_part(fv, "year") if isinstance(fv, Mapping) else _date_part(src, "founded")
     f: list[Any] = [("Employees", ec), ("Size", sz), ("Founded", fnd), ("Type", ct), ("Slogan", sl)]
     m: _D = dict(employee_count=ec, company_size=sz, founded=fnd, company_type=ct, slogan=sl)
     blks: list[str | None] = []
@@ -1264,7 +1268,8 @@ def _li_company(src: _M) -> _D:
 def _gh_contrib(src: _M) -> _D:
     rd = src.get("days") if isinstance(src.get("days"), list) else src.get("contributions")
     ok = [d for d in (rd if isinstance(rd, list) else ()) if isinstance(d, Mapping)]
-    cs = [c for d in ok if (c := _first_int(d, "count", "contributionCount")) is not None]
+    ck = ("contribution_count", "count", "contributionCount")
+    cs = [c for d in ok if (c := _first_int(d, *ck)) is not None]
     tot = _first_int(src, "total_contributions", "totalContributions", "total")
     tot = sum(cs) if tot is None and cs else tot
     act = sum(1 for c in cs if c > 0) if cs else None
@@ -1275,7 +1280,7 @@ def _gh_contrib(src: _M) -> _D:
     return _ex([("Total Contributions", tot), ("Active Days", act_s)], (blk,), m)
 
 
-def _am_extra(src: _M, rid: str) -> _D:
+def _am_extra(src: _M, rid: str = "apple_music.artist") -> _D:
     r = src.get("editorial_notes") or src.get("editorialNotes")
     ed = _first_str(r, "standard", "short") if isinstance(r, Mapping) else clean_public_text(r)
     if rid == "apple_music.artist":
@@ -1283,8 +1288,7 @@ def _am_extra(src: _M, rid: str) -> _D:
         am, al = _sec(src.get("albums"), "Albums", "dur")
         return _ex((), (sm, am), dict(top_songs=sg, albums=al), body=ed)
     dur, alb = _first_int(src, "duration_ms"), _first_str(src, "album_name")
-    ds = f"{dur // 60000}:{(round(dur / 1000) % 60):02d}" if dur is not None else None
-    tm, tk = _sec(src.get("tracks"), "Tracks", "dur")
+    ds, (tm, tk) = _sup.format_duration_ms(dur), _sec(src.get("tracks"), "Tracks", "dur")
     m = dict(album=alb, duration_ms=dur, tracks=tk)
     return _ex([("Album", alb), ("Duration", ds)], (tm,), m, body=ed)
 
@@ -1304,17 +1308,15 @@ def _profile_extra(src: _M, desc: _Route, url: str | None) -> _D:
     if rid == "reddit.profile":
         tk, cr = _first_int(src, "total_karma"), _extract_unix_ts(src)
         return _ex([("Total Karma", tk), ("Created", cr)], m=dict(total_karma=tk, created_at=cr))
-    if rid == "apple_music.artist":
-        return _am_extra(src, rid)
     if rid == "spotify.artist":
         bio, st = _nested_str(src, ("biography", "text")), _map(src, "stats")
         ml = _first_int(st, "monthlyListeners", "monthly_listeners") if st else None
-        rt = _dig(src, ("discography", "topTracks", "items")) or src.get("topTracks")
+        rt = _dig(src, ("discography", "topTracks")) or src.get("topTracks")
         tm, trk = _sec(rt.get("items") if isinstance(rt, Mapping) else rt, "Top Tracks", "plays")
         m = dict(monthly_listeners=ml, top_tracks=trk)
         return _ex([("Monthly Listeners", ml)], (tm,), m, body=bio)
-    fns = {"linkedin.company": _li_company, "github.contributions": _gh_contrib}
-    return fn(src) if (fn := fns.get(rid)) else {}
+    d = {"linkedin.company": _li_company, "github.contributions": _gh_contrib}
+    return _am_extra(src) if rid == "apple_music.artist" else (f(src) if (f := d.get(rid)) else {})
 
 
 def _item_extra(src: _M, desc: _Route) -> _D:
@@ -1340,11 +1342,11 @@ def _item_extra(src: _M, desc: _Route) -> _D:
 
 
 def _tw_seg(seg: _M) -> _D:
-    s, e, ti = _first_str(seg, "startAt"), _first_str(seg, "endAt"), _first_str(seg, "title")
+    s, e = _first_str(seg, "startAt"), _first_str(seg, "endAt")
     cat, can = _named(seg, "category", "categories"), seg.get("isCancelled") is True
     win = f"{s} - {e}" if s and e else (s or e or "Scheduled stream")
-    t_s, c_s = f": {ti}" if ti else "", f" [{cat}]" if cat else ""
-    lbl = f"{'[Cancelled] ' if can else ''}{win}{t_s}{c_s}"
+    t_s = f": {t}" if (t := _first_str(seg, "title", max_chars=120)) else ""
+    lbl = f"{'[Cancelled] ' if can else ''}{win}{t_s}{f' [{cat}]' if cat else ''}"
     d: _D = {"id": _first_str(seg, "id"), "title": lbl, "published_at": s, "category": cat}
     return _nz(d | ({"is_cancelled": True} if can else {}))
 
@@ -1383,10 +1385,7 @@ def _gh_act(raw: _M, summary: _D | None) -> _D | None:
             c = _first_int(e, "commits", "count")
             pts.append(f"{lb} ({c})" if c is not None else lb)
     det = _flat("; ".join(pts), 260) if pts else None
-    if not (ti or det):
-        return summary
-    out = dict(summary or {})
-    return _nz({**({"title": ti} if ti else {}), **({"text": det} if det else {}), **out})
+    return _nz({"title": ti, "text": det, **(summary or {})}) if ti or det else summary
 
 
 def _enrich_item(raw: _M, summary: _D | None, desc: _Route) -> _D | None:
@@ -1408,4 +1407,6 @@ def _enrich_item(raw: _M, summary: _D | None, desc: _Route) -> _D | None:
         summary |= _nz({"forks": fk, "language": _first_str(raw, "language")})
     elif rid == "soundcloud.artist_tracks":
         summary |= _nz({"plays": _first_int(raw, "playback_count")})
+    elif rid == "twitch.schedule":
+        summary |= _nz({k: raw.get(k) for k in ("published_at", "category", "is_cancelled")})
     return summary

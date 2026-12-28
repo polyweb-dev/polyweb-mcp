@@ -59,6 +59,7 @@ __all__ = [
     "encode_wire_body_value",
     "encode_wire_query_value",
     "extract_next_cursor",
+    "format_duration_ms",
     "is_forbidden_metadata_key",
     "safe_public_http_url",
     "sanitize_public_value",
@@ -649,6 +650,12 @@ def sanitize_public_value(value: Any, *, depth: int = 0, key: str | None = None)
     if isinstance(value, Mapping):
         return _sanitize_public_mapping(value, depth)
     return None
+
+
+def format_duration_ms(ms: int | None) -> str | None:
+    if ms is None or isinstance(ms, bool) or ms < 0:
+        return None
+    return "{}:{:02d}".format(*divmod((ms + 500) // 1_000, 60))
 
 
 def bound_public_metadata(raw: Mapping[str, Any]) -> dict[str, Any]:

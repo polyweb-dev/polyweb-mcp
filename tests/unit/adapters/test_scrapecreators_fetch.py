@@ -1998,7 +1998,7 @@ def test_render_linkedin_and_reddit_remaining_routes() -> None:
             ],
             "education": [
                 {"school": {"name": "State Tech"}, "degree": "BS CS", "start_date": "2016"},
-                {"schoolName": "Bootcamp"},
+                {"schoolName": "Bootcamp", "member": {"startDate": 2018, "endDate": 2020}},
             ],
             "recentPosts": [
                 {
@@ -2025,6 +2025,7 @@ def test_render_linkedin_and_reddit_remaining_routes() -> None:
     assert "- AlphaLabs (2020 - 2022)" in li_prof.document.content
     assert "## Education" in li_prof.document.content
     assert "- State Tech — BS CS (2016)" in li_prof.document.content
+    assert "- Bootcamp (2018 - 2020)" in li_prof.document.content
     assert "## Recent Posts" in li_prof.document.content
     assert "…](https://www.linkedin.com/posts/synth-founder_1) (2026-04-01)" in (
         li_prof.document.content
@@ -2202,6 +2203,9 @@ def test_render_twitch_kick_rumble_snapchat_remaining_routes() -> None:
         tw_sch.document.content
     )
     assert "[Cancelled] 2026-04-21T18:00:00Z [Chess]" in tw_sch.document.content
+    assert tw_sch.document.metadata["items"][0]["published_at"] == "2026-04-20T18:00:00Z"
+    assert tw_sch.document.metadata["items"][0]["category"] == "Software"
+    assert tw_sch.document.metadata["items"][1]["is_cancelled"] is True
     tw_empty = _norm("twitch.schedule", {"channel": {}}, "https://www.twitch.tv/empty/schedule")
     assert "No items returned." in tw_empty.document.content
 
@@ -2362,12 +2366,22 @@ def test_render_twitch_kick_rumble_snapchat_remaining_routes() -> None:
                     "replyPosterDisplayName": "SnapFour",
                     "reactCounts": {},
                 },
+                {
+                    "id": "r5",
+                    "replyText": "List shape!",
+                    "replyPosterDisplayName": "SnapFive",
+                    "reactCounts": [
+                        {"reactTypeId": 1, "reactCount": 829},
+                        {"reactTypeId": 2, "reactCount": 11},
+                    ],
+                },
             ]
         },
         "https://www.snapchat.com/spotlight/sp1",
     )
     assert "- **SnapOne** (12 pts · 4 replies): Awesome!" in sn_cm.document.content
-    assert [c.get("score") for c in sn_cm.document.metadata["comments"]] == [12, 5, 9, None]
+    assert "- **SnapFive** (840 pts): List shape!" in sn_cm.document.content
+    assert [c.get("score") for c in sn_cm.document.metadata["comments"]] == [12, 5, 9, None, 840]
     assert sn_cm.document.metadata["comments"][0]["reply_count"] == 4
 
     sn_prof = _norm(
@@ -2403,7 +2417,10 @@ def test_render_github_pinterest_media_linkme_amazon_soundcloud() -> None:
             "username": "synthdev",
             "contributions": {
                 "total_contributions": 412,
-                "days": [{"date": "2026-04-01", "count": 5}, {"date": "2026-04-02", "count": 0}],
+                "days": [
+                    {"date": "2026-04-01", "contribution_count": 5},
+                    {"date": "2026-04-02", "contribution_count": 0},
+                ],
             },
         },
         "https://github.com/synthdev",
@@ -2521,9 +2538,7 @@ def test_render_github_pinterest_media_linkme_amazon_soundcloud() -> None:
             "profile": {"name": "Synth Wave", "biography": {"text": "Electronic duo."}},
             "stats": {"followers": 5000, "monthlyListeners": 88000},
             "discography": {
-                "topTracks": {
-                    "items": [{"track": {"id": "t1", "name": "Midnight", "playcount": "1200000"}}]
-                }
+                "topTracks": [{"track": {"id": "t1", "name": "Midnight", "playcount": "1200000"}}]
             },
         },
         "https://open.spotify.com/artist/a1",
@@ -2546,14 +2561,19 @@ def test_render_github_pinterest_media_linkme_amazon_soundcloud() -> None:
             "data": {
                 "name": "Synth Composer",
                 "editorial_notes": {"standard": "Ambient pioneer."},
-                "top_songs": [{"title": "Dawn", "duration_ms": 215000}],
+                "top_songs": [
+                    {"title": "Dawn", "duration_ms": 239700},
+                    {"title": "Short", "duration_ms": 59500},
+                    {"title": "Huge", "duration_ms": 10**400},
+                ],
                 "albums": [{"title": "Horizons", "url": "https://music.apple.com/us/album/h/1"}],
             }
         },
         "https://music.apple.com/us/artist/synth/1",
     )
     assert "Ambient pioneer." in am_art.document.content
-    assert "- Dawn (3:35)" in am_art.document.content
+    assert "- Dawn (4:00)" in am_art.document.content
+    assert "- Short (1:00)" in am_art.document.content
     assert "- [Horizons](https://music.apple.com/us/album/h/1)" in am_art.document.content
 
     am_alb = _norm(

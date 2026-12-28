@@ -8,6 +8,7 @@ private contact details, secrets, or diagnostics.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -18,6 +19,7 @@ from polyweb.adapters._scrapecreators_support import (
     bound_public_metadata,
     canonicalize_public_url,
     clean_public_text,
+    format_duration_ms,
     safe_public_http_url,
 )
 from polyweb.infrastructure.dates import parse_published_datetime
@@ -220,7 +222,7 @@ def extract_collection_items(
 def _fb_snap(s: Mapping[str, Any], m: dict[str, Any]) -> None:
     def _t(v: object, mx: int = _MAX_SNIPPET_CHARS) -> str | None:
         r = clean_public_text(v.get("text") if isinstance(v, Mapping) else v, max_chars=mx)
-        return None if r is None or (r.startswith("{{") and r.endswith("}}")) else r
+        return (" ".join(re.sub(r"\{\{[^{}]*\}\}", "", r).split()) or None) if r else None
 
     bt, pts, ti = _t(s.get("body")), [], _t(s.get("title"), _MAX_TITLE_CHARS)
     for c in s["cards"][:10] if isinstance(s.get("cards"), list) else ():
@@ -649,7 +651,7 @@ def _fallback_snip(item: Mapping[str, Any], rid: str, bucket: str, src: str) -> 
         kind = (_first_str(item, "__typename") or bucket.removesuffix("V2").rstrip("s")).lower()
         d, dt = item.get("duration"), item.get("date")
         ms = _first_int(d, "totalMilliseconds") if isinstance(d, Mapping) else None
-        dur = f"{ms // 60000}:{(round(ms / 1000) % 60):02d}" if ms is not None else None
+        dur = format_duration_ms(ms)
         yr = str(y) if isinstance(dt, Mapping) and (y := _first_int(dt, "year")) else None
         alb, who = _nested_str(item, ("albumOfTrack", "name")), src if src != "spotify" else None
         return _join_parts(who, alb, dur, yr) or f"Spotify {kind}"

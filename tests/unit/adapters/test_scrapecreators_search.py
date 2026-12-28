@@ -2055,7 +2055,8 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
                     "url": "https://www.facebook.com/ads/library/?id=ad2",
                     "page_name": "Synth Brand",
                     "snapshot": {
-                        "body": {"text": "Launch your workflow faster.\nSecond line."},
+                        "title": "{{a}} Launch faster {{b}}",
+                        "body": {"text": "Get {{product.name}} today.\nSecond line."},
                         "cards": [{"body": {"text": "Bonus card copy"}}],
                     },
                 },
@@ -2074,6 +2075,7 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
     assert fb_ads.results[0].title == "Spring Kit"
     assert fb_ads.results[0].snippet == "Spring Kit · Save 20% today · Bundle · Free shipping"
     assert "{{" not in fb_ads.results[0].title and "{{" not in fb_ads.results[0].snippet
-    assert fb_ads.results[1].title == "Launch your workflow faster."
+    assert fb_ads.results[1].title == "Launch faster"
+    assert "Get today." in fb_ads.results[1].snippet and "{{" not in fb_ads.results[1].snippet
     assert "Bonus card copy" in fb_ads.results[1].snippet
     assert fb_ads.results[2].title == "Fallback Advertiser"
