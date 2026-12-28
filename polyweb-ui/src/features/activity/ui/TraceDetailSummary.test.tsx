@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { render, screen, within } from "@testing-library/react"
-import { mapTraceDetail } from "@/domains/activity"
-import { traceDetailFixture } from "@/test/fixtures/activity"
+import { deriveProviderAttempts, mapTraceDetail } from "@/domains/activity"
+import { aggregatedTraceDetailFixture, traceDetailFixture } from "@/test/fixtures/activity"
 import { TraceDetailSummary } from "./TraceDetailSummary"
 
 /**
@@ -237,7 +237,6 @@ describe("TraceDetailSummary total latency of an inconsistent root", () => {
     const rail = screen.getByText("Provider").closest("dl")!
     expect(within(rail).getByText("Firecrawl")).toBeInTheDocument()
     const meta = screen.getByLabelText("Billing and routing")
-    expect(meta.className).toContain("lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.35fr)_minmax(0,1.15fr)_minmax(0,0.95fr)_minmax(0,0.65fr)]")
     const unbilledVal = within(meta).getByText("$0 Unbilled")
     expect(unbilledVal).toBeInTheDocument()
     expect(unbilledVal.className).not.toContain("text-[var(--muted)]")
@@ -266,43 +265,47 @@ describe("TraceDetailSummary total latency of an inconsistent root", () => {
 
 
 /**
- * #272 §3.3-3.4: the cache row sits on the same grid as the rows above it, and
- * its dividers survive the wrap that a full cache-hit strip causes.
+ * The strips hold a varying number of facts. Whatever the count, a strip fills
+ * its row and every cell draws the same hairlines, so no border can go missing.
  */
-describe("TraceDetailSummary cache provenance layout", () => {
-  it("lays the cache row on the same grid as the rows above it", () => {
-    const trace = mapTraceDetail(traceDetailFixture({ cache_hit_tier: "miss", cache_mode: "auto", cache_category: "dynamic" }))
-    render(<TraceDetailSummary trace={trace} attempt={null} />)
-    const strip = screen.getByLabelText("Cache provenance")
-    const rail = screen.getByText("Status").closest("dl")!
-    const gridOf = (el: Element) => el.className.split(" ").filter((c) => c.includes("grid-cols"))
-    expect(gridOf(strip)).toEqual(gridOf(rail))
-    expect(screen.getByText("Live")).toHaveClass("text-[var(--text-strong)]")
+describe("TraceDetailSummary strip layout", () => {
+  const cacheHit = {
+    cache_hit_tier: "url", cache_origin: "local", cache_savings_usd: "0.0019", cache_age_seconds: 36,
+    cache_ttl_remaining_seconds: 240, cache_category: "semi_static", cache_mode: "auto",
+  }
+  const live = { cache_hit_tier: "miss", cache_category: "semi_static", cache_mode: "auto" }
+  const billed = { billed: true, cost_usd: "0.00188", routing: { mode: "require", providers: ["scrapecreators"], fallback: true } }
+
+  /** Columns a strip occupies out of five, or "one row" when it splits evenly. */
+  function filled(strip: Element): number | "one row" {
+    if (strip.classList.contains("lg:grid-flow-col")) return "one row"
+    expect(strip).toHaveClass("lg:grid-cols-5")
+    return Array.from(strip.children).reduce((sum, { className }) => sum + Number(/lg:col-span-(\d)/.exec(className)?.[1] ?? 1), 0)
+  }
+
+  it.each([
+    ["live fetch", { ...live, ...billed }, [5, 3, 3], [5, 5, 5]],
+    ["seven-fact cache hit", { ...cacheHit, ...billed }, [5, 3, 7], [5, 5, "one row"]],
+    ["eight-fact semantic hit", { ...cacheHit, cache_similarity: 0.93 }, [5, 8], [5, "one row"]],
+    ["metadata only", { ...live, input: null, output: null }, [5, 3], [5, 5]],
+    ["billing, routing and retries", { ...billed, retry_count: 2 }, [5, 4], [5, 5]],
+    ["live bypass", { cache_hit_tier: "bypass", cache_bypass_reason: "cache_mode_live", cache_mode: "live" }, [5, 2], [5, 5]],
+  ])("fills every row and borders every cell: %s", (_name, fields, counts, columns) => {
+    const { container } = render(<TraceDetailSummary trace={mapTraceDetail(traceDetailFixture(fields))} attempt={null} />)
+    const strips = Array.from(container.querySelectorAll("dl"))
+    expect(strips.map((strip) => strip.children.length)).toEqual(counts)
+    expect(strips.map(filled)).toEqual(columns)
+    for (const cell of strips.flatMap((strip) => Array.from(strip.children))) {
+      expect(cell).toHaveClass("border-t", "border-l")
+      expect(cell.className).not.toMatch(/border-[tl]-0/)
+    }
   })
 
-  it("closes the wrapped row's dividers when a cache hit fills more than five cells", () => {
-    // A semantic hit carries Source, Saved, Age, Expires in, Similarity,
-    // Category and Cache mode: seven cells over a five-column lg grid.
-    const trace = mapTraceDetail(
-      traceDetailFixture({
-        cache_hit_tier: "semantic",
-        cache_mode: "auto",
-        cache_category: "dynamic",
-        cache_similarity: 0.93,
-        cache_savings_usd: 0.004,
-        cache_age_seconds: 120,
-        cache_ttl_remaining_seconds: 3_600,
-      })
-    )
-    render(<TraceDetailSummary trace={trace} attempt={null} />)
-    const cells = Array.from(screen.getByLabelText("Cache provenance").children)
-    expect(cells.length).toBeGreaterThan(5)
-    // First cell of each lg row opens it; the rest carry a left hairline.
-    expect(cells[0]).toHaveClass("lg:border-l-0")
-    expect(cells[5]).toHaveClass("lg:border-l-0")
-    expect(cells[1]).toHaveClass("lg:border-l")
-    // The wrapped row is separated from the one above it.
-    expect(cells[4]).toHaveClass("lg:border-t-0")
-    expect(cells[5]).toHaveClass("lg:border-t")
+  it("shows only the attempt's own strip when scoped to a provider", () => {
+    const trace = mapTraceDetail(aggregatedTraceDetailFixture())
+    const attempt = deriveProviderAttempts(trace.stages, trace.provider)[0]!
+    const { container } = render(<TraceDetailSummary trace={trace} attempt={attempt} />)
+    expect(container.querySelectorAll("dl")).toHaveLength(1)
+    expect(screen.getByText("Provider latency")).toBeInTheDocument()
   })
 })
