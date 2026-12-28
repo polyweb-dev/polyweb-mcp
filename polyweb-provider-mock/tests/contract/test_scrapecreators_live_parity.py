@@ -116,7 +116,8 @@ _FETCH_ROWS: tuple[str, ...] = (
     ),
     (
         "truthsocial.com/@synth|posts|"
-        "First paragraph. Second paragraph.;;Chart graphic;;truthsocial.com/@synth/posts/99|"
+        "First paragraph. Second paragraph.;;Chart graphic;;"
+        "[1 video attachment];;truthsocial.com/@synth/posts/99|"
     ),
     (
         "www.linkedin.com/in/synth-dev||## Experience;;- SynthCorp (2023);;"
@@ -170,7 +171,8 @@ _FETCH_ROWS: tuple[str, ...] = (
     ),
     (
         "open.spotify.com/artist/a1||Synthetic electronic duo.;;"
-        'Midnight Synth (1,200,000 plays)|{"monthly_listeners":88000}'
+        "Midnight Synth (1,200,000 plays);;"
+        '## Albums;;Neon Horizons;;2024-01-01 · 12 tracks|{"monthly_listeners":88000}'
     ),
     'open.spotify.com/track/t1||Synth Artist|{"author":"Synth Artist"}',
     "music.apple.com/us/artist/synth/1||Ambient.;;Dawn (4:00);;Horizons|",
@@ -275,6 +277,15 @@ def _assert_real_wire_shape(rid: str, b1: dict[str, Any], norm: Any) -> None:
         _assert_synth_luhn(meta["id"], 18)
     elif rid == "facebook.comments":
         _assert_synth_luhn(meta["feedback_id"], 16)
+    elif rid == "truthsocial.posts":
+        assert any(p.get("signature") == "WyJhbm9uOnN5bnRoIiwxLDBd" for p in b1["posts"])
+        assert "WyJhbm9u" not in norm.document.content + json.dumps(meta)
+    elif rid == "spotify.artist":
+        assert b1["discography"]["albums"]
+        albs = meta["albums"]
+        assert len(albs) == 1 and albs[0]["name"] == "Neon Horizons"
+        assert albs[0]["release_date"] == "2024-01-01" and albs[0]["track_count"] == 12
+        assert albs[0]["url"].startswith("https://open.spotify.com/album/spa_")
 
 
 @pytest.mark.parametrize(
@@ -458,6 +469,10 @@ async def test_search_live_parity_luhn_ids_placeholders_and_reddit_sentinel(
         if rid == "spotify.search.search":
             assert "item" not in b1["topResultsV2"][0]
             assert b1["topResultsV2"][0]["__typename"] == "Track"
+            assert b1["topResultsV2"][1]["sectionType"] == "PLAYLISTS"
+            pl_hits = [r for r in norm.results if "/playlist/pl_" in str(r.url)]
+            assert len(pl_hits) == 1
+            assert pl_hits[0].source == "Synth Curator" and pl_hits[0].snippet == "Synth Curator"
         if norm.next_cursor is not None:
             r2 = await client.get(path, params={**params, "cursor": norm.next_cursor}, headers=hdr)
             b2 = r2.json()

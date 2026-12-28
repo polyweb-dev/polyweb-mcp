@@ -652,11 +652,20 @@ def _b_creators(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         td = {"__typename": "Track", "id": f"top_{hid}", "uri": f"spotify:track:top_{hid}"}
         td.update(name=t.title(), artists=[_obj(profile=_obj(name="Synth Band"))])
         td.update(albumOfTrack=_obj(name="Neon"), duration=_obj(totalMilliseconds=239700))
+        ow = {"__typename": "User", "name": "Synth Curator", "username": "synth_curator"}
+        pld = {"__typename": "Playlist", "name": f"{t.title()} Mix", "description": ""}
+        pld.update(
+            uri=f"spotify:playlist:pl_{hid}",
+            ownerV2={"__typename": "UserResponseWrapper", "data": ow},
+        )
+        pl_sec = _obj(
+            sectionType="PLAYLISTS", items=[{"__typename": "PlaylistResponseWrapper", "data": pld}]
+        )
         d = _obj(albumsV2=[{"id": f"alb_{hid}", "__typename": "Album", "name": t.title()}])
         d.update(artists=[{"id": f"art_{hid}", "__typename": "Artist", "profile": _obj(name=t)}])
         d.update(tracksV2=[{"id": f"trk_{hid}", "__typename": "Track", "name": f"{t} Theme"}])
         d.update(audiobooks=[], chipOrder=[_obj(typeName="TRACK")], episodes=[], genres=[])
-        d.update(playlists=[], podcasts=[], topResultsV2=[td], users=[])
+        d.update(playlists=[], podcasts=[], topResultsV2=[td, pl_sec], users=[])
         return d
     if kind == "spotify_track":
         tid = _str(p, "id") or _slug(_str(p, "url"), hid)
@@ -1036,7 +1045,10 @@ def _live_micro(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
     p1.update(content="<p>First paragraph.</p><p>Second paragraph.</p>", media_attachments=[])
     p2i = _obj(id=f"ts_{h6}_{pg}", url=f"{base_u}/{h6}_{pg}", account=acct)
     p2i.update(content="", media_attachments=[_obj(type="image", description="Chart graphic")])
-    return _obj(posts=[p1, p2i], next_max_id=_cur("ts.posts", t, p2))
+    p3i = _obj(id=f"tsv_{h6}_{pg}", url=f"{base_u}/v_{h6}_{pg}", account=acct, text="")
+    p3i.update(content="<p></p>", signature="WyJhbm9uOnN5bnRoIiwxLDBd")
+    p3i["media_attachments"] = [_obj(type="video", description=None)]
+    return _obj(posts=[p1, p2i, p3i], next_max_id=_cur("ts.posts", t, p2))
 
 
 def _live_stream(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
@@ -1119,9 +1131,16 @@ def _live_media_a(kind: str, p: Mapping[str, Any], t: str) -> dict[str, Any]:
         return _obj(**d, updated_at=_ISO_TS, refinements=[ref])
     if kind == "sp_artist":
         trk = _obj(track=_obj(id=f"spt_{h6}", name="Midnight Synth", playcount="1200000"))
+        alb_id = f"spa_{h6}"
+        alb = _obj(id=alb_id, name="Neon Horizons", type="ALBUM", uri=f"spotify:album:{alb_id}")
+        alb.update(label="Synth Records", date=_obj(day=1, month=1, year=2024, precision="DAY"))
+        alb.update(tracks=_obj(totalCount=12))
+        alb["sharingInfo"] = _obj(
+            shareId=f"sh_{h6}", shareUrl=f"https://open.spotify.com/album/{alb_id}"
+        )
         prof = _obj(name=f"Synth Wave {h6}", biography=_obj(text="Synthetic electronic duo."))
         st = _obj(followers=5000, monthlyListeners=88000)
-        return _obj(id=aid, profile=prof, stats=st, discography=_obj(topTracks=[trk]))
+        return _obj(id=aid, profile=prof, stats=st, discography=_obj(topTracks=[trk], albums=[alb]))
     if kind == "am_artist":
         d = _obj(id=aid, name=f"Synth Composer {h6}", editorial_notes=_obj(standard="Ambient."))
         d.update(top_songs=[_obj(title="Dawn", duration_ms=239700)])

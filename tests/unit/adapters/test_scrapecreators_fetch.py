@@ -1962,16 +1962,69 @@ def test_render_collections_envelopes_urls_and_truthsocial_html() -> None:
                     "content": "",
                     "media_attachments": [{"type": "image", "description": "Chart graphic"}],
                 },
+                {
+                    "id": "ts3",
+                    "url": "https://truthsocial.com/@synth/posts/ts3",
+                    "account": {"display_name": "Synth Account"},
+                    "text": "",
+                    "content": "<p></p>",
+                    "signature": "WyJhbm9uOnN5bnRoIiwxLDBd",
+                    "media_attachments": [{"type": "video", "description": None}],
+                },
             ]
         },
         descriptor=ROUTE_BY_ID["truthsocial.posts"],
         requested_url="https://truthsocial.com/@synth",
         fetched_at=FIXED_NOW,
     )
-    ts0, ts1 = ts.document.metadata["items"][0], ts.document.metadata["items"][1]
+    ts0, ts1, ts2 = ts.document.metadata["items"][:3]
     assert ts0["text"] == "STATES At noon" and ts0["author"] == "Synth Account"
     assert ts0["score"] == 10 and ts0["comments"] == 2 and ts0["shares"] == 3
     assert ts1["text"] == "Chart graphic"
+    assert ts2["text"] == "[1 video attachment]"
+    assert ts2["url"] == "https://truthsocial.com/@synth/posts/ts3"
+    assert "WyJhbm9u" not in ts.document.content + json.dumps(ts.document.metadata)
+
+    # Truth Social item/profile never leak opaque signature; TikTok keeps signature bio
+    ts_item = _norm(
+        "truthsocial.post",
+        {
+            "id": "ts3",
+            "url": "https://truthsocial.com/@synth/posts/ts3",
+            "account": {"display_name": "Synth Account"},
+            "text": "",
+            "content": "<p></p>",
+            "signature": "WyJhbm9uOnN5bnRoIiwxLDBd",
+            "media_attachments": [{"type": "video", "description": None}],
+        },
+        "https://truthsocial.com/@synth/posts/ts3",
+    )
+    assert ts_item.document.title == "[1 video attachment]"
+    assert "WyJhbm9u" not in ts_item.document.content + json.dumps(ts_item.document.metadata)
+    ts_prof = _norm(
+        "truthsocial.profile",
+        {"acct": "synth", "display_name": "Synth", "signature": "WyJhbm9uOnN5bnRoIiwxLDBd"},
+        "https://truthsocial.com/@synth",
+    )
+    assert "WyJhbm9u" not in ts_prof.document.content + json.dumps(ts_prof.document.metadata)
+    tt_prof = _norm(
+        "tiktok.profile",
+        {"user": {"uniqueId": "tt_bio", "nickname": "TT Bio", "signature": "Daily synth tips"}},
+        "https://www.tiktok.com/@tt_bio",
+    )
+    assert "Daily synth tips" in tt_prof.document.content
+    tt_fol = _norm(
+        "tiktok.followers",
+        {"followers": [{"uid": "u2", "nickname": "Fan", "signature": "Creator bio"}]},
+        "https://www.tiktok.com/@tt_bio",
+    )
+    assert tt_fol.document.metadata["items"][0]["text"] == "Creator bio"
+    tt_vid = _norm(
+        "tiktok.video",
+        {"aweme_detail": {"aweme_id": "v9", "signature": "TikTok item bio"}},
+        "https://www.tiktok.com/@tt_bio/video/v9",
+    )
+    assert tt_vid.document.title == "TikTok item bio"
     assert clean_public_text("<p>STATES</p><p>At</p>") == "STATES At"
     assert clean_public_text("def f(a, b):\n    return a < b\n  - nested <3") == (
         "def f(a, b):\n    return a < b\n  - nested <3"
@@ -2531,14 +2584,42 @@ def test_render_github_pinterest_media_linkme_amazon_soundcloud() -> None:
     )
     assert pin_list_imgs.document.metadata["image_count"] == 2
 
-    # Spotify artist & track (list firstArtist)
+    # Spotify artist (topTracks + discography.albums plain-list/wrapped/fallbacks) & track
     sp_art = _norm(
         "spotify.artist",
         {
             "profile": {"name": "Synth Wave", "biography": {"text": "Electronic duo."}},
             "stats": {"followers": 5000, "monthlyListeners": 88000},
             "discography": {
-                "topTracks": [{"track": {"id": "t1", "name": "Midnight", "playcount": "1200000"}}]
+                "topTracks": [{"track": {"id": "t1", "name": "Midnight", "playcount": "1200000"}}],
+                "albums": [
+                    {
+                        "id": "alb1",
+                        "name": "Neon Horizons",
+                        "type": "ALBUM",
+                        "uri": "spotify:album:alb1",
+                        "label": "Synth Records",
+                        "date": {"day": 1, "month": 1, "year": 2024, "precision": "DAY"},
+                        "tracks": {"totalCount": 12},
+                        "sharingInfo": {
+                            "shareId": "sh1",
+                            "shareUrl": "https://open.spotify.com/album/alb1",
+                        },
+                    },
+                    {
+                        "id": "alb2",
+                        "name": "Solo Cut",
+                        "uri": "spotify:album:alb2",
+                        "date": {"month": 5, "year": 2025, "precision": "MONTH"},
+                        "tracks": {"totalCount": 1},
+                    },
+                    {
+                        "id": "alb3",
+                        "name": "Archive",
+                        "date": {"year": 2020},
+                    },
+                    {},
+                ],
             },
         },
         "https://open.spotify.com/artist/a1",
@@ -2546,6 +2627,68 @@ def test_render_github_pinterest_media_linkme_amazon_soundcloud() -> None:
     assert "Electronic duo." in sp_art.document.content
     assert "- **Monthly Listeners:** 88000" in sp_art.document.content
     assert "- Midnight (1,200,000 plays)" in sp_art.document.content
+    assert "## Albums" in sp_art.document.content
+    assert (
+        "- [Neon Horizons](https://open.spotify.com/album/alb1) (2024-01-01 · 12 tracks)"
+        in sp_art.document.content
+    )
+    assert (
+        "- [Solo Cut](https://open.spotify.com/album/alb2) (2025-05 · 1 track)"
+        in sp_art.document.content
+    )
+    assert "- Archive (2020)" in sp_art.document.content
+    assert sp_art.document.metadata["albums"] == [
+        {
+            "id": "alb1",
+            "name": "Neon Horizons",
+            "release_date": "2024-01-01",
+            "track_count": 12,
+            "url": "https://open.spotify.com/album/alb1",
+        },
+        {
+            "id": "alb2",
+            "name": "Solo Cut",
+            "release_date": "2025-05",
+            "track_count": 1,
+            "url": "https://open.spotify.com/album/alb2",
+        },
+        {"id": "alb3", "name": "Archive", "release_date": "2020"},
+    ]
+
+    sp_art_wrapped = _norm(
+        "spotify.artist",
+        {
+            "profile": {"name": "Wrapped Act"},
+            "discography": {
+                "albums": [],
+                "popularReleasesAlbums": {
+                    "items": [
+                        {
+                            "name": "Popular LP",
+                            "date": {"isoString": "2023-08-15T00:00:00Z"},
+                            "uri": "spotify:album:pop1",
+                        }
+                    ]
+                },
+            },
+        },
+        "https://open.spotify.com/artist/a2",
+    )
+    assert "- [Popular LP](https://open.spotify.com/album/pop1) (2023-08-15T00:00:00Z)" in (
+        sp_art_wrapped.document.content
+    )
+    sp_art_top_albums = _norm(
+        "spotify.artist",
+        {
+            "profile": {"name": "Top Albums Act"},
+            "albums": [{"title": "Legacy LP", "release_date": "2021-04-02", "track_count": 8}],
+        },
+        "https://open.spotify.com/artist/a3",
+    )
+    assert "- Legacy LP (2021-04-02 · 8 tracks)" in sp_art_top_albums.document.content
+    assert sp_art_top_albums.document.metadata["albums"] == [
+        {"name": "Legacy LP", "release_date": "2021-04-02", "track_count": 8}
+    ]
 
     sp_trk = _norm(
         "spotify.track",

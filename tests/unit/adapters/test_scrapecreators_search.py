@@ -1875,7 +1875,7 @@ def test_search_remaining_renderers_reddit_pinterest_spotify() -> None:
     assert pin.results[0].source == "Synth Pinner"
     assert pin.results[1].source == "pinterest"
 
-    # Spotify search: topResultsV2 prioritized + artists/albums/playlists/tracks snippets
+    # Spotify search: topResultsV2 (incl. section containers) + artists/albums/playlists/tracks
     sp = normalize_scrapecreators_search_response(
         {
             "success": True,
@@ -1891,7 +1891,42 @@ def test_search_remaining_renderers_reddit_pinterest_spotify() -> None:
                             "duration": {"totalMilliseconds": 195000},
                         }
                     }
-                }
+                },
+                {
+                    "sectionType": "PLAYLISTS",
+                    "items": [
+                        {
+                            "__typename": "PlaylistResponseWrapper",
+                            "data": {
+                                "__typename": "Playlist",
+                                "name": "Deep Synth Mix",
+                                "description": "",
+                                "uri": "spotify:playlist:pl_top1",
+                                "ownerV2": {
+                                    "__typename": "UserResponseWrapper",
+                                    "data": {
+                                        "__typename": "User",
+                                        "name": "Synth Curator",
+                                        "username": "synth_curator",
+                                    },
+                                },
+                            },
+                        },
+                        {
+                            "__typename": "PlaylistResponseWrapper",
+                            "data": {
+                                "__typename": "Playlist",
+                                "name": "Handle Mix",
+                                "description": "",
+                                "uri": "spotify:playlist:pl_top2",
+                                "ownerV2": {
+                                    "__typename": "UserResponseWrapper",
+                                    "data": {"__typename": "User", "username": "only_handle"},
+                                },
+                            },
+                        },
+                    ],
+                },
             ],
             "tracksV2": [
                 {"id": "top1", "__typename": "Track", "name": "Top Track"},
@@ -1931,13 +1966,21 @@ def test_search_remaining_renderers_reddit_pinterest_spotify() -> None:
         query="synth",
         now=FIXED_NOW,
     )
-    assert len(sp.results) == 4
+    assert sp.parse_errors == ()
+    assert len(sp.results) == 6
     assert str(sp.results[0].url) == "https://open.spotify.com/track/top1"
     assert sp.results[0].source == "Synth Band"
     assert sp.results[0].snippet == "Synth Band · Neon Album · 3:15"
-    assert sp.results[1].snippet == "Album Act · 2025"
-    assert sp.results[2].title == "Solo Synth" and sp.results[2].snippet == "Spotify artist"
-    assert sp.results[3].source == "Playlist Host" and sp.results[3].snippet == "Playlist Host"
+    assert str(sp.results[1].url) == "https://open.spotify.com/playlist/pl_top1"
+    assert sp.results[1].title == "Deep Synth Mix"
+    assert sp.results[1].source == "Synth Curator"
+    assert sp.results[1].snippet == "Synth Curator"
+    assert str(sp.results[2].url) == "https://open.spotify.com/playlist/pl_top2"
+    assert sp.results[2].source == "only_handle"
+    assert sp.results[2].snippet == "only_handle"
+    assert sp.results[3].snippet == "Album Act · 2025"
+    assert sp.results[4].title == "Solo Synth" and sp.results[4].snippet == "Spotify artist"
+    assert sp.results[5].source == "Playlist Host" and sp.results[5].snippet == "Playlist Host"
 
 
 def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
@@ -1970,7 +2013,7 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
     )
     assert ig_prof.results[0].snippet == "@synth_p · 900 followers · Instagram profile"
 
-    # TikTok users & Threads users snippets (with populated fields and empty fallback)
+    # TikTok users keep signature bio while non-TikTok search ignores opaque signature tokens
     tt_u = normalize_scrapecreators_search_response(
         {
             "success": True,
@@ -1985,6 +2028,13 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
                     }
                 },
                 {"user_info": {"uid": "2", "url": "https://www.tiktok.com/@anon"}},
+                {
+                    "user_info": {
+                        "uid": "3",
+                        "unique_id": "sig_tt",
+                        "signature": "Synthetic TikTok bio",
+                    }
+                },
             ],
         },
         descriptor=ROUTE_BY_ID["tiktok.search.users"],
@@ -1993,6 +2043,26 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
     )
     assert tt_u.results[0].snippet == "@synth_tt · Verified Creator · 12,000 followers · 45 videos"
     assert tt_u.results[1].snippet == "TikTok user"
+    assert tt_u.results[2].snippet == "Synthetic TikTok bio"
+
+    non_tt_sig = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "posts": [
+                {
+                    "id": "p1",
+                    "code": "C1",
+                    "user": {"username": "synth_th"},
+                    "signature": "WyJhbm9uOnN5bnRoIiwxLDBd",
+                }
+            ],
+        },
+        descriptor=ROUTE_BY_ID["threads.search.search"],
+        query="synth",
+        now=FIXED_NOW,
+    )
+    assert "WyJhbm9u" not in non_tt_sig.results[0].title
+    assert "WyJhbm9u" not in non_tt_sig.results[0].snippet
 
     th_u = normalize_scrapecreators_search_response(
         {

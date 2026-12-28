@@ -14,7 +14,7 @@ import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from polyweb.adapters import _scrapecreators_support as _sup
 from polyweb.adapters._scrapecreators_support import clean_public_text, safe_public_http_url
@@ -55,7 +55,7 @@ cr reply_comment_total child_comment_count reply_count replyCount
 c commentCountInt comment_count commentCount num_comments reply_count replyCount replies_count
 pr formatted_amount real_price format_price sale_price_format amount
 ft title name headline full_name nickname username unique_id
-fx selftext description text caption full_text desc review_text content signature
+fx selftext description text caption full_text desc review_text content
 fi rest_id id post_id aweme_id review_id pk cid uid
 fs score likeCountInt like_count likeCount digg_count favorite_count favourites_count
 fs reactionCount reaction_count viewCountInt
@@ -175,6 +175,10 @@ def _extract_unix_ts(src: Mapping[str, Any]) -> str | None:
 
 def _extract_nested_text(src: Mapping[str, Any], *, max_chars: int | None = None) -> str | None:
     return next((t for p in _TEXT_PATHS if (t := _nested_str(src, p, max_chars))), None)
+
+
+def _sig(platform: str) -> tuple[str, ...]:
+    return ("signature",) if platform == "tiktok" else ()
 
 
 def _extract_media_fallback(src: Mapping[str, Any]) -> str | None:
@@ -565,7 +569,7 @@ def render_profile(
         "bio",
         "pageIntro",
         "about",
-        "signature",
+        *_sig(descriptor.platform),
         "headline",
         "note",
     )
@@ -895,6 +899,7 @@ def render_item(
         "desc",
         "content",
         "message",
+        *_sig(descriptor.platform),
     )
     body = _extract_nested_text(src) or body or _extract_media_fallback(src)
     body = body or ex.get("body")
@@ -1070,7 +1075,9 @@ def _feed_item_url(src: Mapping[str, Any], desc: ScrapeCreatorsRouteDescriptor) 
 def _collection_item_summary(item: Mapping[str, Any], desc: _Route) -> dict[str, Any] | None:
     item = _unwrap_feed_entry(item)
     title = _first_str(item, *_K["ft"], max_chars=200)
-    text = _extract_nested_text(item, max_chars=500) or _first_str(item, *_K["fx"], max_chars=500)
+    text = _extract_nested_text(item, max_chars=500) or _first_str(
+        item, *_K["fx"], *_sig(desc.platform), max_chars=500
+    )
     text = text or _extract_media_fallback(item)
     text = _flat(text, 300) if text else None
     url = _feed_item_url(item, desc)
@@ -1293,6 +1300,68 @@ def _am_extra(src: _M, rid: str = "apple_music.artist") -> _D:
     return _ex([("Album", alb), ("Duration", ds)], (tm,), m, body=ed)
 
 
+def _sp_items(raw: object) -> list[_M]:
+    seq = raw.get("items") if isinstance(raw, Mapping) else raw
+    return [e for e in (seq if isinstance(seq, list) else ()) if isinstance(e, Mapping)]
+
+
+def _sp_album_date(e: _M) -> str | None:
+    if not isinstance(dt := e.get("date"), Mapping):
+        return _first_str(e, "date", "release_date", "releaseDate")
+    if (y := _first_int(dt, "year")) is None:
+        return _first_str(dt, "isoString")
+    m, d = _first_int(dt, "month"), _first_int(dt, "day")
+    if m is not None and 1 <= m <= 12:
+        return f"{y:04d}-{m:02d}-{d:02d}" if d is not None and 1 <= d <= 31 else f"{y:04d}-{m:02d}"
+    return str(y)
+
+
+def _sp_album_url(e: _M) -> str | None:
+    if u := safe_public_http_url(_dig(e, ("sharingInfo", "shareUrl")) or e.get("url")):
+        return u
+    parts = (_first_str(e, "uri") or "").split(":")
+    if len(parts) >= 3 and parts[0] == "spotify" and parts[1] == "album" and parts[2]:
+        return safe_public_http_url(f"https://open.spotify.com/album/{quote(parts[2], safe='')}")
+    return None
+
+
+def _sp_album_row(e: _M) -> tuple[str, _D] | None:
+    name, url = _first_str(e, "name", "title", max_chars=200), _sp_album_url(e)
+    if not (name or url):
+        return None
+    dt, tm = _sp_album_date(e), _map(e, "tracks")
+    tc = (
+        _first_int(tm, "totalCount", "total")
+        if tm
+        else _first_int(e, "total_tracks", "track_count")
+    )
+    parts = [dt] if dt else []
+    if tc is not None:
+        parts.append(f"{tc} track" if tc == 1 else f"{tc} tracks")
+    head = f"[{name}]({url})" if name and url else (name or str(url))
+    tag = f" ({' · '.join(parts)})" if parts else ""
+    row = _nz(
+        {"id": _first_str(e, "id"), "name": name, "release_date": dt, "track_count": tc, "url": url}
+    )
+    return f"- {head}{tag}", row
+
+
+def _sp_artist(src: _M) -> _D:
+    bio, st = _nested_str(src, ("biography", "text")), _map(src, "stats")
+    ml = _first_int(st, "monthlyListeners", "monthly_listeners") if st else None
+    rt = _sp_items(_dig(src, ("discography", "topTracks"))) or _sp_items(src.get("topTracks"))
+    tm, trk = _sec(rt, "Top Tracks", "plays")
+    ra = (
+        _sp_items(_dig(src, ("discography", "albums")))
+        or _sp_items(_dig(src, ("discography", "popularReleasesAlbums")))
+        or _sp_items(src.get("albums"))
+    )
+    ap = [r for e in ra[:_MAX_METADATA_ITEMS] if (r := _sp_album_row(e))]
+    am = "## Albums\n\n" + "\n".join(ln for ln, _ in ap) if ap else None
+    m = dict(monthly_listeners=ml, top_tracks=trk, albums=[row for _, row in ap])
+    return _ex([("Monthly Listeners", ml)], (tm, am), m, body=bio)
+
+
 def _profile_extra(src: _M, desc: _Route, url: str | None) -> _D:
     rid = desc.route_id
     if rid == "linkedin.profile":
@@ -1308,14 +1377,11 @@ def _profile_extra(src: _M, desc: _Route, url: str | None) -> _D:
     if rid == "reddit.profile":
         tk, cr = _first_int(src, "total_karma"), _extract_unix_ts(src)
         return _ex([("Total Karma", tk), ("Created", cr)], m=dict(total_karma=tk, created_at=cr))
-    if rid == "spotify.artist":
-        bio, st = _nested_str(src, ("biography", "text")), _map(src, "stats")
-        ml = _first_int(st, "monthlyListeners", "monthly_listeners") if st else None
-        rt = _dig(src, ("discography", "topTracks")) or src.get("topTracks")
-        tm, trk = _sec(rt.get("items") if isinstance(rt, Mapping) else rt, "Top Tracks", "plays")
-        m = dict(monthly_listeners=ml, top_tracks=trk)
-        return _ex([("Monthly Listeners", ml)], (tm,), m, body=bio)
-    d = {"linkedin.company": _li_company, "github.contributions": _gh_contrib}
+    d = {
+        "linkedin.company": _li_company,
+        "github.contributions": _gh_contrib,
+        "spotify.artist": _sp_artist,
+    }
     return _am_extra(src) if rid == "apple_music.artist" else (f(src) if (f := d.get(rid)) else {})
 
 
