@@ -8,10 +8,11 @@ CAPTCHA/challenge pages can never enter the cache.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Sequence
 from ipaddress import IPv4Address, IPv6Address
 from typing import Final
-from urllib.parse import SplitResult, parse_qsl, unquote_plus, urlsplit
+from urllib.parse import SplitResult, unquote_plus, urlsplit
 
 import idna
 
@@ -63,16 +64,26 @@ _ENTITY_HOSTS, _ENTITY_PARAMS, _CARD_SEGS, _CARD_TOKENS = (
         "threads.com threads.net tiktok.com truthsocial.com twitter.com x.com youtu.be youtube.com",
         "ad_id channel_id comment_id fbid group_id id item_id list page_id pfbid post_id "
         "product_id story_fbid user_id v video_id view_all_page_id",
-        "billing card cards cc checkout credit credit-card credit_card creditcard order orders "
-        "pan pay payment payments",
-        "billing card cards cc checkout creditcard pan payment payments",
+        "bank billing buy card cards cart cc checkout credit creditcard donate invoice order "
+        "orders pan pay payment payments purchase subscribe wallet",
+        "billing card cards cc checkout creditcard invoice pan payment payments wallet",
     )
 )
-_SLUG_ID_RE: Final = re.compile(
-    r"^(?:[A-Za-z][\w.-]*-\d{13,19}|[\w.:-]*(?:activity|share|ugcPost)[:-]\d{13,19}(?:-[\w-]{1,12})?)$",
-    re.A,
+_FB_HOSTS: Final = frozenset({"fb.com", "facebook.com"})
+_DEFAULT_PORTS: Final[dict[str, int]] = {"http": 80, "https": 443}
+_DNS_LABEL_RE: Final = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.A)
+_NON_ALNUM_RE: Final = re.compile(r"[^a-z0-9]+", re.A)
+_LONG_DIGITS_RE: Final = re.compile(r"\d{13,}", re.A)
+_ENTITY_SEG_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(r"^(?P<id>\d{13,19})$", re.A),
+    re.compile(r"^urn:li:(?:activity|share|ugcPost):(?P<id>\d{13,19})$", re.A),
+    re.compile(
+        r"^(?:[A-Za-z0-9._-]+-)?(?:activity|share|ugcPost)-(?P<id>\d{13,19})(?:-[A-Za-z0-9_]{1,8})?$",
+        re.A,
+    ),
+    re.compile(r"^[A-Za-z][A-Za-z0-9._-]*-(?P<id>\d{13,19})$", re.A),
 )
-_FB_SET_RE: Final = re.compile(r"(?:a|g|gm|oa|p|pb|pcb|t|vb)\.\d{13,19}")
+_FB_SET_RE: Final = re.compile(r"(?:a|g|gm|oa|p|pb|pcb|t|vb)\.\d{13,19}", re.A)
 _CARD_RE: Final = _PII_PATTERNS[2][1]
 
 # Private / internal / metadata hosts that should never be cached.
@@ -250,28 +261,90 @@ def _detect_text_or_unquoted(text: str, *, check_card: bool = True) -> str | Non
     return None
 
 
+def _matches_host(host: str, domains: frozenset[str]) -> bool:
+    return host in domains or any(host.endswith(f".{d}") for d in domains)
+
+
+def _entity_host(parsed: SplitResult) -> str | None:
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    default_port = _DEFAULT_PORTS.get(parsed.scheme.lower())
+    host = (parsed.hostname or "").lower().removesuffix(".")
+    if default_port is None or port not in (None, default_port):
+        return None
+    if not all(_DNS_LABEL_RE.fullmatch(lbl) for lbl in host.split(".")):
+        return None
+    if not _matches_host(host, _ENTITY_HOSTS) or _CARD_SEGS.intersection(_NON_ALNUM_RE.split(host)):
+        return None
+    return host
+
+
 def _is_card_seg(seg: str) -> bool:
-    toks = re.split(r"[-_]", low := seg.lower())
-    return low in _CARD_SEGS or toks[0] in _CARD_SEGS or bool(_CARD_TOKENS.intersection(toks))
+    normalized = unicodedata.normalize("NFKC", unquote_plus(seg))
+    for part in re.split(r"[/\\]", normalized):
+        toks = [tok for tok in _NON_ALNUM_RE.split(part.lower()) if tok]
+        if part.split(";", 1)[0] == ".." or (
+            toks and (toks[0] in _CARD_SEGS or _CARD_TOKENS.intersection(toks))
+        ):
+            return True
+    return False
 
 
 def _is_entity_seg(seg: str) -> bool:
-    return (seg.isascii() and seg.isdigit()) or (
-        bool(_SLUG_ID_RE.fullmatch(seg)) and not _has_luhn(re.sub(r"[:-]\d{13,19}.*$", "", seg))
+    if not (match := next((m for pat in _ENTITY_SEG_PATTERNS if (m := pat.fullmatch(seg))), None)):
+        return False
+    span = match.span("id")
+    remaining = f"{seg[: span[0]]}/{seg[span[1] :]}"
+    if _LONG_DIGITS_RE.search(remaining) or _has_luhn(remaining):
+        return False
+    return all(
+        m.span() == span
+        for m in _CARD_RE.finditer(seg)
+        if _passes_luhn(re.sub(r"\D", "", m.group(0)))
     )
 
 
-def _detect_entity_url_cards(parsed: SplitResult) -> str | None:
+def _is_valid_entity_seg(raw: str, dec: str) -> bool:
+    if not _is_entity_seg(dec):
+        return False
+    return raw == dec or _is_entity_seg(re.sub(r"%3a", ":", raw, flags=re.I))
+
+
+def _is_entity_param(key: str, val: str, *, is_fb: bool) -> bool:
+    low = key.lower()
+    if is_fb and low == "set":
+        return bool(_FB_SET_RE.fullmatch(val))
+    return low in _ENTITY_PARAMS and val.isascii() and val.isdigit()
+
+
+def _has_bad_query_card(query: str, *, bad_path: bool, is_fb: bool) -> bool:
+    for item in re.split(r"[&;]", query):
+        raw_k, _, raw_v = item.partition("=")
+        dec_k, dec_v = unquote_plus(raw_k), unquote_plus(raw_v)
+        if _has_luhn(raw_k) or _has_luhn(dec_k):
+            return True
+        ok = (
+            not bad_path
+            and raw_k == dec_k
+            and raw_v == dec_v
+            and _is_entity_param(dec_k, dec_v, is_fb=is_fb)
+        )
+        if not ok and any(_has_luhn(val) for val in (raw_v, dec_v, unquote_plus(dec_v))):
+            return True
+    return False
+
+
+def _detect_entity_url_cards(parsed: SplitResult, host: str) -> str | None:
     segs = [(r, unquote_plus(r)) for r in parsed.path.split("/") if r]
     bad = any(_is_card_seg(s) for _, s in segs)
-    if any((_has_luhn(r) or _has_luhn(s)) and (bad or not _is_entity_seg(s)) for r, s in segs):
+    if any(
+        (_has_luhn(r) or _has_luhn(s)) and (bad or not _is_valid_entity_seg(r, s)) for r, s in segs
+    ):
         return "pii:credit_card"
-    for k, v in parse_qsl(parsed.query, keep_blank_values=True):
-        is_set = k.lower() == "set" and bool(_FB_SET_RE.fullmatch(v))
-        ok = not bad and (is_set or (k.lower() in _ENTITY_PARAMS and v.isascii() and v.isdigit()))
-        if _has_luhn(k) or (not ok and (_has_luhn(v) or _has_luhn(unquote_plus(v)))):
-            return "pii:credit_card"
-    return None
+    bad_q = _has_bad_query_card(parsed.query, bad_path=bad, is_fb=_matches_host(host, _FB_HOSTS))
+    return "pii:credit_card" if bad_q else None
 
 
 def detect_sensitive_text(text: str) -> str | None:
@@ -290,12 +363,11 @@ def detect_sensitive_url(url: str) -> str | None:
         return _malformed_url_authority(url) or _detect_text_or_unquoted(url)
     if authority_reason is not None:
         return authority_reason
-    h = (parsed.hostname or "").rstrip(".").lower()
-    ent = bool(h) and (h in _ENTITY_HOSTS or any(h.endswith(f".{d}") for d in _ENTITY_HOSTS))
+    ent = _entity_host(parsed)
     for part, chk in ((parsed.path, not ent), (parsed.query, not ent), (parsed.fragment, True)):
         if reason := _detect_text_or_unquoted(part, check_card=chk):
             return reason
-    return _detect_entity_url_cards(parsed) if ent else None
+    return _detect_entity_url_cards(parsed, ent) if ent else None
 
 
 def _matches_soft_block(text: str) -> bool:
