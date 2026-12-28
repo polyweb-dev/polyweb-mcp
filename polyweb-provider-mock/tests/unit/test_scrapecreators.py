@@ -674,15 +674,21 @@ async def test_credit_tiers_0_1_10_15_25_26_empty_and_live_quirks(
     assert snap_404.json()["success"] is True and snap_404.json()["error"] == "not_found"
     assert snap_404.json()["credits_charged"] == 0
 
-    # Live quirk 1b: Reddit /v1/reddit/post returns 404 on trailing slash or missing post
+    # Live quirk 1b: Reddit /v1/reddit/post accepts trailing slash (200) and 404s only on sentinel
     rd_slash = await client.get(
         "/v1/reddit/post",
         params={"url": "https://www.reddit.com/r/python/comments/abc/x/"},
         headers=hdr,
     )
-    assert rd_slash.status_code == 404
-    assert rd_slash.json()["message"] == "Post not found"
-    assert rd_slash.json()["credits_charged"] == 0
+    assert rd_slash.status_code == 200 and rd_slash.json()["credits_charged"] == 1
+    rd_missing = await client.get(
+        "/v1/reddit/post",
+        params={"url": "https://www.reddit.com/r/python/comments/missing/x/"},
+        headers=hdr,
+    )
+    assert rd_missing.status_code == 404
+    assert rd_missing.json()["message"] == "Post not found"
+    assert rd_missing.json()["credits_charged"] == 0
 
     # Live quirk 2: Nonexistent Twitter profile returns HTTP 200 and charges 1 cr
     tw_missing = await client.get(
@@ -702,8 +708,8 @@ async def test_credit_tiers_0_1_10_15_25_26_empty_and_live_quirks(
     assert charged_err.json()["success"] is False and charged_err.json()["credits_charged"] == 1
     assert charged_err.json()["error"] == "scrape_failed"
 
-    # Verify exact total debited: 0+1+1+10+10+10+10+30+30+15+25+26+0+1+1 = 170
-    assert int(store.account("scrapecreators", "sc-team-alpha").remaining or 0) == start - 170
+    # Verify exact total debited: 0+1+1+10+10+10+10+30+30+15+25+26+0+1+0+1+1 = 171
+    assert int(store.account("scrapecreators", "sc-team-alpha").remaining or 0) == start - 171
 
 
 async def test_atomic_depletion_independent_key_caps_and_both_402_forms(
@@ -1296,4 +1302,8 @@ async def test_extended_search_discovery_fixtures_and_pagination(
         if "isLastPage" in r2.json():
             assert r2.json()["isLastPage"] is True
         if "has_more" in r2.json():
-            assert r2.json()["has_more"] is False
+            if path.startswith("/v1/tiktok/"):
+                assert b1["has_more"] == 1 and type(b1["has_more"]) is int
+                assert r2.json()["has_more"] == 0 and type(r2.json()["has_more"]) is int
+            else:
+                assert r2.json()["has_more"] is False

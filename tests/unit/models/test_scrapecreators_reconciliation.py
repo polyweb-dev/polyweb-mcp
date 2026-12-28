@@ -166,7 +166,7 @@ def test_full_214_operation_inventory_reconciliation_across_backend_ui_mock_and_
 
     # 3. Provider-mock coverage reconciliation (zero phantom routes, full Search/POST/account)
     mock_ops = _parse_mock_operations(MOCK_PLUGIN_PATH.read_text(encoding="utf-8"))
-    assert len(mock_ops) == 79
+    assert len(mock_ops) == 125
     assert ("GET", "/v1/reddit/post") in mock_ops
     assert set(mock_ops) <= set(ROUTE_BY_METHOD_PATH)
     for route in (*SEARCH_ROUTES.values(), *POST_FALLBACK_ROUTES.values(), *INTERNAL_ROUTES):
