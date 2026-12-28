@@ -37,6 +37,8 @@ _MAX_METADATA_ITEMS: Final[int] = 20
 _MAX_TITLE_CHARS: Final[int] = 200
 _MAX_COMMENTS_META_BYTES: Final[int] = 13_500
 _SAFE_CODE_RE: Final = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+_SAFE_BSKY_HANDLE_RE: Final = re.compile(r"^[A-Za-z0-9._:-]{1,253}$")
+_BAD_TOK_RE: Final = re.compile(r"[\x00-\x1f\x7f<>]")
 _EMBED_TAG_RE: Final = re.compile(r"<(/?)(script|style)\b[^<>]*>", re.I)
 _NOTE: Final = ("note_tweet", "note_tweet_results", "result", "text")
 _TEXT_PATHS: Final = (_NOTE, ("caption", "text"), ("record", "text"))
@@ -61,17 +63,18 @@ fs score likeCountInt like_count likeCount digg_count favorite_count favourites_
 fs reactionCount reaction_count viewCountInt
 fd created_at_iso created_at createdAt create_time_utc publishedAt publishTime date_posted
 il digg_count reactionCount reaction_count favourites_count
-ii product_id roomId pk code cid
+ii product_id roomId pk code cid snapId
 cl shorts playlists lives allVideos feed product_reviews activity developers followings
 au slug
 cs reactionCount
 cr threadedReplyCount
 fs likes_count stars_count stargazers_count viewCount playback_count
-fd datePublished publishedDate date
+fd publishedTime datePublished publishedDate date
 il likes_count stars_count
 ii activityUrn contentUrn
 cl feeds
 ts creation_time publishTime taken_at taken_at_timestamp create_time created_utc uploadDateMs
+ts created_at
 ak channel_slug artist_name author user account pinner owner channel broadcaster
 ak creator firstArtist artists
 sk school schoolName school_name institution name
@@ -113,6 +116,16 @@ def _first_str(mapping: Mapping[str, Any], *keys: str, max_chars: int | None = N
     for key in keys:
         if (text := clean_public_text(mapping.get(key), max_chars=max_chars)) is not None:
             return text
+    return None
+
+
+def _first_id(mapping: Mapping[str, Any], *keys: str) -> str | None:
+    for key in keys:
+        val = mapping.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            return str(val)
+        if isinstance(val, str) and not _BAD_TOK_RE.search(val) and (t := clean_public_text(val)):
+            return t
     return None
 
 
@@ -352,8 +365,17 @@ def _comment_replies(entry: Mapping[str, Any]) -> list[Any] | None:
 
 
 def _opaque_token(m: Mapping[str, Any], k: str) -> str | None:
-    s = raw.strip() if isinstance(raw := m.get(k), str) else ""
-    return clean_public_text(s) if s and len(s) <= 1_024 else None
+    raw: object = m.get(k)
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return str(raw)
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s or len(s) > 1_024 or _BAD_TOK_RE.search(s):
+        return None
+    if s.isdigit():
+        return s
+    return None if _sup._contains_sensitive_metadata_string(s, key=k) else s
 
 
 def _comment_stats(
@@ -472,7 +494,7 @@ def render_comments(
         "comment_count": count,
         "total_comments": distinct_total,
         "post_id": _first_str(post, "id") if post else _first_str(payload, "post_id"),
-        "feedback_id": _first_str(payload, "feedback_id"),
+        "feedback_id": _opaque_token(payload, "feedback_id"),
         "subreddit": _first_str(post, "subreddit") if post else None,
         "comments": summaries or None,
     }
@@ -629,7 +651,7 @@ def render_profile(
         blocks.append(f"## Last Broadcast\n\n{lb_title}")
     content = _render_sections(title, facts, blocks, title)
     meta: dict[str, Any] = {
-        "id": _first_str(src, "rest_id", "id", "channelId", "pk", "subreddit_id"),
+        "id": _first_id(src, "rest_id", "id", "channelId", "pk", "subreddit_id"),
         "handle": handle,
         "name": title,
         "verified": verified,
@@ -679,7 +701,7 @@ def render_link_in_bio(
         url = url or safe_public_http_url(item.get("linkValue"))
         if url is None:
             continue
-        label = _first_str(item, "title", "label", "name") or url
+        label = _first_str(item, "title", "faceValue", "label", "name") or url
         md_links.append(f"- [{label}]({url})")
         if len(rendered_links) < _MAX_METADATA_ITEMS:
             rendered_links.append({"title": label, "url": url})
@@ -904,7 +926,7 @@ def render_item(
     body = _extract_nested_text(src) or body or _extract_media_fallback(src)
     body = body or ex.get("body")
     title = _first_str(src, "title", "name", "headline", "full_name", max_chars=200)
-    title = title or _first_str(src, "session_title", max_chars=200)
+    title = title or _first_str(src, "session_title", "llmTitle", max_chars=200)
     if title is None and body:
         ls = body.splitlines()
         title = ls[0].strip()[:120].rstrip()
@@ -948,7 +970,7 @@ def render_item(
     is_live = _first_bool(src, "is_live", "isLive")
     inline_tr, _, _ = _extract_transcript_body(payload)
 
-    item_id = _first_str(
+    item_id = _first_id(
         src,
         "rest_id",
         "entityId",
@@ -1055,8 +1077,23 @@ def _unwrap_feed_entry(item: Mapping[str, Any]) -> dict[str, Any]:
     return dst
 
 
+def _bsky_post_url(src: Mapping[str, Any]) -> str | None:
+    uri = src.get("uri")
+    if not isinstance(uri, str) or "/app.bsky.feed.post/" not in uri:
+        return None
+    handle, rkey = _nested_str(src, ("author", "handle")), uri.rsplit("/", 1)[-1].strip()
+    if (
+        handle
+        and ".." not in handle
+        and _SAFE_BSKY_HANDLE_RE.fullmatch(handle)
+        and _SAFE_CODE_RE.fullmatch(rkey)
+    ):
+        return safe_public_http_url(f"https://bsky.app/profile/{handle}/post/{rkey}")
+    return None
+
+
 def _feed_item_url(src: Mapping[str, Any], desc: ScrapeCreatorsRouteDescriptor) -> str | None:
-    for k in ("url", "playlistUrl", "event_url", "permalink", "html_url"):
+    for k in ("url", "permalink_url", "playlistUrl", "event_url", "permalink", "html_url"):
         if (u := safe_public_http_url(src.get(k))) is not None:
             return u
     code = _first_str(src, "code", "shortcode") if desc.platform == "instagram" else None
@@ -1064,12 +1101,7 @@ def _feed_item_url(src: Mapping[str, Any], desc: ScrapeCreatorsRouteDescriptor) 
         is_r = desc.resource in {"reels", "audio_reels", "trending"} or src.get("media_type") == 2
         kind = "reel" if is_r or src.get("product_type") == "clips" else "p"
         return safe_public_http_url(f"https://www.instagram.com/{kind}/{code}/")
-    uri = src.get("uri") if desc.platform == "bluesky" else None
-    if isinstance(uri, str) and "/app.bsky.feed.post/" in uri:
-        handle, rkey = _nested_str(src, ("author", "handle")), uri.rsplit("/", 1)[-1].strip()
-        if handle and _SAFE_CODE_RE.fullmatch(rkey):
-            return safe_public_http_url(f"https://bsky.app/profile/{handle}/post/{rkey}")
-    return None
+    return _bsky_post_url(src) if desc.platform == "bluesky" else None
 
 
 def _collection_item_summary(item: Mapping[str, Any], desc: _Route) -> dict[str, Any] | None:
@@ -1084,7 +1116,7 @@ def _collection_item_summary(item: Mapping[str, Any], desc: _Route) -> dict[str,
     if title is None and text is None and url is None:
         return _enrich_item(item, None, desc)
     summary: dict[str, Any] = {
-        "id": _first_str(item, *_K["fi"]),
+        "id": _first_id(item, *_K["fi"]),
         "title": title,
         "text": text if text != title else None,
         "url": url,
@@ -1294,7 +1326,7 @@ def _am_extra(src: _M, rid: str = "apple_music.artist") -> _D:
         sm, sg = _sec(src.get("top_songs"), "Top Songs", "dur")
         am, al = _sec(src.get("albums"), "Albums", "dur")
         return _ex((), (sm, am), dict(top_songs=sg, albums=al), body=ed)
-    dur, alb = _first_int(src, "duration_ms"), _first_str(src, "album_name")
+    dur, alb = _first_int(src, "duration_ms"), _first_str(src, "album_name", "album")
     ds, (tm, tk) = _sup.format_duration_ms(dur), _sec(src.get("tracks"), "Tracks", "dur")
     m = dict(album=alb, duration_ms=dur, tracks=tk)
     return _ex([("Album", alb), ("Duration", ds)], (tm,), m, body=ed)
@@ -1308,7 +1340,7 @@ def _sp_items(raw: object) -> list[_M]:
 def _sp_album_date(e: _M) -> str | None:
     if not isinstance(dt := e.get("date"), Mapping):
         return _first_str(e, "date", "release_date", "releaseDate")
-    if (y := _first_int(dt, "year")) is None:
+    if (y := _first_int(dt, "year")) is None or not (1 <= y <= 9999):
         return _first_str(dt, "isoString")
     m, d = _first_int(dt, "month"), _first_int(dt, "day")
     if m is not None and 1 <= m <= 12:
@@ -1317,7 +1349,9 @@ def _sp_album_date(e: _M) -> str | None:
 
 
 def _sp_album_url(e: _M) -> str | None:
-    if u := safe_public_http_url(_dig(e, ("sharingInfo", "shareUrl")) or e.get("url")):
+    if u := safe_public_http_url(_dig(e, ("sharingInfo", "shareUrl"))) or safe_public_http_url(
+        e.get("url")
+    ):
         return u
     parts = (_first_str(e, "uri") or "").split(":")
     if len(parts) >= 3 and parts[0] == "spotify" and parts[1] == "album" and parts[2]:
@@ -1325,23 +1359,27 @@ def _sp_album_url(e: _M) -> str | None:
     return None
 
 
+def _sp_track_count(e: _M) -> int | None:
+    tm = _map(e, "tracks")
+    tc = _first_int(tm, "totalCount", "total") if tm else None
+    if tc is None:
+        tc = _first_int(e, "total_tracks", "track_count")
+    return tc if tc is not None and tc >= 0 else None
+
+
 def _sp_album_row(e: _M) -> tuple[str, _D] | None:
-    name, url = _first_str(e, "name", "title", max_chars=200), _sp_album_url(e)
+    raw_name, url = _first_str(e, "name", "title", max_chars=200), _sp_album_url(e)
+    name = _flat(raw_name, 200) if raw_name else None
     if not (name or url):
         return None
-    dt, tm = _sp_album_date(e), _map(e, "tracks")
-    tc = (
-        _first_int(tm, "totalCount", "total")
-        if tm
-        else _first_int(e, "total_tracks", "track_count")
-    )
+    dt, tc = _sp_album_date(e), _sp_track_count(e)
     parts = [dt] if dt else []
     if tc is not None:
         parts.append(f"{tc} track" if tc == 1 else f"{tc} tracks")
     head = f"[{name}]({url})" if name and url else (name or str(url))
     tag = f" ({' · '.join(parts)})" if parts else ""
     row = _nz(
-        {"id": _first_str(e, "id"), "name": name, "release_date": dt, "track_count": tc, "url": url}
+        {"id": _first_id(e, "id"), "name": name, "release_date": dt, "track_count": tc, "url": url}
     )
     return f"- {head}{tag}", row
 
@@ -1362,6 +1400,14 @@ def _sp_artist(src: _M) -> _D:
     return _ex([("Monthly Listeners", ml)], (tm, am), m, body=bio)
 
 
+def _li_url_handle(url: str | None) -> str | None:
+    segs = [s for s in urlsplit(url).path.split("/") if s] if url else []
+    if len(segs) < 2 or segs[0].lower() != "in":
+        return None
+    raw = unquote(segs[1]).lstrip("@").strip()
+    return None if not raw or _BAD_TOK_RE.search(raw) else clean_public_text(raw)
+
+
 def _profile_extra(src: _M, desc: _Route, url: str | None) -> _D:
     rid = desc.route_id
     if rid == "linkedin.profile":
@@ -1369,11 +1415,8 @@ def _profile_extra(src: _M, desc: _Route, url: str | None) -> _D:
         dm, edu = _sec(src.get("education"), "Education", "edu")
         pm, pst = _sec(src.get("recentPosts"), "Recent Posts", "date")
         am, art = _sec(src.get("articles"), "Articles", "date")
-        segs = [s for s in urlsplit(url).path.split("/") if s] if url else []
-        ok = len(segs) >= 2 and segs[0].lower() == "in"
-        h = clean_public_text(unquote(segs[1]).lstrip("@")) if ok else None
         m = dict(experience=exp, education=edu, recent_posts=pst, articles=art)
-        return _ex((), (em, dm, pm, am), m, handle=h)
+        return _ex((), (em, dm, pm, am), m, handle=_li_url_handle(url))
     if rid == "reddit.profile":
         tk, cr = _first_int(src, "total_karma"), _extract_unix_ts(src)
         return _ex([("Total Karma", tk), ("Created", cr)], m=dict(total_karma=tk, created_at=cr))
@@ -1395,7 +1438,10 @@ def _item_extra(src: _M, desc: _Route) -> _D:
         return _ex(f, m=dict(status=st, category=cat), body=off if live is False else None)
     if rid == "pinterest.pin":
         agg, imgs = _dig(src, ("aggregatedPinData", "aggregatedStats")), src.get("images")
-        has_i = isinstance(src.get("imageSpec_orig"), Mapping) or isinstance(imgs, Mapping)
+        orig = src.get("imageSpec_orig")
+        has_i = (isinstance(orig, Mapping) and bool(orig)) or (
+            isinstance(imgs, Mapping) and bool(imgs)
+        )
         ic = len(imgs) if isinstance(imgs, list) and imgs else (1 if has_i else None)
         sv = _first_int(agg, "saves") if isinstance(agg, Mapping) else None
         bd, lk = _named(src, "board"), safe_public_http_url(src.get("link"))

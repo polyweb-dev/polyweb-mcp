@@ -35,6 +35,7 @@ _MAX_TITLE_CHARS: Final[int] = 200
 _MAX_SNIPPET_CHARS: Final[int] = 2_000
 _MAX_SOURCE_CHARS: Final[int] = 120
 _MAX_UNIX_SECONDS: Final[float] = 4_102_444_800.0  # 2100-01-01T00:00:00Z
+_INTERNAL_LABEL_RE: Final = re.compile(r"(?:promotion|warehouse)_label_[A-Za-z0-9_-]+", re.I)
 
 ExtractedSearchItem = tuple[str, str, str, str, datetime | None, float | None, dict[str, Any]]
 
@@ -195,7 +196,7 @@ def _flatten_top_results(items: list[Any]) -> list[tuple[str, Any]]:
         if (
             isinstance(entry, Mapping)
             and isinstance(sub := entry.get("items"), list)
-            and not any(entry.get(k) for k in ("uri", "id", "url"))
+            and not any(entry.get(k) for k in ("uri", "id", "url", "item", "data"))
         ):
             flattened.extend(("topResultsV2", child) for child in sub)
         else:
@@ -248,6 +249,8 @@ def _fb_snap(s: Mapping[str, Any], m: dict[str, Any]) -> None:
             pts.extend(x for x in (ct, cb) if x and x not in pts)
     if ti:
         m.setdefault("title", ti)
+    if cap := _t(s.get("caption")):
+        m.setdefault("caption", cap)
     cs = " · ".join(pts)
     if txt := f"{bt}\n{cs}" if bt and cs and cs not in bt else (bt or cs):
         m["description"] = txt[:_MAX_SNIPPET_CHARS]
@@ -273,7 +276,6 @@ def _unwrap_item(raw: Mapping[str, Any], route_id: str) -> dict[str, Any]:
         merged.setdefault("share_count", _first_int(stats, "share_count"))
     if isinstance(snap := base.get("snapshot"), Mapping):
         _fb_snap(snap, merged)
-        merged.setdefault("caption", snap.get("caption"))
     return merged
 
 
@@ -669,7 +671,7 @@ def _extract_title(item: Mapping[str, Any], body: str | None, fallback: str) -> 
 
 
 def _pub(val: str | None) -> str | None:
-    return None if val is None or "promotion_label_" in val.lower() else val
+    return None if val is None or _INTERNAL_LABEL_RE.search(val) else val
 
 
 def _fallback_snip(item: Mapping[str, Any], rid: str, bucket: str, src: str) -> str:

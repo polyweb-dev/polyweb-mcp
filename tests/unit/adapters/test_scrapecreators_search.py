@@ -1982,6 +1982,28 @@ def test_search_remaining_renderers_reddit_pinterest_spotify() -> None:
     assert sp.results[4].title == "Solo Synth" and sp.results[4].snippet == "Spotify artist"
     assert sp.results[5].source == "Playlist Host" and sp.results[5].snippet == "Playlist Host"
 
+    # Wrapped entity in topResultsV2 that also has an 'items' key is NOT flattened as a container
+    sp_wrap = normalize_scrapecreators_search_response(
+        {
+            "success": True,
+            "topResultsV2": [
+                {
+                    "data": {
+                        "__typename": "Album",
+                        "uri": "spotify:album:keep1",
+                        "name": "Wrapped Album",
+                    },
+                    "items": [{"uri": "spotify:track:ignored"}],
+                }
+            ],
+        },
+        descriptor=ROUTE_BY_ID["spotify.search.search"],
+        query="synth",
+        now=FIXED_NOW,
+    )
+    assert sp_wrap.parse_errors == ()
+    assert [str(r.url) for r in sp_wrap.results] == ["https://open.spotify.com/album/keep1"]
+
 
 def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
     # Instagram search & profiles: non-empty informative snippets across buckets
@@ -2079,7 +2101,7 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
     assert th_u.results[0].snippet == "@synth_th · Verified"
     assert th_u.results[1].snippet == "Threads user"
 
-    # TikTok shop: internal promotion_label_* IDs stripped from snippet and metadata.category
+    # TikTok shop: internal promotion_label_* and warehouse_label_* IDs stripped
     tt_shop = normalize_scrapecreators_search_response(
         {
             "success": True,
@@ -2088,18 +2110,27 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
                     "product_id": "pr1",
                     "title": "Synth Lamp",
                     "product_label": "promotion_label_flash_99",
-                    "category": "promotion_label_internal_42",
+                    "category": "warehouse_label_us_east_1",
                     "price": "$19.99",
-                }
+                },
+                {
+                    "product_id": "pr2",
+                    "title": "Synth Desk",
+                    "product_label": "warehouse_label_hub_2",
+                    "category": "promotion_label_internal_42",
+                    "price": "$49.99",
+                },
             ],
         },
         descriptor=ROUTE_BY_ID["tiktok.search.shop"],
         query="lamp",
         now=FIXED_NOW,
     )
-    assert "promotion_label_" not in tt_shop.results[0].snippet
-    assert "$19.99" in tt_shop.results[0].snippet
-    assert tt_shop.results[0].metadata.get("category") is None
+    for hit, price in zip(tt_shop.results, ("$19.99", "$49.99"), strict=True):
+        assert "promotion_label_" not in hit.snippet
+        assert "warehouse_label_" not in hit.snippet
+        assert price in hit.snippet
+        assert hit.metadata.get("category") is None
 
     # Facebook ad library: carousel cards + placeholder filtering + real body over bare page_name
     fb_ads = normalize_scrapecreators_search_response(
@@ -2134,7 +2165,13 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
                     "ad_archive_id": "ad3",
                     "url": "https://www.facebook.com/ads/library/?id=ad3",
                     "page_name": "Fallback Advertiser",
-                    "snapshot": {},
+                    "snapshot": {"caption": "{{product.brand}}"},
+                },
+                {
+                    "ad_archive_id": "ad4",
+                    "url": "https://www.facebook.com/ads/library/?id=ad4",
+                    "page_name": "Brand Co",
+                    "snapshot": {"caption": "Visit {{product.brand}} store"},
                 },
             ],
         },
@@ -2149,3 +2186,5 @@ def test_search_remaining_renderers_snippets_shop_and_fb_carousel() -> None:
     assert "Get today." in fb_ads.results[1].snippet and "{{" not in fb_ads.results[1].snippet
     assert "Bonus card copy" in fb_ads.results[1].snippet
     assert fb_ads.results[2].title == "Fallback Advertiser"
+    assert "{{" not in fb_ads.results[2].snippet
+    assert fb_ads.results[3].snippet == "Visit store" and "{{" not in fb_ads.results[3].snippet

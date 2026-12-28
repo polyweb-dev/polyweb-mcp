@@ -126,6 +126,7 @@ _PLATFORM_ID_KEYS: Final[frozenset[str]] = frozenset(
     {"id", "post_id", "video_id", "channel_id", "entity_id", "rest_id", "ad_id"}
     | {"aweme_id", "cid", "comment_id", "feedback_id", "page_id", "product_id", "uid", "user_id"}
 )
+_LINKEDIN_URN_ID_RE: Final[re.Pattern[str]] = re.compile(r"urn:li:[A-Za-z0-9_-]+:\d{13,20}")
 _ALLOWED_PAGINATION_KEYS: Final = frozenset({"expansiontoken", "repliescontinuationtoken"})
 _OPAQUE_KEYS: Final = frozenset({"expansion_token", "repliesContinuationToken", "reply_cursor"})
 _BLOCK_TAG_RE: Final = re.compile(
@@ -593,7 +594,7 @@ def _contains_sensitive_metadata_string(text: str, *, key: str | None = None) ->
         return True
     if _EMAIL_RE.search(text) or _SSN_RE.search(text) or _PHONE_RE.search(text):
         return True
-    if key in _PLATFORM_ID_KEYS and text.isdigit():
+    if key in _PLATFORM_ID_KEYS and (text.isdigit() or _LINKEDIN_URN_ID_RE.fullmatch(text)):
         return False
     if _URL_IN_TEXT_RE.fullmatch(text):
         return detect_sensitive_url(text) is not None
@@ -652,8 +653,8 @@ def sanitize_public_value(value: Any, *, depth: int = 0, key: str | None = None)
     return None
 
 
-def format_duration_ms(ms: int | None) -> str | None:
-    if ms is None or isinstance(ms, bool) or ms < 0:
+def format_duration_ms(ms: object) -> str | None:
+    if isinstance(ms, bool) or not isinstance(ms, int) or ms < 0:
         return None
     return "{}:{:02d}".format(*divmod((ms + 500) // 1_000, 60))
 

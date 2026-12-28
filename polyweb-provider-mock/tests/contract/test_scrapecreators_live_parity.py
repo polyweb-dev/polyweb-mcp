@@ -209,6 +209,8 @@ def _assert_real_wire_shape(rid: str, b1: dict[str, Any], norm: Any) -> None:
     elif rid == "linkme.link_in_bio":
         assert "webLinks" not in b1 and "infoLinks" not in b1
         assert b1["profile"]["webLinks"] and b1["profile"]["infoLinks"]
+        inner0 = b1["profile"]["webLinks"][0]["links"][0]
+        assert "faceValue" in inner0 and "title" not in inner0
         blob = norm.document.content + json.dumps(meta)
         assert "private-synth@example.invalid" not in blob and "+1-555-0199" not in blob
         assert "infolinks" not in blob.lower()
@@ -245,7 +247,9 @@ def _assert_real_wire_shape(rid: str, b1: dict[str, Any], norm: Any) -> None:
         sp = b1["spotlight"]
         assert {"snapId", "llmTitle", "description", "durationMs"} <= set(sp)
         assert not ({"id", "title", "url"} & set(sp))
-        assert norm.document.title and norm.document.title.startswith("Synthetic spotlight ")
+        assert norm.document.title == sp["llmTitle"]
+        assert norm.document.title and norm.document.title.startswith("Trick Shot ")
+        assert meta["id"] == sp["snapId"]
     elif rid == "apple_music.album":
         d = b1["data"]
         assert "release_info" in d and "title" in d["tracks"][0] and "name" not in d["tracks"][0]
@@ -253,6 +257,7 @@ def _assert_real_wire_shape(rid: str, b1: dict[str, Any], norm: Any) -> None:
         assert meta["tracks"] == [{"title": "Track 1", "duration_ms": 180000}]
     elif rid == "apple_music.track":
         assert b1["data"]["album"] == "Horizons" and "album_name" not in b1["data"]
+        assert meta["album"] == "Horizons"
     elif rid == "pinterest.topic":
         assert "pins" not in b1 and {"id", "name", "url", "search_count", "updated_at"} <= set(b1)
         assert {"label", "name", "url"} <= set(b1["refinements"][0])
@@ -286,6 +291,22 @@ def _assert_real_wire_shape(rid: str, b1: dict[str, Any], norm: Any) -> None:
         assert len(albs) == 1 and albs[0]["name"] == "Neon Horizons"
         assert albs[0]["release_date"] == "2024-01-01" and albs[0]["track_count"] == 12
         assert albs[0]["url"].startswith("https://open.spotify.com/album/spa_")
+    elif rid == "reddit.profile":
+        assert "username" in b1 and "name" not in b1 and meta["handle"] == "synth_rd"
+    elif rid == "github.repository":
+        assert type(b1["repository"]["id"]) is int and "url" in b1["repository"]
+        assert meta["id"] == str(b1["repository"]["id"])
+    elif rid == "github.repositories":
+        assert type(b1["repositories"][0]["id"]) is int
+        assert meta["items"][0]["id"] == str(b1["repositories"][0]["id"])
+    elif rid == "soundcloud.track":
+        assert type(b1["id"]) is int and "permalink_url" in b1 and "url" not in b1
+        assert meta["id"] == str(b1["id"])
+    elif rid == "soundcloud.artist_tracks":
+        t0 = b1["tracks"][0]
+        assert type(t0["id"]) is int and "permalink_url" in t0 and "url" not in t0
+        assert meta["items"][0]["id"] == str(t0["id"])
+        assert meta["items"][0]["url"] == t0["permalink_url"]
 
 
 @pytest.mark.parametrize(
@@ -484,10 +505,18 @@ async def test_search_live_parity_luhn_ids_placeholders_and_reddit_sentinel(
                 b2, descriptor=ROUTE_BY_ID[rid], query=params["query"], now=_NOW
             )
             assert norm2.next_cursor is None
+            assert norm.results and norm2.results
+            assert str(norm.results[0].url) != str(norm2.results[0].url), (
+                f"{rid}: page 1 and page 2 returned duplicate URL {norm.results[0].url}"
+            )
+            id1 = norm.results[0].metadata.get("id")
+            id2 = norm2.results[0].metadata.get("id")
+            assert id1 is not None and id2 is not None and id1 != id2, (
+                f"{rid}: page 1 and page 2 returned duplicate ID {id1!r}"
+            )
             if luhn_len is not None:
-                id1 = _assert_synth_luhn(norm.results[0].metadata.get("id"), luhn_len)
-                id2 = _assert_synth_luhn(norm2.results[0].metadata.get("id"), luhn_len)
-                assert id1 != id2, f"{rid}: page 1 and page 2 returned duplicate ID {id1}"
+                _assert_synth_luhn(id1, luhn_len)
+                _assert_synth_luhn(id2, luhn_len)
 
     # Distinct requests produce distinct synthetic Luhn-passing IDs (B1 + N1)
     for path, p_a, p_b, id_fn, length in (

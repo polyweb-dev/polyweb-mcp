@@ -27,6 +27,7 @@ from polyweb.adapters._scrapecreators_support import (
     clean_public_text,
     encode_wire_body_value,
     encode_wire_query_value,
+    format_duration_ms,
     safe_public_http_url,
 )
 from polyweb.adapters.registry import adapter_factory
@@ -2690,6 +2691,54 @@ def test_render_github_pinterest_media_linkme_amazon_soundcloud() -> None:
         {"name": "Legacy LP", "release_date": "2021-04-02", "track_count": 8}
     ]
 
+    # PR #400 polish: year bounds, unsafe shareUrl, multiline name, negative/empty tracks
+    sp_edge = _norm(
+        "spotify.artist",
+        {
+            "profile": {"name": "Edge Act"},
+            "discography": {
+                "albums": [
+                    {
+                        "id": 42,
+                        "name": "Line 1\nLine 2",
+                        "date": {"year": 0, "isoString": "2022-06-01"},
+                        "tracks": {},
+                        "total_tracks": 7,
+                        "sharingInfo": {"shareUrl": "http://127.0.0.1/bad"},
+                        "url": "https://open.spotify.com/album/safe_fb",
+                    },
+                    {
+                        "id": "alb_neg",
+                        "name": "Neg Tracks",
+                        "date": {"year": -5},
+                        "tracks": {"totalCount": -3},
+                        "url": "javascript:alert(1)",
+                        "uri": "spotify:album:uri_fb",
+                    },
+                ]
+            },
+        },
+        "https://open.spotify.com/artist/a4",
+    )
+    assert "- [Line 1 Line 2](https://open.spotify.com/album/safe_fb) (2022-06-01 · 7 tracks)" in (
+        sp_edge.document.content
+    )
+    assert "- [Neg Tracks](https://open.spotify.com/album/uri_fb)" in sp_edge.document.content
+    assert sp_edge.document.metadata["albums"] == [
+        {
+            "id": "42",
+            "name": "Line 1 Line 2",
+            "release_date": "2022-06-01",
+            "track_count": 7,
+            "url": "https://open.spotify.com/album/safe_fb",
+        },
+        {
+            "id": "alb_neg",
+            "name": "Neg Tracks",
+            "url": "https://open.spotify.com/album/uri_fb",
+        },
+    ]
+
     sp_trk = _norm(
         "spotify.track",
         {"id": "t2", "name": "Pulse", "firstArtist": [{"profile": {"name": "Synth List"}}]},
@@ -2846,3 +2895,188 @@ def test_render_github_pinterest_media_linkme_amazon_soundcloud() -> None:
     assert "1,500 plays" in sc_trks.document.content
     assert sc_trks.document.metadata["items"][0]["score"] == 33
     assert sc_trks.document.metadata["items"][0]["plays"] == 1500
+
+
+def test_audit_regressions_timestamps_tokens_handles_urns_and_openapi_fields() -> None:
+    # 1. Instagram integer created_at & YouTube publishedTime comment timestamps
+    ig_cm = _norm(
+        "instagram.comments",
+        {"comments": [{"id": "c1", "text": "Nice!", "created_at": 1797300000}]},
+        "https://www.instagram.com/p/SYNTH01/",
+    )
+    assert ig_cm.document.metadata["comments"][0]["created_at"] == "2026-12-15T02:00:00Z"
+    yt_cm = _norm(
+        "youtube.comments",
+        {"comments": [{"id": "y1", "content": "Helpful", "publishedTime": "2026-12-15T10:00:00Z"}]},
+        "https://www.youtube.com/watch?v=SYNTH01",
+    )
+    assert yt_cm.document.metadata["comments"][0]["created_at"] == "2026-12-15T10:00:00Z"
+
+    # 2. Bluesky author.handle validation rejects traversal, slashes, whitespace, and [REDACTED]
+    bsky = _norm(
+        "bluesky.posts",
+        {
+            "feed": [
+                {
+                    "uri": "at://did:plc:ok/app.bsky.feed.post/3kvalid",
+                    "author": {"handle": "did:plc:abc123"},
+                    "record": {"text": "Valid DID"},
+                },
+                {
+                    "uri": "at://did:plc:bad/app.bsky.feed.post/3kbad1",
+                    "author": {"handle": "evil/../admin"},
+                    "record": {"text": "Bad traversal"},
+                },
+                {
+                    "uri": "at://did:plc:bad/app.bsky.feed.post/3kbad2",
+                    "author": {"handle": "user@example.com"},
+                    "record": {"text": "Redacted email"},
+                },
+                {
+                    "uri": "at://did:plc:bad/app.bsky.feed.post/3kbad3",
+                    "author": {"handle": "bad handle"},
+                    "record": {"text": "Whitespace"},
+                },
+                {
+                    "uri": "at://did:plc:other/app.bsky.actor.profile/self",
+                    "author": {"handle": "ok.bsky.social"},
+                    "record": {"text": "Non-post URI"},
+                },
+            ]
+        },
+        "https://bsky.app/profile/synth.bsky.social",
+    )
+    items = bsky.document.metadata["items"]
+    assert items[0]["url"] == "https://bsky.app/profile/did:plc:abc123/post/3kvalid"
+    assert all("url" not in it for it in items[1:])
+
+    # 3. _opaque_token accepts int feedback_id and fails closed without mutating sensitive/bad strs
+    fb_cm = _norm(
+        "facebook.comments",
+        {
+            "feedback_id": 9900000000003030,
+            "comments": [
+                {
+                    "id": "c1",
+                    "text": "Valid int + numeric str",
+                    "feedback_id": 9900000000003030,
+                    "expansion_token": "tok_ok_123",
+                },
+                {
+                    "id": "c2",
+                    "text": "Sensitive / angle / control / bool tokens dropped",
+                    "feedback_id": True,
+                    "expansion_token": "tok-secret@example.com-end",
+                    "repliesContinuationToken": "tok<script>1",
+                    "replies": {"more": {"has_more": True, "cursor": "bad\ncursor"}},
+                },
+            ],
+        },
+        "https://www.facebook.com/acme/posts/1",
+    )
+    assert fb_cm.document.metadata["feedback_id"] == "9900000000003030"
+    c0, c1 = fb_cm.document.metadata["comments"][:2]
+    assert c0["feedback_id"] == "9900000000003030" and c0["expansion_token"] == "tok_ok_123"
+    for k in ("feedback_id", "expansion_token", "repliesContinuationToken", "reply_cursor"):
+        assert k not in c1
+    assert "[REDACTED]" not in json.dumps(fb_cm.document.metadata)
+
+    # 4. linkedin.profile rejects URL-encoded CRLF Markdown heading injection & non-/in/ URLs
+    li_crlf = _norm(
+        "linkedin.profile",
+        {"name": "Alice Dev"},
+        "https://www.linkedin.com/in/alice%0D%0A%23%20Injected",
+    )
+    assert "handle" not in li_crlf.document.metadata
+    assert "# Injected" not in li_crlf.document.content
+    li_non_in = _norm(
+        "linkedin.profile",
+        {"name": "Pub Dev"},
+        "https://www.linkedin.com/pub/alice",
+    )
+    assert "handle" not in li_non_in.document.metadata
+
+    # 5. linkedin.post preserves Luhn-passing activityUrn / contentUrn in metadata["id"]
+    for urn in (
+        "urn:li:activity:9900000000000001018",
+        "urn:li:ugcPost:9900000000000001018",
+    ):
+        key = "activityUrn" if "activity" in urn else "contentUrn"
+        li_u = _norm(
+            "linkedin.post",
+            {key: urn, "description": "Launch"},
+            "https://www.linkedin.com/posts/synth_1",
+        )
+        assert li_u.document.metadata["id"] == urn
+    assert "text" not in bound_public_metadata({"text": "urn:li:activity:9900000000000001018"})
+
+    # 6. format_duration_ms guards non-int / NaN / Inf / bool / negative inputs safely
+    for bad in (None, True, False, -1, 1.5, float("nan"), float("inf"), "1000"):
+        assert format_duration_ms(bad) is None
+    assert format_duration_ms(239700) == "4:00"
+
+    # 7. pinterest.pin empty dict images / imageSpec_orig yields no image_count
+    pin_empty = _norm(
+        "pinterest.pin",
+        {"entityId": "12", "title": "Empty", "images": {}, "imageSpec_orig": {}},
+        "https://www.pinterest.com/pin/12/",
+    )
+    assert "image_count" not in pin_empty.document.metadata
+
+    # 8. OpenAPI field-loss: SoundCloud permalink_url + int id, Apple Music album,
+    #    Snapchat llmTitle + snapId, GitHub/Kwai int id + control-char id skip, Linkme faceValue
+    sc_trks = _norm(
+        "soundcloud.artist_tracks",
+        {"tracks": [{"id": 7788, "title": "Loop", "permalink_url": "https://soundcloud.com/a/l1"}]},
+        "https://soundcloud.com/a/tracks",
+    )
+    assert sc_trks.document.metadata["items"][0]["id"] == "7788"
+    assert sc_trks.document.metadata["items"][0]["url"] == "https://soundcloud.com/a/l1"
+
+    am_trk = _norm(
+        "apple_music.track",
+        {"data": {"title": "Dawn", "album": "Horizons", "duration_ms": 180000}},
+        "https://music.apple.com/us/song/dawn/1",
+    )
+    assert am_trk.document.metadata["album"] == "Horizons"
+    assert "- **Album:** Horizons" in am_trk.document.content
+
+    sn_sp = _norm(
+        "snapchat.spotlight",
+        {"spotlight": {"snapId": "snap_42", "llmTitle": "Trick Shot", "description": "Details."}},
+        "https://www.snapchat.com/spotlight/sp1",
+    )
+    assert sn_sp.document.title == "Trick Shot" and sn_sp.document.metadata["id"] == "snap_42"
+
+    kw_int = _norm(
+        "kwai.profile",
+        {"data": {"id": 9001, "handle": "kw_int"}},
+        "https://www.kwai.com/@kw_int",
+    )
+    assert kw_int.document.metadata["id"] == "9001"
+    gh_int = _norm(
+        "github.repository",
+        {"repository": {"id": 555, "name": "demo", "url": "https://github.com/a/demo"}},
+        "https://github.com/a/demo",
+    )
+    assert gh_int.document.metadata["id"] == "555"
+    bad_id = _norm(
+        "github.repository",
+        {"repository": {"id": "bad\nid", "name": "demo"}},
+        "https://github.com/a/demo",
+    )
+    assert "id" not in bad_id.document.metadata
+
+    lm_fv = _norm(
+        "linkme.link_in_bio",
+        {
+            "profile": {
+                "username": "synth",
+                "webLinks": [
+                    {"links": [{"faceValue": "Portfolio", "linkValue": "https://synth.example/p"}]}
+                ],
+            }
+        },
+        "https://link.me/synth",
+    )
+    assert "- [Portfolio](https://synth.example/p)" in lm_fv.document.content

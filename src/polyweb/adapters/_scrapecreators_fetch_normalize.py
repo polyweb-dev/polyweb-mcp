@@ -153,6 +153,7 @@ def _candidate_urls(payload: Mapping[str, Any], platform: str) -> list[str]:
     for outer, inner in (
         ("post", "url"),
         ("repository", "html_url"),
+        ("repository", "url"),
         ("userProfile", "url"),
         ("clip", "url"),
         ("video", "url"),
