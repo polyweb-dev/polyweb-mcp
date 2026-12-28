@@ -970,6 +970,8 @@ _COLLECTION_KEYS: Final[tuple[str, ...]] = (
 
 def _unwrap_feed_entry(item: Mapping[str, Any]) -> dict[str, Any]:
     sub = _map(item, "media") or _map(item, "post")
+    if sub is item.get("media") and sub and any(item.get(k) for k in ("permalink", "html_url")):
+        sub = {k: v for k, v in sub.items() if k != "url"}
     base = {**sub, **{k: v for k, v in item.items() if v is not None}} if sub else item
     dst = {**(_map(base, "record") or {}), **base}
     unwrap_twitter_fields(base, dst, "author_name")

@@ -56,7 +56,7 @@ _PII_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
 )
 
 
-_ENTITY_HOSTS, _ENTITY_PARAMS, _CARD_SEGS = (
+_ENTITY_HOSTS, _ENTITY_PARAMS, _CARD_SEGS, _CARD_TOKENS = (
     frozenset(s.split())
     for s in (
         "bsky.app fb.com facebook.com instagram.com linkedin.com pin.it pinterest.com reddit.com "
@@ -65,10 +65,12 @@ _ENTITY_HOSTS, _ENTITY_PARAMS, _CARD_SEGS = (
         "product_id story_fbid user_id v video_id view_all_page_id",
         "billing card cards cc checkout credit credit-card credit_card creditcard order orders "
         "pan pay payment payments",
+        "billing card cards cc checkout creditcard pan payment payments",
     )
 )
 _SLUG_ID_RE: Final = re.compile(
-    r"^(?:[A-Za-z][\w.-]*-\d{13,19}|[\w.:-]*activity[:-]\d{13,19}(?:-[\w-]{1,12})?)$", re.A
+    r"^(?:[A-Za-z][\w.-]*-\d{13,19}|[\w.:-]*(?:activity|share|ugcPost)[:-]\d{13,19}(?:-[\w-]{1,12})?)$",
+    re.A,
 )
 _CARD_RE: Final = _PII_PATTERNS[2][1]
 
@@ -247,21 +249,24 @@ def _detect_text_or_unquoted(text: str, *, check_card: bool = True) -> str | Non
     return None
 
 
+def _is_card_seg(seg: str) -> bool:
+    low = seg.lower()
+    return low in _CARD_SEGS or bool(_CARD_TOKENS.intersection(re.split(r"[-_]", low)))
+
+
 def _is_entity_seg(seg: str) -> bool:
-    if seg.isascii() and seg.isdigit():
-        return True
-    if not _SLUG_ID_RE.fullmatch(seg) or seg.split("-", 1)[0].lower() in _CARD_SEGS:
-        return False
-    return not _has_luhn(re.sub(r"[:-]\d{13,19}.*$", "", seg))
+    return (seg.isascii() and seg.isdigit()) or (
+        bool(_SLUG_ID_RE.fullmatch(seg)) and not _has_luhn(re.sub(r"[:-]\d{13,19}.*$", "", seg))
+    )
 
 
 def _detect_entity_url_cards(parsed: SplitResult) -> str | None:
     segs = [(r, unquote_plus(r)) for r in parsed.path.split("/") if r]
-    bad = any(s.lower() in _CARD_SEGS for _, s in segs)
+    bad = any(_is_card_seg(s) for _, s in segs)
     if any((_has_luhn(r) or _has_luhn(s)) and (bad or not _is_entity_seg(s)) for r, s in segs):
         return "pii:credit_card"
     for k, v in parse_qsl(parsed.query, keep_blank_values=True):
-        is_set = k.lower() == "set" and bool(re.fullmatch(r"[a-z]{1,6}\.\d{13,19}", v))
+        is_set = k.lower() == "set" and bool(re.fullmatch(r"(?:a|gm|oa|p|pb|pcb|t)\.\d{13,19}", v))
         ok = not bad and (is_set or (k.lower() in _ENTITY_PARAMS and v.isascii() and v.isdigit()))
         if _has_luhn(k) or (not ok and (_has_luhn(v) or _has_luhn(unquote_plus(v)))):
             return "pii:credit_card"

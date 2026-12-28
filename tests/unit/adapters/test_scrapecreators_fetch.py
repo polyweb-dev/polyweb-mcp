@@ -1912,7 +1912,7 @@ def test_render_collections_envelopes_urls_and_truthsocial_html() -> None:
                     {
                         "id": "fbp1",
                         "text": "FB update",
-                        "url": "https://www.facebook.com/acme/posts/1100573405668438",
+                        "permalink": "https://www.facebook.com/acme/posts/1100573405668438",
                         "reactionCount": 77,
                         "publishTime": 1700000000,
                         "media": {"url": "https://cdn.example.com/asset.jpg"},
@@ -1957,3 +1957,6 @@ def test_render_collections_envelopes_urls_and_truthsocial_html() -> None:
     assert ts0["score"] == 10 and ts0["comments"] == 2 and ts0["shares"] == 3
     assert ts1["text"] == "Chart graphic"
     assert clean_public_text("<p>STATES</p><p>At</p>") == "STATES At"
+    assert clean_public_text("def f(a, b):\n    return a < b\n  - nested <3") == (
+        "def f(a, b):\n    return a < b\n  - nested <3"
+    )

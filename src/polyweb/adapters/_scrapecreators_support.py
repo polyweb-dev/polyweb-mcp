@@ -127,7 +127,9 @@ _PLATFORM_ID_KEYS: Final[frozenset[str]] = frozenset(
 )
 _ALLOWED_PAGINATION_KEYS: Final = frozenset({"expansiontoken", "repliescontinuationtoken"})
 _OPAQUE_KEYS: Final = frozenset({"expansion_token", "repliesContinuationToken", "reply_cursor"})
-_BLOCK_TAG_RE: Final = re.compile(r"(?:<br\s*/?>|</(?:p|div|li|blockquote|h[1-6]|tr)\s*>)+", re.I)
+_BLOCK_TAG_RE: Final = re.compile(
+    r"(?:<br\s*/?>|</(?:p|div|li|blockquote|h[1-6]|tr)\s*>)+[ \t]*", re.I
+)
 _TERMINAL_FALSE_FLAGS: Final[tuple[str, ...]] = (
     "has_more",
     "hasMore",
@@ -558,9 +560,7 @@ def _redact_sensitive_urls_in_text(text: str) -> str:
 
 
 def _strip_html_plain(value: str) -> str:
-    if "<" not in value:
-        return strip_markup(value)
-    return re.sub(r"[ \t]{2,}", " ", strip_markup(_BLOCK_TAG_RE.sub(" ", value)))
+    return strip_markup(_BLOCK_TAG_RE.sub(" ", value)) if "<" in value else strip_markup(value)
 
 
 def clean_public_text(value: object, *, max_chars: int | None = None) -> str | None:

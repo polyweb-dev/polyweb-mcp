@@ -334,6 +334,8 @@ def test_detect_sensitive_items_allows_public_emails_but_blocks_secrets_and_priv
         "https://www.pinterest.com/pin/244883298485537233/",
         "https://www.linkedin.com/posts/synth_launch-activity-2135014448427565210-AbCd",
         "https://www.linkedin.com/feed/update/urn:li:activity:2135014448427565210/",
+        "https://www.linkedin.com/feed/update/urn:li:ugcPost:2135014448427565210/",
+        "https://www.linkedin.com/posts/acme_tax-credit-activity-2135014448427565210-AbCd",
     ],
 )
 def test_detect_sensitive_url_allows_luhn_passing_platform_entity_ids(url: str) -> None:
@@ -359,6 +361,9 @@ def test_detect_sensitive_url_allows_luhn_passing_platform_entity_ids(url: str) 
         ("https://shop.example.com/checkout/4532015112830366", "pii:credit_card"),
         ("https://shop.example.com/docs#4532015112830366", "pii:credit_card"),
         ("https://x.com/card-4111111111111111", "pii:credit_card"),
+        ("https://x.com/card-number/4111111111111111", "pii:credit_card"),
+        ("https://x.com/my-card-4111111111111111", "pii:credit_card"),
+        ("https://www.facebook.com/photo/?set=cc.4111111111111111", "pii:credit_card"),
         ("https://www.facebook.com/checkout/confirm/4111111111111111", "pii:credit_card"),
         ("https://www.tiktok.com/pay?id=4532015112830366", "pii:credit_card"),
         (
