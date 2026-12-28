@@ -11,7 +11,7 @@ import re
 from collections.abc import Sequence
 from ipaddress import IPv4Address, IPv6Address
 from typing import Final
-from urllib.parse import SplitResult, unquote_plus, urlsplit
+from urllib.parse import SplitResult, parse_qsl, unquote_plus, urlsplit
 
 import idna
 
@@ -54,6 +54,26 @@ _PII_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("ssn", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
     ("credit_card", re.compile(r"\b(?:\d[ -]*?){13,19}\b")),
 )
+
+
+_ENTITY_HOSTS, _ENTITY_PARAMS, _CARD_SEGS, _CARD_TOKENS = (
+    frozenset(s.split())
+    for s in (
+        "bsky.app fb.com facebook.com instagram.com linkedin.com pin.it pinterest.com reddit.com "
+        "threads.com threads.net tiktok.com truthsocial.com twitter.com x.com youtu.be youtube.com",
+        "ad_id channel_id comment_id fbid group_id id item_id list page_id pfbid post_id "
+        "product_id story_fbid user_id v video_id view_all_page_id",
+        "billing card cards cc checkout credit credit-card credit_card creditcard order orders "
+        "pan pay payment payments",
+        "billing card cards cc checkout creditcard pan payment payments",
+    )
+)
+_SLUG_ID_RE: Final = re.compile(
+    r"^(?:[A-Za-z][\w.-]*-\d{13,19}|[\w.:-]*(?:activity|share|ugcPost)[:-]\d{13,19}(?:-[\w-]{1,12})?)$",
+    re.A,
+)
+_FB_SET_RE: Final = re.compile(r"(?:a|g|gm|oa|p|pb|pcb|t|vb)\.\d{13,19}")
+_CARD_RE: Final = _PII_PATTERNS[2][1]
 
 # Private / internal / metadata hosts that should never be cached.
 _INTERNAL_EXACT_HOSTS: Final = frozenset({"localhost", "metadata.goog", "instance-data"})
@@ -153,8 +173,14 @@ def _match_secret(text: str) -> str | None:
     return None
 
 
-def _match_pii(text: str) -> str | None:
+def _has_luhn(s: str) -> bool:
+    return any(_passes_luhn(re.sub(r"\D", "", m.group(0))) for m in _CARD_RE.finditer(s))
+
+
+def _match_pii(text: str, *, check_card: bool = True) -> str | None:
     for reason, pattern in _PII_PATTERNS:
+        if reason == "credit_card" and not check_card:
+            continue
         for match in pattern.finditer(text):
             if reason == "credit_card" and not _passes_luhn(re.sub(r"\D", "", match.group(0))):
                 continue
@@ -217,10 +243,35 @@ def _match_embedded_url(text: str) -> str | None:
     return None
 
 
-def _detect_text_or_unquoted(text: str) -> str | None:
-    if not text:
-        return None
-    return detect_sensitive_text(text) or detect_sensitive_text(unquote_plus(text))
+def _detect_text_or_unquoted(text: str, *, check_card: bool = True) -> str | None:
+    for c in (text, unquote_plus(text)) if text else ():
+        if r := _match_secret(c) or _match_embedded_url(c) or _match_pii(c, check_card=check_card):
+            return r
+    return None
+
+
+def _is_card_seg(seg: str) -> bool:
+    toks = re.split(r"[-_]", low := seg.lower())
+    return low in _CARD_SEGS or toks[0] in _CARD_SEGS or bool(_CARD_TOKENS.intersection(toks))
+
+
+def _is_entity_seg(seg: str) -> bool:
+    return (seg.isascii() and seg.isdigit()) or (
+        bool(_SLUG_ID_RE.fullmatch(seg)) and not _has_luhn(re.sub(r"[:-]\d{13,19}.*$", "", seg))
+    )
+
+
+def _detect_entity_url_cards(parsed: SplitResult) -> str | None:
+    segs = [(r, unquote_plus(r)) for r in parsed.path.split("/") if r]
+    bad = any(_is_card_seg(s) for _, s in segs)
+    if any((_has_luhn(r) or _has_luhn(s)) and (bad or not _is_entity_seg(s)) for r, s in segs):
+        return "pii:credit_card"
+    for k, v in parse_qsl(parsed.query, keep_blank_values=True):
+        is_set = k.lower() == "set" and bool(_FB_SET_RE.fullmatch(v))
+        ok = not bad and (is_set or (k.lower() in _ENTITY_PARAMS and v.isascii() and v.isdigit()))
+        if _has_luhn(k) or (not ok and (_has_luhn(v) or _has_luhn(unquote_plus(v)))):
+            return "pii:credit_card"
+    return None
 
 
 def detect_sensitive_text(text: str) -> str | None:
@@ -239,10 +290,12 @@ def detect_sensitive_url(url: str) -> str | None:
         return _malformed_url_authority(url) or _detect_text_or_unquoted(url)
     if authority_reason is not None:
         return authority_reason
-    for part in (parsed.path, parsed.query, parsed.fragment):
-        if reason := _detect_text_or_unquoted(part):
+    h = (parsed.hostname or "").rstrip(".").lower()
+    ent = bool(h) and (h in _ENTITY_HOSTS or any(h.endswith(f".{d}") for d in _ENTITY_HOSTS))
+    for part, chk in ((parsed.path, not ent), (parsed.query, not ent), (parsed.fragment, True)):
+        if reason := _detect_text_or_unquoted(part, check_card=chk):
             return reason
-    return None
+    return _detect_entity_url_cards(parsed) if ent else None
 
 
 def _matches_soft_block(text: str) -> bool:

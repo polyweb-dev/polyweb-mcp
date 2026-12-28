@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,7 +21,9 @@ from polyweb.adapters._scrapecreators_support import (
     SCRAPECREATORS_BASE_URL,
     ScrapeCreatorsNotFoundError,
     ScrapeCreatorsPayloadError,
+    bound_public_metadata,
     build_wire_request,
+    clean_public_text,
     encode_wire_body_value,
     encode_wire_query_value,
     safe_public_http_url,
@@ -1304,3 +1307,670 @@ def test_normalizer_renders_link_in_bio_audience_collection_and_items() -> None:
             payload, descriptor=ROUTE_BY_ID[rid], requested_url=url, fetched_at=FIXED_NOW
         )
         assert capped.document.title is not None and len(capped.document.title) == 200
+
+
+def test_luhn_entity_urls_and_pagination_edge_cases() -> None:
+    for url in (
+        "https://www.facebook.com/ads/library/?id=1100573405668438",
+        "https://www.tiktok.com/@synth/video/7722948757733592333",
+        "https://x.com/synth/status/2135014448427565210",
+        "https://truthsocial.com/@synth/posts/117862664949740809",
+        "https://www.pinterest.com/pin/244883298485537233/",
+    ):
+        assert safe_public_http_url(url) == url
+        assert bound_public_metadata({"url": url}) == {"url": url}
+
+    for payload in (
+        {"has_more": 0, "cursor": "99"},
+        {"has_more": "0", "cursor": "99"},
+        {"has_more": "false", "cursor": "99"},
+        {"hasNextPage": False, "cursor": "99"},
+    ):
+        assert extract_next_cursor(payload, ROUTE_BY_ID["tiktok.videos"]) is None
+
+    ig_reels = ROUTE_BY_ID["instagram.reels"]
+    assert (
+        extract_next_cursor({"paging_info": {"max_id": "ig_c2", "more_available": True}}, ig_reels)
+        == "ig_c2"
+    )
+    assert (
+        extract_next_cursor({"paging_info": {"max_id": "ig_c2", "more_available": False}}, ig_reels)
+        is None
+    )
+    assert extract_next_cursor({"data": {"cursor": "kw_2"}}, ROUTE_BY_ID["kwai.posts"]) == "kw_2"
+    assert (
+        extract_next_cursor({"data": {"cursor": "kw_2", "has_more": 0}}, ROUTE_BY_ID["kwai.posts"])
+        is None
+    )
+
+    bsky_wire = build_scrapecreators_fetch_request(
+        _req(
+            "https://bsky.app/profile/synth.bsky.social", {"resource": "posts", "cursor": "bsky_2"}
+        )
+    )
+    assert bsky_wire.descriptor.route_id == "bluesky.posts"
+    assert bsky_wire.query_params["cursor"] == "bsky_2"
+    assert (
+        extract_next_cursor({"cursor": "bsky_3", "feed": []}, ROUTE_BY_ID["bluesky.posts"])
+        == "bsky_3"
+    )
+
+
+def test_comments_render_social_authors_metrics_tokens_and_totals() -> None:
+    yt = normalize_scrapecreators_fetch_response(
+        {
+            "comment_count": 42,
+            "comments": [
+                {
+                    "id": "ytc1",
+                    "content": "Helpful tutorial",
+                    "author": {"name": "@DevViewer"},
+                    "engagement": {"likes": 0, "replies": 3},
+                    "repliesContinuationToken": "yt_tok_1",
+                }
+            ],
+        },
+        descriptor=ROUTE_BY_ID["youtube.comments"],
+        requested_url="https://www.youtube.com/watch?v=abc",
+        fetched_at=FIXED_NOW,
+    )
+    assert "- **Comments Returned:** 1" in yt.document.content
+    assert "- **Total Comments:** 42" in yt.document.content
+    yt_c0 = yt.document.metadata["comments"][0]
+    assert yt_c0["author"] == "@DevViewer" and yt_c0["score"] == 0 and yt_c0["reply_count"] == 3
+    assert yt_c0["repliesContinuationToken"] == "yt_tok_1"
+
+    fb = normalize_scrapecreators_fetch_response(
+        {
+            "feedback_id": "1100573405668438",
+            "comments": [
+                {
+                    "id": "fbc1",
+                    "text": "Nice post",
+                    "author": {"name": "Synth Reader"},
+                    "reaction_count": 7,
+                    "reply_count": 2,
+                    "feedback_id": "1100573405668438",
+                    "expansion_token": "fb_exp_tok",
+                }
+            ],
+        },
+        descriptor=ROUTE_BY_ID["facebook.comments"],
+        requested_url="https://www.facebook.com/acme/posts/1",
+        fetched_at=FIXED_NOW,
+    )
+    assert fb.document.metadata["feedback_id"] == "1100573405668438"
+    assert fb.document.metadata["comments"][0]["expansion_token"] == "fb_exp_tok"
+    assert fb.document.metadata["comments"][0]["score"] == 7
+
+    tt = normalize_scrapecreators_fetch_response(
+        {
+            "comments": [
+                {
+                    "cid": "tt1",
+                    "text": "Great clip",
+                    "digg_count": 15,
+                    "reply_comment_total": 4,
+                    "user": {"unique_id": "synth_tt", "nickname": "Synth TT"},
+                    "reply_comment": [
+                        {"cid": "ttr1", "text": "Agreed", "user": {"unique_id": "u2"}}
+                    ],
+                }
+            ]
+        },
+        descriptor=ROUTE_BY_ID["tiktok.comments"],
+        requested_url="https://www.tiktok.com/@synth/video/7722948757733592333",
+        fetched_at=FIXED_NOW,
+    )
+    assert tt.document.metadata["comments"][0]["author"] == "Synth TT"
+    assert tt.document.metadata["comments"][0]["score"] == 15
+    assert tt.document.metadata["comments"][0]["reply_count"] == 4
+    assert "  - **u2**: Agreed" in tt.document.content
+
+    rd = normalize_scrapecreators_fetch_response(
+        {
+            "comments": [
+                {
+                    "id": "rc1",
+                    "body": "Root",
+                    "author": "op",
+                    "created_at": "2026-04-01T00:00:00Z",
+                    "replies": {"items": [], "more": {"has_more": True, "cursor": "rd_cur_1"}},
+                },
+                {
+                    "id": "rc2",
+                    "body": "Done",
+                    "author": "op2",
+                    "replies": {"items": [], "more": {"has_more": "false", "cursor": "ignored"}},
+                },
+            ]
+        },
+        descriptor=ROUTE_BY_ID["reddit.comments"],
+        requested_url="https://www.reddit.com/r/test/comments/p1/x/",
+        fetched_at=FIXED_NOW,
+    )
+    assert rd.document.metadata["comments"][0]["reply_cursor"] == "rd_cur_1"
+    assert rd.document.metadata["comments"][0]["created_at"] == "2026-04-01T00:00:00Z"
+    assert "reply_cursor" not in rd.document.metadata["comments"][1]
+
+    # 35 rendered comments report comment_count=35 (not capped at 20 metadata slice)
+    many = normalize_scrapecreators_fetch_response(
+        {"comments": [{"id": f"m{i}", "text": f"Comment {i}", "author": "u"} for i in range(35)]},
+        descriptor=ROUTE_BY_ID["youtube.comments"],
+        requested_url="https://www.youtube.com/watch?v=many",
+        fetched_at=FIXED_NOW,
+    )
+    assert many.document.metadata["comment_count"] == 35
+    assert "- **Comments Returned:** 35" in many.document.content
+    assert "total_comments" not in many.document.metadata
+    assert len(many.document.metadata["comments"]) == 20
+
+    # 20 x 400-char comments + 400-char tokens survive 16 KB cap; 1024-char kept, 1025 omitted
+    tok_400, tok_1024, tok_1025 = "t" * 400, "x" * 1024, "y" * 1025
+    heavy = normalize_scrapecreators_fetch_response(
+        {
+            "comments": [
+                {"id": f"h{i}", "text": "a" * 400, "author": "u", "expansion_token": tok_400}
+                for i in range(20)
+            ]
+        },
+        descriptor=ROUTE_BY_ID["facebook.comments"],
+        requested_url="https://www.facebook.com/acme/posts/heavy",
+        fetched_at=FIXED_NOW,
+    )
+    assert heavy.document.metadata["comments"]
+    assert heavy.document.metadata["comments"][0]["expansion_token"] == tok_400
+    assert len(json.dumps(heavy.document.metadata).encode("utf-8")) <= MAX_METADATA_BYTES
+    tok_bounds = normalize_scrapecreators_fetch_response(
+        {
+            "comments": [
+                {"id": "b1", "text": "Exact 1024", "expansion_token": tok_1024},
+                {"id": "b2", "text": "Over 1024", "expansion_token": tok_1025},
+            ]
+        },
+        descriptor=ROUTE_BY_ID["facebook.comments"],
+        requested_url="https://www.facebook.com/acme/posts/tok",
+        fetched_at=FIXED_NOW,
+    )
+    assert tok_bounds.document.metadata["comments"][0]["expansion_token"] == tok_1024
+    assert "expansion_token" not in tok_bounds.document.metadata["comments"][1]
+
+    sn = normalize_scrapecreators_fetch_response(
+        {
+            "replies": [
+                {"id": "s1", "replyText": "Snap reply", "replyPosterDisplayName": "SnapUser"}
+            ]
+        },
+        descriptor=ROUTE_BY_ID["snapchat.comments"],
+        requested_url="https://www.snapchat.com/spotlight/1",
+        fetched_at=FIXED_NOW,
+    )
+    assert "**SnapUser**: Snap reply" in sn.document.content
+
+
+def test_render_top6_social_items_profiles_and_sponsors() -> None:
+    yt_ch = normalize_scrapecreators_fetch_response(
+        {"name": "Google Dev", "handle": "@GoogleDevelopers"},
+        descriptor=ROUTE_BY_ID["youtube.channel"],
+        requested_url="https://www.youtube.com/@GoogleDevelopers",
+        fetched_at=FIXED_NOW,
+    )
+    assert "- **Handle:** @GoogleDevelopers" in yt_ch.document.content
+    assert "@@" not in yt_ch.document.content
+
+    yt_sp = normalize_scrapecreators_fetch_response(
+        {
+            "video": {"id": "vid1", "title": "Nested Sponsor Video"},
+            "suspectedSponsors": [
+                {"name": "SynthVPN", "website": "synthvpn.example/promo", "reason": "Midroll"},
+                "PlainSponsor",
+                {},
+                123,
+            ],
+            "sponsorDetection": {"hasSponsor": True, "summary": "Sponsored segment at 02:00."},
+        },
+        descriptor=ROUTE_BY_ID["youtube.sponsors"],
+        requested_url="https://www.youtube.com/watch?v=vid1",
+        fetched_at=FIXED_NOW,
+    )
+    assert yt_sp.document.title == "Nested Sponsor Video"
+    assert yt_sp.document.metadata["video_id"] == "vid1"
+    assert "SynthVPN (https://synthvpn.example/promo) — Midroll" in yt_sp.document.content
+    assert "- PlainSponsor" in yt_sp.document.content
+    assert yt_sp.document.metadata["has_sponsor"] is True
+
+    yt_sp_empty = normalize_scrapecreators_fetch_response(
+        {"videoId": "vid2", "suspectedSponsors": [], "sponsorDetection": "No sponsor found."},
+        descriptor=ROUTE_BY_ID["youtube.sponsors"],
+        requested_url="https://www.youtube.com/watch?v=vid2",
+        fetched_at=FIXED_NOW,
+    )
+    assert yt_sp_empty.document.metadata["has_sponsor"] is False
+    assert "No sponsors detected." in yt_sp_empty.document.content
+    assert "No sponsor found." in yt_sp_empty.document.content
+
+    yt_vid = normalize_scrapecreators_fetch_response(
+        {
+            "id": "v1",
+            "title": "Demo",
+            "channel": {"title": "Google for Developers", "handle": "@GoogleDevelopers"},
+        },
+        descriptor=ROUTE_BY_ID["youtube.video"],
+        requested_url="https://www.youtube.com/watch?v=v1",
+        fetched_at=FIXED_NOW,
+    )
+    assert yt_vid.document.metadata["author"] == "Google for Developers"
+
+    ig_post = normalize_scrapecreators_fetch_response(
+        {
+            "data": {
+                "xdt_shortcode_media": {
+                    "shortcode": "IG123",
+                    "caption": None,
+                    "like_count": None,
+                    "play_count": None,
+                    "edge_media_to_caption": {"edges": [{"node": {"text": "Edge caption"}}]},
+                    "edge_media_preview_like": {"count": 321},
+                    "video_play_count": 9000,
+                }
+            }
+        },
+        descriptor=ROUTE_BY_ID["instagram.post"],
+        requested_url="https://www.instagram.com/p/IG123/",
+        fetched_at=FIXED_NOW,
+    )
+    assert "Edge caption" in ig_post.document.content
+    assert ig_post.document.metadata["likes"] == 321 and ig_post.document.metadata["views"] == 9000
+
+    ig_prof = normalize_scrapecreators_fetch_response(
+        {"data": {"user": {"username": "ig_u", "edge_owner_to_timeline_media": {"count": 88}}}},
+        descriptor=ROUTE_BY_ID["instagram.profile"],
+        requested_url="https://www.instagram.com/ig_u/",
+        fetched_at=FIXED_NOW,
+    )
+    assert ig_prof.document.metadata["posts_count"] == 88
+
+    ig_emb = normalize_scrapecreators_fetch_response(
+        {"html": "<blockquote><p>View synth post</p></blockquote><script>alert(1)</script>"},
+        descriptor=ROUTE_BY_ID["instagram.embed"],
+        requested_url="https://www.instagram.com/p/IG123/",
+        fetched_at=FIXED_NOW,
+    )
+    assert (
+        "View synth post" in ig_emb.document.content and "alert(1)" not in ig_emb.document.content
+    )
+    assert ig_emb.document.metadata["embed_html_bytes"] > 0
+
+    tw_post = normalize_scrapecreators_fetch_response(
+        {
+            "rest_id": "2135014448427565210",
+            "legacy": {"full_text": "Truncated..."},
+            "note_tweet": {
+                "note_tweet_results": {"result": {"text": "Full long note tweet body."}}
+            },
+            "core": {"user_results": {"result": {"core": {"screen_name": "synth_x"}}}},
+        },
+        descriptor=ROUTE_BY_ID["twitter.post"],
+        requested_url="https://x.com/synth_x/status/2135014448427565210",
+        fetched_at=FIXED_NOW,
+    )
+    assert "Full long note tweet body." in tw_post.document.content
+    assert tw_post.document.metadata["author"] == "synth_x"
+
+    tw_prof = normalize_scrapecreators_fetch_response(
+        {"id": "VXNlcjo5OQ==", "rest_id": "99", "core": {"screen_name": "synth_x"}},
+        descriptor=ROUTE_BY_ID["twitter.profile"],
+        requested_url="https://x.com/synth_x",
+        fetched_at=FIXED_NOW,
+    )
+    assert tw_prof.document.metadata["id"] == "99"
+
+    tt_vid = normalize_scrapecreators_fetch_response(
+        {
+            "aweme_detail": {
+                "aweme_id": "7722948757733592333",
+                "desc": "Synth TT",
+                "create_time_utc": "2026-01-02T03:04:05Z",
+                "author": {"nickname": "Creator TT", "unique_id": "creator_tt"},
+                "statistics": {"digg_count": 55},
+            }
+        },
+        descriptor=ROUTE_BY_ID["tiktok.video"],
+        requested_url="https://www.tiktok.com/@creator_tt/video/7722948757733592333",
+        fetched_at=FIXED_NOW,
+    )
+    assert tt_vid.document.metadata["author"] == "Creator TT"
+    assert tt_vid.document.metadata["likes"] == 55
+    assert tt_vid.document.metadata["published_at"] == "2026-01-02T03:04:05Z"
+
+    tt_song = normalize_scrapecreators_fetch_response(
+        {
+            "music_info": {
+                "id": 999,
+                "id_str": "7722948757733592333",
+                "title": "Synth Beat",
+                "owner_nickname": "DJ",
+            }
+        },
+        descriptor=ROUTE_BY_ID["tiktok.song"],
+        requested_url="https://www.tiktok.com/music/Synth-Beat-7722948757733592333",
+        fetched_at=FIXED_NOW,
+    )
+    assert (
+        tt_song.document.metadata["id"] == "7722948757733592333"
+        and tt_song.document.metadata["author"] == "DJ"
+    )
+
+    tt_prod = normalize_scrapecreators_fetch_response(
+        {
+            "product_info": {
+                "product_id": "172948757733592333",
+                "product_base": {"title": "Desk Lamp", "price": {"real_price": "$24.99"}},
+                "shop_info": {"name": "Synth Shop"},
+            }
+        },
+        descriptor=ROUTE_BY_ID["tiktok.product"],
+        requested_url="https://shop.tiktok.com/view/product/172948757733592333",
+        fetched_at=FIXED_NOW,
+    )
+    assert tt_prod.document.title == "Desk Lamp" and tt_prod.document.metadata["price"] == "$24.99"
+    assert tt_prod.document.metadata["author"] == "Synth Shop"
+
+    tt_live = normalize_scrapecreators_fetch_response(
+        {
+            "is_live": True,
+            "liveRoomUserInfo": {"nickname": "LiveHost"},
+            "liveRoom": {
+                "title": "Coding Stream",
+                "roomId": "rm_1",
+                "liveRoomStats": {"userCount": 420},
+            },
+        },
+        descriptor=ROUTE_BY_ID["tiktok.user_live"],
+        requested_url="https://www.tiktok.com/@livehost/live",
+        fetched_at=FIXED_NOW,
+    )
+    assert tt_live.document.metadata["author"] == "LiveHost"
+    assert (
+        tt_live.document.metadata["is_live"] is True and tt_live.document.metadata["views"] == 420
+    )
+
+    # Huge integer timestamp never raises OverflowError; linear DoS safety on spaces & <script>
+    big_ts = normalize_scrapecreators_fetch_response(
+        {"id": "fb_big", "message": "Safe", "creation_time": 10**400},
+        descriptor=ROUTE_BY_ID["facebook.post"],
+        requested_url="https://www.facebook.com/acme/posts/fb_big",
+        fetched_at=FIXED_NOW,
+    )
+    assert "published_at" not in big_ts.document.metadata
+    t0 = time.perf_counter()
+    assert clean_public_text(" " * 32_000) is None
+    normalize_scrapecreators_fetch_response(
+        {"html": "<script>" * 4_096},
+        descriptor=ROUTE_BY_ID["instagram.embed"],
+        requested_url="https://www.instagram.com/p/IG123/",
+        fetched_at=FIXED_NOW,
+    )
+    assert time.perf_counter() - t0 < 0.5
+
+    tt_reg = normalize_scrapecreators_fetch_response(
+        {"handle": "synth", "region": "US"},
+        descriptor=ROUTE_BY_ID["tiktok.profile_region"],
+        requested_url="https://www.tiktok.com/@synth",
+        fetched_at=FIXED_NOW,
+    )
+    assert (
+        "- **Region:** US" in tt_reg.document.content and tt_reg.document.metadata["region"] == "US"
+    )
+
+    fb_post = normalize_scrapecreators_fetch_response(
+        {
+            "id": "fbp1",
+            "message": "FB Launch",
+            "creation_time": 1700000000,
+            "reactionCount": 19,
+            "commentCount": 4,
+            "share_count": 2,
+            "comments": [{"id": "c1", "text": "Congrats!", "author": {"name": "Fan"}}],
+        },
+        descriptor=ROUTE_BY_ID["facebook.post"],
+        requested_url="https://www.facebook.com/acme/posts/fbp1",
+        fetched_at=FIXED_NOW,
+    )
+    assert fb_post.document.metadata["published_at"] == "2023-11-14T22:13:20Z"
+    assert (
+        fb_post.document.metadata["likes"] == 19
+        and "**Fan**: Congrats!" in fb_post.document.content
+    )
+
+    th_post = normalize_scrapecreators_fetch_response(
+        {
+            "post": {
+                "pk": "th1",
+                "caption": {"text": "Threads hello"},
+                "user": {"username": "th_user"},
+                "taken_at": 1700000000,
+                "text_post_app_info": {"direct_reply_count": 6},
+            },
+            "comments": [
+                {"pk": "thc1", "caption": {"text": "Threads reply"}, "user": {"username": "r1"}}
+            ],
+        },
+        descriptor=ROUTE_BY_ID["threads.post"],
+        requested_url="https://www.threads.net/@th_user/post/th1",
+        fetched_at=FIXED_NOW,
+    )
+    assert (
+        "Threads hello" in th_post.document.content and th_post.document.metadata["comments"] == 6
+    )
+    assert "**r1**: Threads reply" in th_post.document.content
+
+    bs_post = normalize_scrapecreators_fetch_response(
+        {
+            "post": {
+                "record": {"text": "Bluesky update", "createdAt": "2026-02-01T10:00:00Z"},
+                "author": {"displayName": "Sky Dev", "handle": "sky.bsky.social"},
+                "replyCount": 3,
+                "repostCount": 5,
+                "likeCount": 11,
+            },
+            "replies": [
+                {"post": {"record": {"text": "Sky reply"}, "author": {"handle": "rep.bsky.social"}}}
+            ],
+        },
+        descriptor=ROUTE_BY_ID["bluesky.post"],
+        requested_url="https://bsky.app/profile/sky.bsky.social/post/3abc",
+        fetched_at=FIXED_NOW,
+    )
+    assert "Bluesky update" in bs_post.document.content and bs_post.document.metadata["shares"] == 5
+    assert "**rep.bsky.social**: Sky reply" in bs_post.document.content
+
+
+def test_render_collections_envelopes_urls_and_truthsocial_html() -> None:
+    yt_pl = normalize_scrapecreators_fetch_response(
+        {
+            "playlists": [
+                {
+                    "id": "PL1",
+                    "title": "Python Tips",
+                    "playlistUrl": "https://www.youtube.com/playlist?list=PL1",
+                    "videoCount": 12,
+                }
+            ]
+        },
+        descriptor=ROUTE_BY_ID["youtube.playlists"],
+        requested_url="https://www.youtube.com/@synth/playlists",
+        fetched_at=FIXED_NOW,
+    )
+    assert yt_pl.document.metadata["items"][0]["video_count"] == 12
+    assert yt_pl.document.metadata["items"][0]["url"] == "https://www.youtube.com/playlist?list=PL1"
+
+    yt_v = normalize_scrapecreators_fetch_response(
+        {"videos": [{"id": "v1", "title": "Demo", "likeCountInt": 44, "viewCountInt": 9999}]},
+        descriptor=ROUTE_BY_ID["youtube.videos"],
+        requested_url="https://www.youtube.com/@synth/videos",
+        fetched_at=FIXED_NOW,
+    )
+    assert yt_v.document.metadata["items"][0]["score"] == 44
+
+    for rid, key in (("youtube.shorts", "shorts"), ("youtube.lives", "lives")):
+        res = normalize_scrapecreators_fetch_response(
+            {key: [{"id": "x1", "title": f"Item {key}"}]},
+            descriptor=ROUTE_BY_ID[rid],
+            requested_url="https://www.youtube.com/@synth",
+            fetched_at=FIXED_NOW,
+        )
+        assert res.document.metadata["items"][0]["title"] == f"Item {key}"
+
+    ig_r = normalize_scrapecreators_fetch_response(
+        {
+            "items": [
+                {
+                    "media": {
+                        "pk": "m1",
+                        "code": "REELCODE",
+                        "caption": {"text": "Reel cap"},
+                        "taken_at": 1700000000,
+                    }
+                }
+            ]
+        },
+        descriptor=ROUTE_BY_ID["instagram.reels"],
+        requested_url="https://www.instagram.com/synth/reels/",
+        fetched_at=FIXED_NOW,
+    )
+    assert ig_r.document.metadata["items"][0]["url"] == "https://www.instagram.com/reel/REELCODE/"
+    assert ig_r.document.metadata["items"][0]["text"] == "Reel cap"
+
+    ig_hl = normalize_scrapecreators_fetch_response(
+        {"items": [{"pk": "h1", "code": "POSTCODE", "caption": {"text": "Highlight item"}}]},
+        descriptor=ROUTE_BY_ID["instagram.highlight_detail"],
+        requested_url="https://www.instagram.com/stories/highlights/123/",
+        fetched_at=FIXED_NOW,
+    )
+    assert ig_hl.document.metadata["items"][0]["url"] == "https://www.instagram.com/p/POSTCODE/"
+
+    tw_p = normalize_scrapecreators_fetch_response(
+        {
+            "tweets": [
+                {
+                    "rest_id": "2135014448427565210",
+                    "legacy": {"full_text": "Cut..."},
+                    "note_tweet": {
+                        "note_tweet_results": {"result": {"text": "Full timeline note"}}
+                    },
+                }
+            ]
+        },
+        descriptor=ROUTE_BY_ID["twitter.posts"],
+        requested_url="https://x.com/synth",
+        fetched_at=FIXED_NOW,
+    )
+    assert tw_p.document.metadata["items"][0]["text"] == "Full timeline note"
+
+    bs_p = normalize_scrapecreators_fetch_response(
+        {
+            "feed": [
+                {
+                    "post": {
+                        "uri": "at://did:plc:abc/app.bsky.feed.post/3k2ab",
+                        "author": {"handle": "synth.bsky.social"},
+                        "record": {"text": "Feed post", "createdAt": "2026-03-01T00:00:00Z"},
+                    }
+                }
+            ]
+        },
+        descriptor=ROUTE_BY_ID["bluesky.posts"],
+        requested_url="https://bsky.app/profile/synth.bsky.social",
+        fetched_at=FIXED_NOW,
+    )
+    assert (
+        bs_p.document.metadata["items"][0]["url"]
+        == "https://bsky.app/profile/synth.bsky.social/post/3k2ab"
+    )
+
+    tt_f = normalize_scrapecreators_fetch_response(
+        {"followings": [{"uid": "u1", "nickname": "Followed Creator", "unique_id": "f_creator"}]},
+        descriptor=ROUTE_BY_ID["tiktok.following"],
+        requested_url="https://www.tiktok.com/@synth",
+        fetched_at=FIXED_NOW,
+    )
+    assert tt_f.document.metadata["items"][0]["title"] == "Followed Creator"
+
+    tt_rev = normalize_scrapecreators_fetch_response(
+        {
+            "product_reviews": [
+                {
+                    "review_id": "rv1",
+                    "review_text": "Solid build",
+                    "review_rating": 4.5,
+                    "reviewer_name": "Buyer",
+                }
+            ]
+        },
+        descriptor=ROUTE_BY_ID["tiktok.product_reviews"],
+        requested_url="https://shop.tiktok.com/view/product/123",
+        fetched_at=FIXED_NOW,
+    )
+    rev0 = tt_rev.document.metadata["items"][0]
+    assert rev0["text"] == "Solid build" and rev0["rating"] == 4.5 and rev0["author"] == "Buyer"
+
+    # Facebook profile/group posts keep reactionCount, publishTime, and parent URL over media.url
+    for rid, url in (
+        ("facebook.posts", "https://www.facebook.com/acme"),
+        ("facebook.group_posts", "https://www.facebook.com/groups/acme"),
+    ):
+        fb_feed = normalize_scrapecreators_fetch_response(
+            {
+                "posts": [
+                    {
+                        "id": "fbp1",
+                        "text": "FB update",
+                        "permalink": "https://www.facebook.com/acme/posts/1100573405668438",
+                        "reactionCount": 77,
+                        "publishTime": 1700000000,
+                        "media": {"url": "https://cdn.example.com/asset.jpg"},
+                    }
+                ]
+            },
+            descriptor=ROUTE_BY_ID[rid],
+            requested_url=url,
+            fetched_at=FIXED_NOW,
+        )
+        fb0 = fb_feed.document.metadata["items"][0]
+        assert fb0["score"] == 77 and fb0["published_at"] == "2023-11-14T22:13:20Z"
+        assert fb0["url"] == "https://www.facebook.com/acme/posts/1100573405668438"
+
+    ts = normalize_scrapecreators_fetch_response(
+        {
+            "posts": [
+                {
+                    "id": "117862664949740809",
+                    "url": "https://truthsocial.com/@synth/posts/117862664949740809",
+                    "created_at": "2026-03-10T12:00:00Z",
+                    "account": {"display_name": "Synth Account"},
+                    "content": "<p>STATES</p><p>At<br/>noon</p>",
+                    "favourites_count": 10,
+                    "replies_count": 2,
+                    "reblogs_count": 3,
+                },
+                {
+                    "id": "ts2",
+                    "account": {"acct": "img_only"},
+                    "content": "",
+                    "media_attachments": [{"type": "image", "description": "Chart graphic"}],
+                },
+            ]
+        },
+        descriptor=ROUTE_BY_ID["truthsocial.posts"],
+        requested_url="https://truthsocial.com/@synth",
+        fetched_at=FIXED_NOW,
+    )
+    ts0, ts1 = ts.document.metadata["items"][0], ts.document.metadata["items"][1]
+    assert ts0["text"] == "STATES At noon" and ts0["author"] == "Synth Account"
+    assert ts0["score"] == 10 and ts0["comments"] == 2 and ts0["shares"] == 3
+    assert ts1["text"] == "Chart graphic"
+    assert clean_public_text("<p>STATES</p><p>At</p>") == "STATES At"
+    assert clean_public_text("def f(a, b):\n    return a < b\n  - nested <3") == (
+        "def f(a, b):\n    return a < b\n  - nested <3"
+    )

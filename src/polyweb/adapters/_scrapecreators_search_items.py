@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Any, Final
 from urllib.parse import quote, quote_plus, urlsplit
 
+from polyweb.adapters._scrapecreators_fetch_render import unwrap_twitter_fields
 from polyweb.adapters._scrapecreators_support import (
     bound_public_metadata,
     canonicalize_public_url,
@@ -224,10 +225,7 @@ def _unwrap_item(raw: Mapping[str, Any], route_id: str) -> dict[str, Any]:
             break
     merged = dict(base)
     if route_id == "twitter.search.posts":
-        if isinstance(leg := base.get("legacy"), Mapping):
-            merged.update(leg)
-        if isinstance(views := base.get("views"), Mapping):
-            merged["view_count"] = _first_int(views, "count")
+        unwrap_twitter_fields(base, merged, "author")
     if isinstance(stats := base.get("statistics"), Mapping):
         merged.setdefault("play_count", _first_int(stats, "play_count"))
         merged.setdefault("like_count", _first_int(stats, "digg_count", "like_count"))
