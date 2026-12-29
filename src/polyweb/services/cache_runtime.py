@@ -126,7 +126,7 @@ class FlightOutcome[RespT]:
     classification: cm.ClassificationResult | None
     cached_at_store: bool
     upstream_ms: float
-    cost_usd: Decimal = _ZERO
+    cost_usd: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +140,7 @@ class HitMeta:
     similarity: float | None = None
     model_inference_ms: float | None = None
     lookup_ms: float = 0.0
-    savings_usd: Decimal = _ZERO
+    savings_usd: Decimal | None = None
     touch_kind: Literal["exact", "document"] | None = None
 
 
@@ -169,6 +169,12 @@ def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+def _opt_nonneg_dec(value: Decimal | None) -> Decimal | None:
+    if value is None or not value.is_finite() or value < 0:
+        return None
+    return _ZERO if value == 0 else value
+
+
 def _nonneg_dec(value: Decimal | None) -> Decimal:
     return value if value is not None and value.is_finite() and value > 0 else _ZERO
 
@@ -189,13 +195,69 @@ def _fresh(e: ExactCacheEntry | DocumentCacheEntry, age: int | None, now: dateti
     )
 
 
-def estimate_response_cost_usd(response: _SResp | ct.FetchResponse) -> Decimal:
+def _event_auth_mode(event: ct.UsageEvent, response: _SResp | ct.FetchResponse) -> AuthMode:
+    m, pm, kl = event.metadata, response.provider_metadata or {}, AuthMode.KEYLESS.value
+    vals = (m.get("auth_mode"), m.get("access_tier"), m.get("mode"), pm.get("access_tier"))
+    return AuthMode.KEYLESS if kl in vals else AuthMode.KEYED
+
+
+def _usage_event_cost_usd(
+    event: ct.UsageEvent | None, response: _SResp | ct.FetchResponse
+) -> Decimal | None:
+    if event is None or (
+        event.provider == ct.AGGREGATED_PROVIDER
+        and event.unit_kind is None
+        and event.cost_usd is None
+    ):
+        return None
+    if event.cost_usd is not None:
+        return _opt_nonneg_dec(event.cost_usd)
+    if event.status is ct.UsageStatus.FAILURE and event.units == 0:
+        return None
+    priced = usage_cost(event, auth_mode=_event_auth_mode(event, response))
+    return None if priced is None else _opt_nonneg_dec(priced.usd)
+
+
+def _waterfall_cost_usd(response: _SResp | ct.FetchResponse) -> tuple[bool, Decimal | None]:
+    if not (wf := response.waterfall):
+        return False, None
+    billable = [w for w in wf if w.is_billable_attempt]
+    if not billable:
+        return True, None
+    resolved = [
+        _opt_nonneg_dec(w.cost_usd)
+        if w.cost_usd is not None
+        else _usage_event_cost_usd(w.usage, response)
+        for w in billable
+    ]
+    priced = [c for c in resolved if c is not None]
+    if not priced:
+        first = billable[0]
+        bare = (
+            len(billable) == 1
+            and first.status == "success"
+            and first.usage is None
+            and first.cost_usd is None
+        )
+        return (False, None) if bare and response.usage is not None else (True, None)
+    total = sum(priced, _ZERO)
+    return (
+        (True, None)
+        if total == 0 and len(priced) < len(billable)
+        else (True, _ZERO if total == 0 else total)
+    )
+
+
+def estimate_response_cost_usd(response: _SResp | ct.FetchResponse) -> Decimal | None:
+    """Reconcile estimated avoided upstream USD once per billable attempt; ``None`` if unpriced."""
     try:
-        priced = usage_cost(response.usage, auth_mode=AuthMode.KEYED) if response.usage else None
+        handled, wf_cost = _waterfall_cost_usd(response)
+        return wf_cost if handled else _usage_event_cost_usd(response.usage, response)
     except Exception:
-        _LOGGER.warning("cache.estimate_cost_failed; defaulting to 0", exc_info=True)
-        return _ZERO
-    return _nonneg_dec(priced.usd if priced is not None else None)
+        _LOGGER.warning(
+            "cache.estimate_cost_failed; treating pricing as unavailable", exc_info=True
+        )
+        return None
 
 
 def extract_fetch_etag(response: ct.FetchResponse) -> str | None:
@@ -269,7 +331,11 @@ def build_hit_usage(
     tier, prov = CacheHitTier(meta.tier), _clean(meta.original_provider)
     if tier not in _OP_HT.get(ctx.operation, frozenset()) or prov is None:
         raise ValueError(f"invalid hit usage: {ctx.operation!r}/{tier!r}/{prov!r}")
-    now, ms = _as_utc(ctx.now), _nonneg_ms(meta.lookup_ms)
+    now, ms, savings = (
+        _as_utc(ctx.now),
+        _nonneg_ms(meta.lookup_ms),
+        _opt_nonneg_dec(meta.savings_usd),
+    )
     cost = ct.UsageCost(usd=_ZERO, source=ct.CostSource.ESTIMATED)
     ev = ct.UsageEvent(
         provider=prov,
@@ -287,7 +353,7 @@ def build_hit_usage(
             "cache_hit_tier": tier.value,
             "cache_age_seconds": cm.compute_age_seconds(_as_utc(meta.stored_at), now),
             "cache_category": cm.CacheVolatilityTier(meta.category).value,
-            "estimated_savings_usd": str(_nonneg_dec(meta.savings_usd)),
+            **({"estimated_savings_usd": str(savings)} if savings is not None else {}),
             **({"coalesced": True} if coalesced else {}),
         },
     )
@@ -325,7 +391,7 @@ def build_cache_event(
         lookup_ms=_nonneg_ms(lookup_ms),
         model_inference_ms=_nonneg_ms(model_inference_ms),
         upstream_ms=None if upstream_ms is None else _nonneg_ms(upstream_ms),
-        estimated_savings_usd=_nonneg_dec(estimated_savings_usd) if is_hit else _ZERO,
+        estimated_savings_usd=_opt_nonneg_dec(estimated_savings_usd) if is_hit else _ZERO,
         query_preview=prev,
         observed_at=_as_utc(ctx.now),
     )
@@ -424,12 +490,13 @@ async def guarded_lookup[RespT](
         meta, stored = hit[1], _as_utc(hit[1].stored_at)
         if _nonneg_ms(meta.lookup_ms) == 0.0:
             meta = replace(meta, lookup_ms=_nonneg_ms((time.perf_counter() - t0) * 1000))
+        savings = _opt_nonneg_dec(meta.savings_usd)
         attrs = {
             ta.CACHE_HIT_TIER: meta.tier.value,
             ta.CACHE_CATEGORY: meta.category.value,
             ta.CACHE_CACHED_AT: stored.isoformat(),
             ta.CACHE_AGE_SECONDS: cm.compute_age_seconds(stored, _as_utc(ctx.now)),
-            ta.CACHE_SAVINGS_USD: str(_nonneg_dec(meta.savings_usd)),
+            **({ta.CACHE_SAVINGS_USD: str(savings)} if savings is not None else {}),
             **({ta.CACHE_SIMILARITY: meta.similarity} if meta.similarity is not None else {}),
         }
         span.set_attributes(attrs)

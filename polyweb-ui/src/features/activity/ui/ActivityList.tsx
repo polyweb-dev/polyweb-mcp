@@ -94,7 +94,7 @@ function hitTooltip(summary: TraceSummary): string {
   if (summary.cacheAgeSeconds !== undefined || summary.cachedAt !== undefined) {
     parts.push(`age ${formatCacheAge(summary.cacheAgeSeconds, summary.cachedAt)}`)
   }
-  if ((summary.cacheSavingsUsd ?? 0) > 0) parts.push(`saved ${formatCacheSavingsUsd(summary.cacheSavingsUsd)}`)
+  if ((summary.cacheSavingsUsd ?? 0) > 0) parts.push(`est. avoided ${formatCacheSavingsUsd(summary.cacheSavingsUsd)} (not invoice reduction)`)
   return parts.join(", ")
 }
 
@@ -177,7 +177,9 @@ interface TraceRowOptions {
 function traceRow(options: TraceRowOptions): ReactNode {
   const { summary, accountId, time, onSelect } = options
   const isCached = isCacheHitTier(summary.cacheHitTier)
-  const savedTitle = isCached && (summary.cacheSavingsUsd ?? 0) > 0 ? `Saved ${formatCacheSavingsUsd(summary.cacheSavingsUsd)}` : undefined
+  const savedTitle = isCached && (summary.cacheSavingsUsd ?? 0) > 0
+    ? `Est. avoided ${formatCacheSavingsUsd(summary.cacheSavingsUsd)} (not invoice reduction)`
+    : undefined
   return (
     <tr onClick={() => onSelect(summary.traceId)} className="relative cursor-pointer">
       <td className="tnum whitespace-nowrap text-[var(--muted)]" title={formatDateTime(summary.startedAt)}>{time}</td>

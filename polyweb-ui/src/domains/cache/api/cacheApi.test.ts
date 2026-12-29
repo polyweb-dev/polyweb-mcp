@@ -45,9 +45,10 @@ describe("cacheApi", () => {
   afterEach(() => vi.unstubAllGlobals())
 
   it("decodes live metrics snapshots with decimal strings, bucket totals, and rejects malformed bodies", () => {
-    const metrics = decodeCacheMetrics(METRICS_PAYLOAD)
+    const metrics = decodeCacheMetrics({ ...METRICS_PAYLOAD, unpriced_hits: 2 })
 
     expect(metrics.estimatedSavingsUsd).toBe(0.05)
+    expect(metrics.unpricedHits).toBe(2)
     expect(metrics.hitsByTier).toEqual({ exact: 10, hybrid: 5 })
     expect(metrics.categories).toHaveLength(1)
     expect(metrics.categories[0]).toMatchObject({ category: "semi_static", entries: 12, pinnedEntries: 2, avgTtlSeconds: 3600 })

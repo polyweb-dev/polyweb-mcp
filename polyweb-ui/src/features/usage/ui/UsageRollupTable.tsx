@@ -42,7 +42,7 @@ export function UsageRollupTable({ heading, rows, metric }: { heading: string; r
     { label: heading }, { label: "Share" }, { label: "Calls", numeric: true },
     ...(withCache ? [{ label: "Cache hits", numeric: true }] : []),
     { label: "Cost", numeric: true },
-    ...(withCache ? [{ label: "Avoided", numeric: true, hint: "Spend the cache avoided, estimated from catalog prices" }] : []),
+    ...(withCache ? [{ label: "Est. avoided", numeric: true, hint: "Estimated upstream spend avoided by cache hits, not an actual invoice reduction" }] : []),
     ...(withCredits ? [{ label: "Provider credits", numeric: true }] : []),
   ]
   return renderUsageTable({
@@ -63,7 +63,14 @@ export function UsageRollupTable({ heading, rows, metric }: { heading: string; r
             </td>
           )}
           {renderCostCell(row)}
-          {withCache && <td className={`${NUM} text-[var(--accent-seafoam)]`}>{dash(formatCacheSavingsUsd(cache.savedUsd), cache.savedUsd === 0)}</td>}
+          {withCache && (
+            <td
+              className={`${NUM} text-[var(--accent-seafoam)]`}
+              title={cache.savedUsd > 0 ? "Estimated upstream spend avoided, not an actual invoice reduction" : undefined}
+            >
+              {cache.savedUsd === 0 ? <span className="text-[var(--muted)]">—</span> : <><EstimatedMark />{formatCacheSavingsUsd(cache.savedUsd)}</>}
+            </td>
+          )}
           {withCredits && <td className={NUM}>{dash(formatMetric(row.credits, "credits"), row.credits === 0 && !row.creditsRecorded)}</td>}
         </tr>
       )

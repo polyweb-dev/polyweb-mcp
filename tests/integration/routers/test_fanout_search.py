@@ -11,11 +11,13 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import AnyHttpUrl
 
 from polyweb.adapters.base import ProviderAdapter
+from polyweb.infrastructure.resilience import ProviderOperationError, ResilientRunner
 from polyweb.models.contracts import (
     CostEstimate,
     FetchRequest,
@@ -1141,3 +1143,262 @@ async def test_fanout_search_reports_per_leg_billing_aggregate_usage_and_consist
     assert keen_row["latency_ms"] - keen_row["provider_latency_ms"] >= 90
     assert abs(keen_row["provider_latency_ms"] - keen_http["duration_ms"]) <= 25
     assert keen_row["usage"]["latency_ms"] == keen_row["provider_latency_ms"]
+
+
+class _PricedCacheAdapter(FakeSearchAdapter):
+    """Test adapter supporting scripted failures, retries, paid/free/unpriced search, and fetch."""
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        usd: Decimal | None = None,
+        free: bool = False,
+        fetch_usd: Decimal | None = None,
+        scripted: list[Exception | None] | None = None,
+        runner: ResilientRunner | None = None,
+    ) -> None:
+        url = AnyHttpUrl(f"https://docs.example.com/{name}")
+        super().__init__(name, [SearchResult(title=f"{name} doc", url=url, snippet=f"Ref {name}")])
+        self._usd, self._free, self._fetch_usd = usd, free, fetch_usd
+        self._scripted, self._runner, self.fetch_calls = list(scripted or ()), runner, 0
+
+    @property
+    def capabilities(self) -> ProviderCapabilities:
+        return ProviderCapabilities(search=True, fetch=self._fetch_usd is not None)
+
+    @property
+    def dispatch_runner(self) -> object | None:
+        return self._runner
+
+    async def _once(self, request: SearchRequest) -> SearchResponse:
+        from polyweb.models.contracts import UnitKind
+
+        self.search_calls += 1
+        if self._scripted and (err := self._scripted.pop(0)) is not None:
+            raise err
+        now = datetime.now(UTC)
+        if self._free:
+            ev: UsageEvent | None = UsageEvent(
+                provider=self.name,
+                operation=UsageOperation.SEARCH,
+                units=Decimal("1"),
+                unit_kind=UnitKind.REQUEST,
+                observed_at=now,
+                metadata={"cost_usd": Decimal("0")},
+            )
+        elif self._usd is not None:
+            ev = UsageEvent(
+                provider=self.name,
+                operation=UsageOperation.SEARCH,
+                units=Decimal("1"),
+                unit_kind=UnitKind.REQUEST,
+                cost_usd=self._usd,
+                observed_at=now,
+            )
+        else:
+            ev = None
+        return SearchResponse(
+            query=request.query,
+            provider=self.name,
+            results=self._results,
+            total_results=1,
+            usage=ev,
+        )
+
+    async def search(self, request: SearchRequest) -> SearchResponse:
+        if self._runner is not None:
+            return await self._runner.run(self.name, lambda: self._once(request))
+        return await self._once(request)
+
+    async def fetch(self, request: FetchRequest) -> FetchResponse:
+        from polyweb.models.contracts import FetchedDocument, UnitKind
+
+        self.fetch_calls += 1
+        now = datetime.now(UTC)
+        doc = FetchedDocument(url=request.url, title="Guide", content="Reference.", fetched_at=now)
+        ev = UsageEvent(
+            provider=self.name,
+            operation=UsageOperation.FETCH,
+            units=self._fetch_usd or Decimal("0"),
+            unit_kind=UnitKind.USD,
+            observed_at=now,
+        )
+        return FetchResponse(provider=self.name, document=doc, usage=ev)
+
+
+async def _setup_project_cache_client(
+    client: TestClient, repo: SQLiteRepository, app: object, mp: pytest.MonkeyPatch, slug: str
+) -> tuple[str, dict[str, str]]:
+    pair = register_and_login(client, temp_email(slug))
+    hdrs = raw_auth_headers(pair["access_token"])
+    proj = await seed_app_bound_project(
+        repo, user_id=account_id_from_pair(pair), app=app, monkeypatch=mp
+    )
+    pid = str(proj.project_id)
+    rev = client.get(f"/api/v1/projects/{pid}/settings", headers=hdrs).json()["project_revision"]
+    upd = client.put(
+        f"/api/v1/projects/{pid}/settings",
+        json={"expected_revision": rev, "execution": {"cache_scope": "project"}},
+        headers=hdrs,
+    )
+    assert upd.status_code == 200
+    return pid, hdrs
+
+
+async def test_fanout_cache_savings_reconciles_paid_partial_retry_and_reporting(
+    monkeypatch: pytest.MonkeyPatch, repository: SQLiteRepository, auth_secret: str
+) -> None:
+    """POLYWEBMCP-200 AC1/AC2/AC4: fanout savings ($0.004+$0.005=$0.009), retries, partials."""
+    from uuid import UUID
+
+    from polyweb.models.contracts import ProviderError
+
+    async def _no_sleep(_d: float) -> None:
+        return None
+
+    async with httpx.AsyncClient() as http_client:
+        runner = ResilientRunner(http_client, max_attempts=2, base_delay=0.0, sleeper=_no_sleep)
+        e503 = ProviderOperationError(
+            ProviderError(
+                provider="paid_b", code="http_error", message="503", retryable=True, status_code=503
+            )
+        )
+        e429 = ProviderOperationError(
+            ProviderError(provider="paid_a", code="rate_limited", message="429", status_code=429)
+        )
+        ebill = ProviderOperationError(
+            ProviderError(
+                provider="paid_a",
+                code="fetch_failed",
+                message="billed",
+                details={"actual_usd": "0.004"},
+            )
+        )
+        paid_a = _PricedCacheAdapter(
+            "paid_a", usd=Decimal("0.004"), scripted=[None, None, e429, ebill]
+        )
+        paid_b = _PricedCacheAdapter(
+            "paid_b", usd=Decimal("0.005"), scripted=[None, e503, None, None, None], runner=runner
+        )
+        await allow_full_trace_capture(repository)
+        app = create_app([paid_a, paid_b], repository=repository)
+        with TestClient(app) as client:
+            pid, hdrs = await _setup_project_cache_client(
+                client, repository, app, monkeypatch, "fanout-200"
+            )
+
+            def post(q: str) -> httpx.Response:
+                return client.post(
+                    "/search", json={"project_id": pid, "query": q, "fanout": True}, headers=hdrs
+                )
+
+            # 1. AC1: Paid fanout ($0.004 + $0.005 = $0.009) miss -> exact hit, zero upstream calls
+            m1, h1 = post("python asyncio guide"), post("python asyncio guide")
+            assert m1.status_code == 200 and h1.status_code == 200
+            d_h1 = h1.json()
+            assert Decimal(m1.json()["usage"]["cost_usd"]) == Decimal("0.009")
+            assert d_h1["cache"]["cached"] is True and d_h1["cache"]["tier"] == "exact"
+            assert Decimal(d_h1["cache"]["estimated_savings_usd"]) == Decimal("0.009")
+            assert Decimal(d_h1["usage"]["metadata"]["estimated_savings_usd"]) == Decimal("0.009")
+            assert (paid_a.search_calls, paid_b.search_calls) == (1, 1)
+            tr_h1 = client.get(
+                f"/api/v1/projects/{pid}/traces/{_trace_id_of(h1)}", headers=hdrs
+            ).json()
+            assert Decimal(tr_h1["cache_savings_usd"]) == Decimal("0.009")
+
+            # 2. AC2: Retry (503->200) -> $0.009; partial 429 -> $0.005; partial billed -> $0.009
+            for q, exp_sav in (
+                ("sqlite wal guide", Decimal("0.009")),
+                ("fastapi dependency guide", Decimal("0.005")),
+                ("pytest fixture guide", Decimal("0.009")),
+            ):
+                miss, hit = post(q), post(q)
+                assert miss.status_code == 200 and hit.status_code == 200
+                assert Decimal(hit.json()["cache"]["estimated_savings_usd"]) == exp_sav
+            assert (paid_a.search_calls, paid_b.search_calls) == (4, 5)
+
+            # 3. AC4: Persisted metrics, timeline, hot queries, and billed spend agree ($0.032)
+            metrics = client.get(
+                f"/api/v1/projects/{pid}/cache/metrics?window=24h", headers=hdrs
+            ).json()
+            assert Decimal(metrics["estimated_savings_usd"]) == Decimal("0.032")
+            assert metrics["unpriced_hits"] == 0 and metrics["total_hits"] == 4
+            t_sum = sum((Decimal(b["savings_usd"]) for b in metrics["timeline"]), Decimal("0"))
+            q_sum = sum(
+                (Decimal(q["estimated_savings_usd"]) for q in metrics["hot_queries"]), Decimal("0")
+            )
+            assert t_sum == Decimal("0.032") and q_sum == Decimal("0.032")
+            spend: dict[str, Decimal] = {}
+            for row in await repository.project_usage_totals(project_id=UUID(pid)):
+                spend[row.provider] = spend.get(row.provider, Decimal("0")) + (
+                    row.cost_usd or Decimal("0")
+                )
+            assert spend == {"paid_a": Decimal("0.012"), "paid_b": Decimal("0.020")}
+
+
+async def test_cache_savings_unavailable_vs_free_and_single_and_fetch(
+    monkeypatch: pytest.MonkeyPatch, repository: SQLiteRepository, auth_secret: str
+) -> None:
+    """POLYWEBMCP-200 AC3/AC4: unavailable pricing != $0 free; single search & fetch preserved."""
+    paid_adp = _PricedCacheAdapter("paid_leg", usd=Decimal("0.005"), fetch_usd=Decimal("0.0038"))
+    adps = [
+        _PricedCacheAdapter("free_leg", free=True),
+        _PricedCacheAdapter("unpriced_leg"),
+        paid_adp,
+    ]
+    await allow_full_trace_capture(repository)
+    app = create_app(adps, repository=repository)
+    with TestClient(app) as client:
+        pid, hdrs = await _setup_project_cache_client(
+            client, repository, app, monkeypatch, "unpriced-200"
+        )
+
+        def req_s(q: str, mode: str, provs: list[str]) -> httpx.Response:
+            body = {"project_id": pid, "query": q, "routing": {"mode": mode, "providers": provs}}
+            return client.post("/search", json=body, headers=hdrs)
+
+        # 1. Free ($0) vs unavailable (single & mixed fanout) vs paid single search & fetch
+        assert req_s("free topic", "require", ["free_leg"]).status_code == 200
+        d_free = req_s("free topic", "require", ["free_leg"]).json()
+        assert Decimal(d_free["cache"]["estimated_savings_usd"]) == Decimal("0")
+        assert d_free["usage"]["metadata"]["estimated_savings_usd"] == "0"
+        for q, mode, provs in (
+            ("unpriced topic", "require", ["unpriced_leg"]),
+            ("mixed free unpriced", "fanout", ["free_leg", "unpriced_leg"]),
+        ):
+            assert req_s(q, mode, provs).status_code == 200
+            hit = req_s(q, mode, provs)
+            body = hit.json()
+            assert body["cache"]["cached"] is True and "estimated_savings_usd" not in body["cache"]
+            assert "estimated_savings_usd" not in body["usage"]["metadata"]
+            tr = client.get(
+                f"/api/v1/projects/{pid}/traces/{_trace_id_of(hit)}", headers=hdrs
+            ).json()
+            assert tr["cache_savings_usd"] is None
+        assert req_s("paid single", "require", ["paid_leg"]).status_code == 200
+        h_paid = req_s("paid single", "require", ["paid_leg"]).json()
+        assert Decimal(h_paid["cache"]["estimated_savings_usd"]) == Decimal("0.005")
+        f_body = {
+            "project_id": pid,
+            "url": "https://docs.example.com/guide",
+            "routing": {"mode": "require", "providers": ["paid_leg"]},
+        }
+        assert client.post("/fetch", json=f_body, headers=hdrs).status_code == 200
+        h_fetch = client.post("/fetch", json=f_body, headers=hdrs).json()
+        assert h_fetch["cache"]["cached"] is True and Decimal(
+            h_fetch["cache"]["estimated_savings_usd"]
+        ) == Decimal("0.0038")
+        assert paid_adp.fetch_calls == 1
+
+        # 2. Persisted metrics separate unpriced_hits from genuinely free and paid hits
+        metrics = client.get(
+            f"/api/v1/projects/{pid}/cache/metrics?window=24h", headers=hdrs
+        ).json()
+        assert metrics["total_hits"] == 5 and metrics["unpriced_hits"] == 2
+        assert Decimal(metrics["estimated_savings_usd"]) == Decimal("0.0088")
+        by_label = {q["label"]: q["estimated_savings_usd"] for q in metrics["hot_queries"]}
+        assert Decimal(by_label["free topic"]) == Decimal("0")
+        assert by_label["unpriced topic"] is None and by_label["mixed free unpriced"] is None
+        assert Decimal(by_label["paid single"]) == Decimal("0.005")
+        assert Decimal(by_label["https://docs.example.com/guide"]) == Decimal("0.0038")

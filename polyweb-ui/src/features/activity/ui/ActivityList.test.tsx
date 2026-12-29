@@ -950,7 +950,7 @@ describe("ActivityList seven-provider direct identity", () => {
       expect(hitBadge.closest("td")).toHaveClass("whitespace-nowrap")
       const hitLatency = within(rows[0]!).getByText("4 ms")
       expect(hitLatency).toHaveClass("text-[var(--accent-seafoam)]")
-      expect(hitLatency).toHaveAttribute("title", "Saved $0.0050")
+      expect(hitLatency).toHaveAttribute("title", "Est. avoided $0.0050 (not invoice reduction)")
 
       expect(within(rows[1]!).queryByText("Live")).not.toBeInTheDocument()
       expect(within(rows[1]!).getByText("248 ms")).not.toHaveClass("text-[var(--accent-seafoam)]")

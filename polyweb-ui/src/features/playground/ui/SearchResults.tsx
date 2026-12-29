@@ -7,6 +7,7 @@ import { useScopedResource } from "@/shared/lib/useScopedResource"
 import { formatLatency } from "@/shared/lib/formatTime"
 import { Button } from "@/shared/ui/button"
 import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
+import { EstimatedMark } from "@/shared/ui/EstimatedMark"
 import { formatCacheAge, formatCacheSavingsUsd, type ResponseCacheInfo } from "@/shared/lib/cacheProvenance"
 import { InspectorSplitPane } from "@/shared/ui/InspectorSplitPane"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
@@ -76,7 +77,11 @@ function renderTelemetryItems(activeSearch: SearchResponse, usage: { label: stri
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1.5 xl:gap-x-6 tnum">
       {telemetryItem("Latency", <span className={isCached ? "text-[var(--accent-seafoam)]" : undefined}>{formatLatency(activeSearch.executionTimeMs)}</span>)}
       {hasCacheSavings(cache)
-        ? telemetryItem("Saved", <span className="text-[var(--accent-seafoam)]">{formatCacheSavingsUsd(cache?.estimatedSavingsUsd)}</span>)
+        ? telemetryItem("Est. avoided", (
+            <span title="Estimated upstream spend avoided; not an actual invoice reduction" className="text-[var(--accent-seafoam)]">
+              <EstimatedMark /><span>{formatCacheSavingsUsd(cache?.estimatedSavingsUsd)}</span>
+            </span>
+          ))
         : telemetryItem(usage.label, usage.value)}
       {telemetryItem(isCached ? "Originally from" : "Resolved by", resolvedBy(activeSearch))}
       {fallbackItem(activeSearch, isCached)}

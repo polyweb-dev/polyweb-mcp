@@ -161,9 +161,11 @@ def _response_billing_attributes(resp: SearchResponse | FetchResponse) -> dict[s
         return {ta.BILLED: False, ta.COST_USD: "0"}
     wf = resp.waterfall
     known = [i.cost_usd for i in wf if i.cost_usd is not None]
-    if known and all(i.cost_usd is not None or i.status != "success" for i in wf):
+    if known and all(i.cost_usd is not None or not i.is_billable_attempt for i in wf):
         return {ta.BILLED: (t := sum(known, Decimal("0"))) > 0, ta.COST_USD: str(t)}
-    return {ta.BILLED: True} if any(c > 0 for c in known) else {}
+    return (
+        {ta.BILLED: True} if any(c > 0 for c in known) or any(i.billed is True for i in wf) else {}
+    )
 
 
 def _operation_name(request: SearchRequest | FetchRequest) -> TraceOperation:

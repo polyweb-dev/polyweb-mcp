@@ -59,7 +59,8 @@ function decodeBucket(raw: unknown): CacheTimeBucket | null {
   if (r === null || bucketStart === null) return null
   const hits = numOr(r, "exact_hits") + numOr(r, "semantic_hits") + numOr(r, "bm25_hits") +
     numOr(r, "hybrid_hits") + numOr(r, "url_hits")
-  return { bucketStart, hits, misses: numOr(r, "misses"), savingsUsd: numOr(r, "savings_usd") }
+  const unpricedHits = numOr(r, "unpriced_hits")
+  return { bucketStart, hits, misses: numOr(r, "misses"), savingsUsd: numOr(r, "savings_usd"), ...(unpricedHits > 0 ? { unpricedHits } : {}) }
 }
 
 function decodeMetricsRecord(raw: unknown): CacheMetricsSnapshot | null {
@@ -69,7 +70,9 @@ function decodeMetricsRecord(raw: unknown): CacheMetricsSnapshot | null {
     totalLookups: numOr(d, "total_lookups"), totalHits: numOr(d, "total_hits"),
     totalMisses: numOr(d, "total_misses"), totalBypasses: numOr(d, "total_bypasses"),
     hitRate: numOr(d, "hit_rate"), hitsByTier: readNumMap(d, "hits_by_tier"),
-    estimatedSavingsUsd: numOr(d, "estimated_savings_usd"), quotaCallsAvoided: numOr(d, "quota_calls_avoided"),
+    estimatedSavingsUsd: numOr(d, "estimated_savings_usd"),
+    unpricedHits: numOr(d, "unpriced_hits"),
+    quotaCallsAvoided: numOr(d, "quota_calls_avoided"),
     avgHitLatencyMs: numOr(d, "avg_hit_latency_ms"), avgMissLatencyMs: numOr(d, "avg_miss_latency_ms"),
     speedupFactor: toFiniteNumber(d.speedup_factor),
     storageEntries: numOr(d, "storage_entries"), storageBytes: numOr(d, "storage_bytes"),

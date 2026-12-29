@@ -40,7 +40,7 @@ export function UsageMixBars({ summary, cache }: { summary: UsageSummary; cache:
   const saved = cache.estimatedSavingsUsd
   const spend: Segment[] = [
     { label: "Paid upstream", value: summary.costUsd, display: formatMetric(summary.costUsd, "cost"), tone: "var(--signal-ink)" },
-    { label: "Avoided by cache", value: saved, display: formatMetric(saved, "cost"), tone: "var(--accent-seafoam)" },
+    { label: "Est. avoided by cache", value: saved, display: formatMetric(saved, "cost"), tone: "var(--accent-seafoam)" },
   ]
   const exact = tierSum(cache, ["exact", "url"])
   const semantic = tierSum(cache, ["semantic", "hybrid", "bm25"])
@@ -50,7 +50,7 @@ export function UsageMixBars({ summary, cache }: { summary: UsageSummary; cache:
     { label: "Live upstream", value: summary.calls, display: summary.calls.toLocaleString("en-US"), tone: "var(--signal-ink)" },
   ]
   return (
-    <Section title="Spend and traffic" description="Paid calls against what the cache answered instead">
+    <Section title="Spend and traffic" description="Paid calls against estimated spend avoided by cache (not an invoice reduction)">
       <div className="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-12">
         <div className="fs-panel space-y-6 p-4 xl:col-span-8">
           {renderMix("Spend", spend)}

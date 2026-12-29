@@ -55,7 +55,7 @@ See [Routing](/concepts/routing/) for how Polyweb chooses among providers.
 | `participating_providers` | array of strings | Every provider that took part. |
 | `waterfall` | array | One row per attempted provider: `provider`, `latency_ms`, `provider_latency_ms`, `status`, `results_count`, `cost_credits`, `usage`, `cost_usd`, `cost_source`, `error`. |
 | `usage` | object or null | Measured usage (`provider`, `operation`, `units`, `unit_kind`, `display_unit`, `cost_usd`, `cost_source`, `observed_at`, `request_id`, `metadata`, `latency_ms`, `status`) when metered. |
-| `cache` | object or null | Cache provenance when caching evaluated the call (`cached`, `tier`, `cached_at`, `age_seconds`, `category`, `similarity`, `matched_query`, `ttl_seconds`, `cached_item_count`, `live_item_count`, `estimated_savings_usd`, `bypass_reason`, `etag`, `model_inference_ms`). Omitted when null. |
+| `cache` | object or null | Cache provenance when caching evaluated the call (`cached`, `tier`, `cached_at`, `age_seconds`, `category`, `similarity`, `matched_query`, `ttl_seconds`, `cached_item_count`, `live_item_count`, `estimated_savings_usd`, `bypass_reason`, `etag`, `model_inference_ms`). `estimated_savings_usd` is an estimate of avoided upstream spend (not an actual invoice reduction) and is omitted when pricing is unavailable. Omitted when null. |
 | `provider_metadata` | object | Provider extras. Present only when the provider returned some. |
 | `truncated` | boolean | `true` when size caps cut result text. Present only when `true`. |
 

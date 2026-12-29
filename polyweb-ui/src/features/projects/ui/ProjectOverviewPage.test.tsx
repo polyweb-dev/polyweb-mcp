@@ -396,8 +396,9 @@ describe("ProjectOverviewPage", () => {
 
   it("omits the See cache details link when the caller has settings.read but lacks usage.read", async () => {
     renderOverview(["project.read", "settings.read"])
-    const savings = await screen.findByRole("region", { name: "Savings" })
-    expect(savings).toHaveTextContent("The cache saved this project $1.25")
+    const savings = await screen.findByRole("region", { name: "Estimated savings" })
+    expect(savings).toHaveTextContent("Estimated ~$1.25 in avoided provider spend over the last 30 days")
+    expect(savings).toHaveTextContent("Estimate, not an invoice reduction")
     // /p/p1/usage is gated on usage.read; rendering the link loops back to Overview.
     expect(within(savings).queryByRole("link", { name: /See cache details/i })).toBeNull()
   })

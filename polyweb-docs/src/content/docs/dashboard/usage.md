@@ -12,7 +12,7 @@ The **Usage** page is a single unified dashboard showing what your project's cal
 1. Open your project, then open **Usage**.
 2. Use the toolbar to pick the shared **time window** (`24h | 7d | 30d | 90d | all`), switch the active **metric** (**Cost**, **Calls**, or **Credits**), narrow usage to a single **provider** (`?provider=`), or **Refresh**.
 3. The hero shows the headline figure for the active metric, a ranked **Usage by provider** list with share bars, and an hourly (`24h`) or daily stacked timeline comparing paid upstream usage against what the cache served.
-4. **Totals** shows five KPI tiles (**Processed calls**, **Cache hits**, **Live upstream calls**, **Estimated cache savings**, and **Cache speed**), followed by **Spend and traffic** (paid vs avoided spend, L1/L2/live traffic mix, and retrieval tier breakdown). Because cache metrics are project-wide, selecting a single provider omits cache figures rather than fabricating per-provider cache numbers.
+4. **Totals** shows five KPI tiles (**Processed calls**, **Cache hits**, **Live upstream calls**, **Estimated cache savings**, and **Cache speed**), followed by **Spend and traffic** (paid vs estimated avoided spend, L1/L2/live traffic mix, and retrieval tier breakdown). Avoided spend is an estimate derived from provider rates, not an actual invoice reduction; when upstream pricing is unavailable for all hits, the tile shows a dash (`—`) rather than `$0.00`. Because cache metrics are project-wide, selecting a single provider omits cache figures rather than fabricating per-provider cache numbers.
 
 ## Breakdown
 
@@ -27,7 +27,7 @@ Switch **Breakdown** between **Provider**, **Operation**, and **Day** (or **Hour
 | **Billed requests** | Calls counted against a provider's request allowance. Shown only when a provider reports them. |
 | **Provider credits** | Credits the provider deducted, in its own unit. Shown only when a provider reports them. |
 | **Other units** | Units recorded before unit types were tracked. |
-| **Cache hits**, **Avoided** | Shown in the **Day** / **Hour** view when cache metrics are available for the selected view. |
+| **Cache hits**, **Est. avoided** | Shown in the **Day** / **Hour** view when cache metrics are available for the selected view. Avoided spend is an estimate from provider rates, not an actual invoice reduction. |
 
 Units never mix: dollars, requests and credits each keep their own column. When more than one row is listed in **Provider** view, a **Total** row sums the calls and each column.
 

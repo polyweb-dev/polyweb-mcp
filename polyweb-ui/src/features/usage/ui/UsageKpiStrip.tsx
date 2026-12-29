@@ -41,12 +41,31 @@ function hitStat(state: UsageCacheState): StatProps {
 
 function savingsStat(state: UsageCacheState): StatProps {
   if (state.status !== "ready") return pendingCacheStat("Estimated cache savings", state)
-  const saved = state.data.estimatedSavingsUsd
-  const avoided = state.data.quotaCallsAvoided
+  const { estimatedSavingsUsd: saved, quotaCallsAvoided: avoided, totalHits } = state.data
+  const unpriced = state.data.unpricedHits ?? 0
+  const callsText = `${num(avoided)} upstream ${avoided === 1 ? "call" : "calls"} avoided`
+  if (saved === 0 && totalHits > 0 && unpriced >= totalHits) {
+    return {
+      label: "Estimated cache savings",
+      value: <span className="text-[var(--muted)]">—</span>,
+      detail: `Pricing unavailable · ${callsText}`,
+    }
+  }
+  const detail = unpriced > 0
+    ? `${callsText} · ${num(unpriced)} unpriced · estimate, not invoice reduction`
+    : `${callsText} · estimate, not invoice reduction`
   return {
     label: "Estimated cache savings",
-    value: <span className={saved > 0 ? "text-[var(--accent-seafoam)]" : undefined}>{formatCacheSavingsUsd(saved)}</span>,
-    detail: `${num(avoided)} upstream ${avoided === 1 ? "call" : "calls"} avoided`,
+    value: (
+      <span
+        className={saved > 0 ? "text-[var(--accent-seafoam)]" : undefined}
+        title="Estimated upstream spend avoided from provider rates; not an actual invoice reduction"
+      >
+        {saved > 0 && <EstimatedMark />}
+        <span>{formatCacheSavingsUsd(saved)}</span>
+      </span>
+    ),
+    detail,
   }
 }
 

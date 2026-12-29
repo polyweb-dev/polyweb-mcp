@@ -139,11 +139,11 @@ describe("ProjectUsagePage", () => {
     expect(stat("Processed calls")).toHaveTextContent("3415 cached, 19 live")
     expect(stat("Cache hits")).toHaveTextContent("1575.0% hit rate")
     expect(stat("Live upstream calls")).toHaveTextContent("19Estimated ~$0.08 spent")
-    expect(stat("Estimated cache savings")).toHaveTextContent("$0.0515 upstream calls avoided")
-    expect(within(stat("Estimated cache savings")).getByText("$0.05")).toHaveClass("text-[var(--accent-seafoam)]")
+    expect(stat("Estimated cache savings")).toHaveTextContent("Estimated ~$0.0515 upstream calls avoided · estimate, not invoice reduction")
+    expect(within(stat("Estimated cache savings")).getByText("$0.05").parentElement).toHaveClass("text-[var(--accent-seafoam)]")
     expect(stat("Cache speed")).toHaveTextContent("17.5x faster12 ms hit vs 210 ms live")
     expect(within(screen.getByRole("list", { name: "Spend" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-      "Paid upstream$0.0862%", "Avoided by cache$0.0538%",
+      "Paid upstream$0.0862%", "Est. avoided by cache$0.0538%",
     ])
     expect(within(screen.getByRole("list", { name: "Traffic" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Exact cache (L1)1029%", "Semantic cache (L2)515%", "Live upstream1956%",
@@ -202,6 +202,11 @@ describe("ProjectUsagePage", () => {
 
     await waitFor(() => expect(stat("Cache speed")).toHaveTextContent("64.1x faster"))
     expect(stat("Cache speed")).toHaveTextContent("<1 ms hit vs 37 ms live")
+
+    // All-unpriced cache hits show a dash + Pricing unavailable rather than $0.00.
+    stubDashboard(() => ok(metricsPayload({ total_hits: 3, quota_calls_avoided: 3, estimated_savings_usd: "0", unpriced_hits: 3 })))
+    render(page(PROJECT_ALPHA_ID))
+    await waitFor(() => expect(screen.getAllByText("Pricing unavailable · 3 upstream calls avoided").length).toBeGreaterThanOrEqual(1))
   })
 
   it("breaks the window down by provider, operation, or day with cache columns per day", async () => {
@@ -221,10 +226,10 @@ describe("ProjectUsagePage", () => {
     await user.click(screen.getByRole("button", { name: "Day" }))
     const days = screen.getByRole("table", { name: "Usage breakdown" })
     expect(within(days).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
-      "Day", "Share", "Calls", "Cache hits", "Cost", "Avoided", "Provider credits",
+      "Day", "Share", "Calls", "Cache hits", "Cost", "Est. avoided", "Provider credits",
     ])
     expect(within(days).getAllByRole("row").slice(1).map((row) => row.textContent)).toEqual([
-      "Dec 1325.0%41280%$0.02$0.044", "Dec 1275.0%150$0.06—8",
+      "Dec 1325.0%41280%$0.02Estimated ~$0.044", "Dec 1275.0%150$0.06—8",
     ])
     expect(screen.queryByRole("table", { name: "Usage totals" })).toBeNull()
 
@@ -456,9 +461,9 @@ describe("ProjectUsagePage", () => {
     expect(stat("Processed calls")).toHaveTextContent("19Live calls only")
     expect(screen.queryByRole("heading", { name: "Spend and traffic" })).toBeNull()
     expect(screen.queryByRole("list", { name: "Traffic" })).toBeNull()
-    expect(screen.queryByText("Saved by cache")).toBeNull()
+    expect(screen.queryByText("Est. avoided by cache")).toBeNull()
     expect(screen.getByRole("button", { name: "Dec 13: $0.02 spent" })).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /saved by cache/ })).toBeNull()
+    expect(screen.queryByRole("button", { name: /avoided by cache/ })).toBeNull()
 
     await user.click(screen.getByRole("button", { name: "Calls" }))
     // The chart header holds the title, the readout and the legend.

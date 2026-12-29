@@ -7,10 +7,9 @@ import { useScopedResource } from "@/shared/lib/useScopedResource"
 
 
 /**
- * "Polyweb saved you $X" on the project overview: spend the cache avoided in
- * the last 30 days, as the cache metrics report it, with the provider calls
- * it avoided. Only cache savings count, so the figure is never a guess about
- * free providers or fallbacks. Hidden until there is something saved.
+ * Estimated avoided provider spend headline on the project overview: spend the
+ * cache avoided in the last 30 days, explicitly marked as an estimate distinct
+ * from actual invoice reduction. Hidden until estimated avoided spend is positive.
  */
 export function CacheSavingsHeadline({ accountId, projectId, enabled, canViewUsage }: {
   accountId: string
@@ -29,14 +28,21 @@ export function CacheSavingsHeadline({ accountId, projectId, enabled, canViewUsa
     speedupFactor !== null && speedupFactor > 1 ? `cached answers ${speedupFactor.toFixed(1)}× faster` : null,
   ].filter((fact): fact is string => fact !== null)
   return (
-    <section aria-label="Savings" className="fs-panel flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+    <section aria-label="Estimated savings" className="fs-panel flex flex-wrap items-center justify-between gap-3 px-4 py-3">
       <p className="flex items-center gap-2.5 text-[14px] text-[var(--text-strong)]">
         <Sparkles aria-hidden="true" className="size-4 text-[var(--accent-seafoam)]" />
         <span>
-          The cache saved this project{" "}
-          <strong className="font-semibold text-[var(--accent-seafoam)]">{formatCacheSavingsUsd(estimatedSavingsUsd)}</strong>
-          {" "}in the last 30 days
+          Estimated{" "}
+          <strong
+            className="font-semibold text-[var(--accent-seafoam)]"
+            title="Estimated upstream spend avoided from provider rates; not an actual invoice reduction"
+          >
+            <span aria-hidden="true">~</span>
+            <span>{formatCacheSavingsUsd(estimatedSavingsUsd)}</span>
+          </strong>
+          {" "}in avoided provider spend over the last 30 days
           {facts.length > 0 && <span className="text-[var(--muted)]"> · {facts.join(" · ")}</span>}
+          <span className="text-[var(--muted)]"> · Estimate, not an invoice reduction</span>
         </span>
       </p>
       {canViewUsage && <Link to={`/p/${projectId}/usage?window=30d#usage-cache`} className="fs-link text-[13px]">See cache details</Link>}

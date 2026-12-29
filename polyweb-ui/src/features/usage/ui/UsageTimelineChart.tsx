@@ -5,7 +5,7 @@ import { EmptyState } from "@/shared/ui/EmptyState"
 import { bucketLabel, formatMetric, USAGE_METRIC_LABELS, USAGE_METRIC_TONES, type TimelinePoint, type UsageMetric } from "../model/usageDashboard"
 
 const SERIES: Readonly<Record<UsageMetric, readonly [string, string | null]>> = {
-  cost: ["Spent", "Saved by cache"], calls: ["Live", "Cached"], credits: ["Credits", null],
+  cost: ["Spent", "Est. avoided by cache"], calls: ["Live", "Cached"], credits: ["Credits", null],
 }
 const CACHED_TONE = "var(--accent-seafoam)"
 
@@ -26,7 +26,7 @@ function pointReadout(p: TimelinePoint, metric: UsageMetric, hourly: boolean, wi
   if (metric === "credits") return `${label}: ${formatMetric(p.paid, metric)} credits`
   const paid = `${label}: ${formatMetric(p.paid, metric)} ${metric === "cost" ? "spent" : "live"}`
   if (!withCache) return paid
-  if (metric === "cost") return `${paid}, ${formatMetric(p.cached, metric)} saved by cache`
+  if (metric === "cost") return `${paid}, ${formatMetric(p.cached, metric)} est. avoided by cache`
   const total = p.paid + p.cached
   return `${paid}, ${formatMetric(p.cached, metric)} cached (${formatPercent(total > 0 ? p.cached / total : 0)} cached)`
 }
