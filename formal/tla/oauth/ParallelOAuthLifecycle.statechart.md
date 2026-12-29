@@ -3,7 +3,7 @@
 - **Spec:** [`formal/tla/oauth/ParallelOAuthLifecycle.tla`](ParallelOAuthLifecycle.tla) ([`.cfg`](ParallelOAuthLifecycle.cfg))
 - **Mutant:** [`formal/tla/oauth/ParallelOAuthLifecycleMutant.tla`](ParallelOAuthLifecycleMutant.tla) ([`.cfg`](ParallelOAuthLifecycleMutant.cfg))
 - **Sync commit:** `47be2ef`
-- **TLC result:** Updated four-tick bounds and both sensitivity checks await current-head CI.
+- **TLC result:** Main model verified across 107,727 distinct / 419,808 generated states in pipeline #4195 at 0e118c6b. The main model and bounds are unchanged here. The tightened lease-lapse probe awaits fresh CI.
 
 ## Covered Code
 
@@ -91,7 +91,10 @@ lease. A poll at tick 3 holds its lease through tick 5, so it remains live at
 the flow deadline (tick 4).
 
 The reachability probe deliberately asserts that all three callers cannot
-have claimed. TLC must refute that assertion. The expiry mutant removes the
+have claimed in a flow where a lease lapsed. TLC must refute that assertion;
+three clean releases do not satisfy the witness. With MAX_TIME reduced to
+3, a reclaim cannot precede tick 2 and a third claim cannot precede tick 3,
+which the strict deadline excludes. The probe must then survive and fail CI. The expiry mutant removes the
 live-lease fence and must violate ApprovedFlowNotKilledByConcurrentPoll.
 Both checks run in formal-tla, so shrinking the bounds enough to hide either
-scenario causes verification to fail. Updated state counts await CI.
+scenario causes verification to fail. The prior main-model state count is recorded above; the tightened probe result awaits CI.
