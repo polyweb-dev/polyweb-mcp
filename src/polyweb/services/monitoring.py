@@ -95,6 +95,7 @@ from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.control_access import require_project_permission, run_control_read
 from polyweb.services.control_errors import ControlStorageUnavailable
 from polyweb.services.manual_quota import resolve_manual_reset_day
+from polyweb.services.monitoring_usage import _estimated_gap_event, _response_instant
 from polyweb.services.pool_budget import failure_price
 from polyweb.services.usage_analytics import build_usage_analytics
 from polyweb.services.usage_cost import _catalog_record, catalog_usage_event, usage_cost
@@ -324,68 +325,6 @@ class ProjectUsageResponse(ContractModel):
         if isinstance(value, dict) and "window_end" not in value and "generated_at" in value:
             return {**value, "window_end": value["generated_at"]}
         return value
-
-
-def _response_instant(response: SearchResponse | FetchResponse) -> datetime:
-    """Return the instant the adapter produced ``response``.
-
-    ``response.usage.observed_at`` is authoritative when the adapter reported
-    usage. Without a usage event a fetch still carries ``document.fetched_at``;
-    anything else falls back to the recording time.
-    """
-
-    if response.usage is not None:
-        return response.usage.observed_at
-    if isinstance(response, FetchResponse):
-        return response.document.fetched_at
-    return datetime.now(UTC)
-
-
-def _gap_unit(currency: object) -> tuple[UnitKind, str]:
-    """Map an explicit ``usage_gap['currency']`` tag onto its native unit and display label."""
-    if isinstance(currency, str):
-        upper = currency.strip().upper()
-        if upper == UnitKind.CREDIT.value:
-            return UnitKind.CREDIT, "credits"
-        if upper == UnitKind.REQUEST.value:
-            return UnitKind.REQUEST, "requests"
-    return UnitKind.USD, "USD"
-
-
-def _estimated_gap_event(response: SearchResponse | FetchResponse) -> UsageEvent | None:
-    """Turn an explicit vendor-metering gap into a local estimated event."""
-
-    gap = response.usage_gap
-    if not isinstance(gap, dict):
-        return None
-    raw_units = gap.get("units")
-    if isinstance(raw_units, bool):
-        return None
-    try:
-        units = raw_units if isinstance(raw_units, Decimal) else Decimal(str(raw_units))
-    except (ArithmeticError, TypeError, ValueError):
-        return None
-    if not units.is_finite() or units < 0:
-        return None
-    operation = (
-        UsageOperation.SEARCH if isinstance(response, SearchResponse) else UsageOperation.FETCH
-    )
-    unit_kind, display_unit = _gap_unit(gap.get("currency"))
-    metadata: dict[str, Any] = {"estimated": True, "metering_gap": True}
-    if response.provider == ProviderName.SCRAPECREATORS.value and gap.get("reason") in {
-        "missing-credits-charged",
-        "malformed-credits-charged",
-    }:
-        metadata["pending_settlement"] = True
-    return UsageEvent(
-        provider=response.provider,
-        operation=operation,
-        units=units,
-        unit_kind=unit_kind,
-        display_unit=display_unit,
-        observed_at=_response_instant(response),
-        metadata=metadata,
-    )
 
 
 def _catalog_fallback_event(
