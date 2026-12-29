@@ -716,3 +716,190 @@ async def test_target_resource_404_does_not_mark_provider_health_degraded() -> N
     )
     assert len(recorded) == 1
     assert recorded[0][0].status is HealthStatus.DEGRADED
+
+
+def test_failed_attempt_cost_reconciles_billability_and_charged_documents() -> None:
+    """failed_attempt_cost prices explicit USD and charged_document credits, ignoring unbilled."""
+    from polyweb.infrastructure.resilience import ProviderOperationError
+    from polyweb.models.contracts import CostSource, ProviderError
+    from polyweb.services.monitoring import failed_attempt_cost
+
+    def _op(
+        provider: str = "tavily",
+        code: str = "fetch_failed",
+        status: int | None = None,
+        **details: object,
+    ) -> Exception:
+        return ProviderOperationError(
+            ProviderError(
+                provider=provider, code=code, message="err", status_code=status, details=details
+            )
+        )
+
+    assert failed_attempt_cost(_op(code="rate_limited", status=429)) == (False, None)
+    b1, c1 = failed_attempt_cost(_op(actual_usd="0.004"))
+    assert (
+        b1 is True
+        and c1 is not None
+        and c1.usd == Decimal("0.004")
+        and c1.source is CostSource.REPORTED
+    )
+    b2, c2 = failed_attempt_cost(_op(cost_usd="0.005"))
+    assert (
+        b2 is True
+        and c2 is not None
+        and c2.usd == Decimal("0.005")
+        and c2.source is CostSource.ESTIMATED
+    )
+    b3, c3 = failed_attempt_cost(
+        _op("tavily", charged_document=True, native_credits="1"), operation=UsageOperation.SEARCH
+    )
+    assert b3 is True and c3 is not None and c3.usd == Decimal("0.008")
+    b4, c4 = failed_attempt_cost(
+        _op("exa", charged_document=True, native_credits="0.005"), operation=UsageOperation.SEARCH
+    )
+    assert b4 is True and c4 is not None and c4.usd == Decimal("0.005")
+    assert failed_attempt_cost(
+        _op("tavily", charged_document=True, native_credits=True), operation=UsageOperation.SEARCH
+    ) == (True, None)
+    assert failed_attempt_cost(_op(charged_document=True)) == (True, None)
+
+
+@pytest.mark.asyncio
+async def test_scrapecreators_failed_attempt_pricing_profiles_and_fanout() -> None:
+    """Live Business / Enterprise unknown limits propagate to failure pricing & fan-out."""
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    from polyweb.configuration.provider_limits import (
+        provider_limit_defaults,
+        scrapecreators_price_profile,
+    )
+    from polyweb.infrastructure.resilience import ProviderOperationError
+    from polyweb.models.contracts import (
+        CostSource,
+        ProviderError,
+        SearchResponse,
+        UsageCost,
+        UsageEvent,
+    )
+    from polyweb.models.observability import ActorType, ExecutionAttribution
+    from polyweb.services.cache_runtime import estimate_response_cost_usd
+    from polyweb.services.execution_legs import (
+        _failed_fanout_outcome,
+        _fanout_waterfall,
+        _record_failed_attempt,
+        _succeeded_fanout_outcome,
+    )
+    from polyweb.services.monitoring import (
+        ProviderTiming,
+        _record_failure_usage,
+        failed_attempt_cost,
+    )
+    from polyweb.services.provider_limits import ProviderLimitsService
+
+    def _sc_limits(profile: Any) -> ProviderLimitsService:
+        recs = [
+            r.model_copy(update={"conversion_profile": profile})
+            for r in provider_limit_defaults()
+            if r.provider == "scrapecreators"
+        ]
+        return ProviderLimitsService(None, records=recs, tier_defaults={})
+
+    biz = scrapecreators_price_profile("business")
+    ent_unk = scrapecreators_price_profile("enterprise")
+    biz_lim, ent_lim = _sc_limits(biz), _sc_limits(ent_unk)
+
+    def _sc_err(credits: int) -> ProviderOperationError:
+        return ProviderOperationError(
+            ProviderError(
+                provider="scrapecreators",
+                code="fetch_failed",
+                message="charged error",
+                status_code=500,
+                details={"charged_document": True, "native_credits": credits},
+            )
+        )
+
+    err1, err25 = _sc_err(1), _sc_err(25)
+    # Freelance default, Business profile/limits, Enterprise unknown profile/limits
+    b_def, c_def = failed_attempt_cost(err1, operation=UsageOperation.SEARCH)
+    b_biz1, c_biz1 = failed_attempt_cost(err1, operation=UsageOperation.SEARCH, limits=biz_lim)
+    b_biz25, c_biz25 = failed_attempt_cost(
+        err25, operation=UsageOperation.SEARCH, conversion_profile=biz
+    )
+    b_ent1, c_ent1 = failed_attempt_cost(err1, operation=UsageOperation.SEARCH, limits=ent_lim)
+    b_ent_cp, c_ent_cp = failed_attempt_cost(
+        err25, operation=UsageOperation.SEARCH, conversion_profile=ent_unk
+    )
+    assert b_def is True and c_def == UsageCost(usd=Decimal("0.00188"), source=CostSource.ESTIMATED)
+    assert b_biz1 is True and c_biz1 == UsageCost(
+        usd=Decimal("0.000994"), source=CostSource.ESTIMATED
+    )
+    assert b_biz25 is True and c_biz25 == UsageCost(
+        usd=Decimal("0.024850"), source=CostSource.ESTIMATED
+    )
+    assert (b_ent1, c_ent1) == (True, None) and (b_ent_cp, c_ent_cp) == (True, None)
+
+    # _record_failure_usage persists live profile cost or unpriced zero-unit for Enterprise unknown
+    recorded: list[tuple[UsageEvent, UsageCost | None]] = []
+
+    class _FakeRepo:
+        async def record_usage(
+            self, event: UsageEvent, *, cost: UsageCost | None = None, **_kw: Any
+        ) -> None:
+            recorded.append((event, cost))
+
+    attr = ExecutionAttribution(
+        project_id=UUID("11111111-1111-4111-8111-111111111111"),
+        actor_type=ActorType.HUMAN,
+        actor_id=UUID("00000000-0000-4000-8000-000000000001"),
+    )
+    for lim in (biz_lim, ent_lim, None):
+        await _record_failure_usage(
+            cast(Any, _FakeRepo()),
+            attribution=attr,
+            provider="scrapecreators",
+            operation=UsageOperation.SEARCH,
+            latency_ms=42,
+            failure=err1,
+            limits=lim,
+        )
+    (ev_biz, cost_biz), (ev_ent, cost_ent), (ev_def, cost_def) = recorded
+    assert ev_biz.cost_usd == Decimal("0.000994") and ev_biz.unit_kind is UnitKind.USD
+    assert cost_biz is not None and cost_biz.usd == Decimal("0.000994")
+    assert ev_ent.units == Decimal("0") and ev_ent.unit_kind is None and ev_ent.cost_usd is None
+    assert cost_ent is None
+    assert ev_def.cost_usd == Decimal("0.00188") and cost_def is not None
+
+    # Fallback _record_failed_attempt forwards chain._service.limits
+    leg = SimpleNamespace(provider="scrapecreators", adapter=SimpleNamespace(access_tier="keyed"))
+    for lim, expected in ((biz_lim, Decimal("0.000994")), (ent_lim, None)):
+        chain = SimpleNamespace(_service=SimpleNamespace(limits=lim), attempts=[])
+        _record_failed_attempt(
+            cast(Any, chain), cast(Any, leg), err1, 0, ProviderTiming(), UsageOperation.SEARCH
+        )
+        got = chain.attempts[0]
+        assert got.billed is True and (None if got.cost is None else got.cost.usd) == expected
+
+    # Fan-out estimate: ScrapeCreators charged failure + Brave $0.005
+    brave_resp = SearchResponse(
+        query="q",
+        provider="brave",
+        results=[],
+        usage=UsageEvent(
+            provider="brave",
+            operation=UsageOperation.SEARCH,
+            units=Decimal("1"),
+            unit_kind=UnitKind.REQUEST,
+            observed_at=datetime.now(UTC),
+        ),
+    )
+    ok_brave = _succeeded_fanout_outcome("brave", brave_resp, 40)
+    for lim, exp_total in ((biz_lim, Decimal("0.005994")), (ent_lim, Decimal("0.005"))):
+        fail_sc = _failed_fanout_outcome(
+            "scrapecreators", err1, 50, operation=UsageOperation.SEARCH, limits=lim
+        )
+        wf = _fanout_waterfall([fail_sc, ok_brave])[0]
+        combined = SearchResponse(query="q", provider="aggregated", results=[], waterfall=wf)
+        assert estimate_response_cost_usd(combined) == exp_total

@@ -35,7 +35,8 @@ class _Tenant:
     def entry(self, kind: str, key: str, label: str | None = None, **kw: Any) -> Any:
         ts = BASE_NOW - timedelta(seconds=60)
         ttl = int(kw.pop("ttl", 300 if kind == "exact" else 600))
-        cost = Decimal(str(kw.pop("cost", "0.005" if kind == "exact" else "0.002")))
+        cost_raw = kw.pop("cost", "0.005" if kind == "exact" else "0.002")
+        cost = None if cost_raw is None else Decimal(str(cost_raw))
         base: dict[str, Any] = {
             "cache_key": key,
             "scope": kw.pop("scope", self.scope),
@@ -59,6 +60,7 @@ class _Tenant:
     def ev(self, tier: cm.CacheHitTier, hit: bool, dt: int = -30, **kw: Any) -> cm.CacheEventRecord:
         m = {_K.get(k, k): v for k, v in kw.items()}
         op, prov = ("fetch", None) if tier is HT.URL else ("search", "exa")
+        usd_raw = m.pop("usd", "0")
         return cm.CacheEventRecord(
             project_id=self.proj,
             account_id=self.acct,
@@ -66,7 +68,7 @@ class _Tenant:
             provider=prov,
             tier=tier,
             hit=hit,
-            estimated_savings_usd=Decimal(str(m.pop("usd", "0"))),
+            estimated_savings_usd=None if usd_raw is None else Decimal(str(usd_raw)),
             observed_at=m.pop("at", BASE_NOW + timedelta(seconds=dt)),
             **m,
         )
@@ -146,27 +148,29 @@ async def test_batch_events_sql_groupby_snapshot_buckets_and_window_bounds(tmp_p
             ev(HT.BM25, True, -1800, cat=VT.DYNAMIC, ms=6.0, usd="0.001"),
             ev(HT.HYBRID, True, -1740, cat=VT.DYNAMIC, ms=10.0, inf=4.0, usd="0.0015"),
             ev(HT.URL, True, 0, cat=None, ms=8.0, usd="0.002"),
+            ev(HT.EXACT, True, -60, cat=VT.SEMI_STATIC, ms=5.0, usd=None),
             ev(HT.MISS, False, -6000, cat=VT.DYNAMIC, ms=10.0, up=200.0),
             ev(HT.MISS, False, -1500, cat=VT.SEMI_STATIC, ms=6.0, up=None),
             ev(HT.BYPASS, False, -1800, bypass_reason="compliance:zdr", ms=2.0),
             ev(HT.BYPASS, False, -1800, bypass_reason=None, ms=2.0),
         ]
-        assert await store.record_events_batch(events) == 11
+        assert await store.record_events_batch(events) == 12
         snap = await store.get_metrics_snapshot(window_seconds=7200, now=BASE_NOW)
-        assert (snap.window_hours, snap.total_lookups, snap.total_hits) == (2, 9, 5)
-        assert (snap.total_misses, snap.total_bypasses, snap.quota_calls_avoided) == (2, 2, 5)
-        assert snap.hit_rate == round(5 / 7, 4) and snap.estimated_savings_usd == Decimal("0.012")
+        assert (snap.window_hours, snap.total_lookups, snap.total_hits) == (2, 10, 6)
+        assert (snap.total_misses, snap.total_bypasses, snap.quota_calls_avoided) == (2, 2, 6)
+        assert snap.unpriced_hits == 1 and snap.timeline[1].unpriced_hits == 1
+        assert snap.hit_rate == round(6 / 8, 4) and snap.estimated_savings_usd == Decimal("0.012")
         assert sum((b.savings_usd for b in snap.timeline), Decimal("0")) == Decimal("0.012")
-        assert snap.hits_by_tier == {"bm25": 1, "exact": 1, "hybrid": 1, "semantic": 1, "url": 1}
+        assert snap.hits_by_tier == {"bm25": 1, "exact": 2, "hybrid": 1, "semantic": 1, "url": 1}
         assert snap.bypasses_by_reason == {"compliance:zdr": 1, "policy": 1}
-        assert (snap.avg_hit_latency_ms, snap.avg_miss_latency_ms) == (8.0, 200.0)
-        assert snap.speedup_factor == 25.0 and snap.avg_passthrough_ms == round(48 / 9, 2)
+        assert (snap.avg_hit_latency_ms, snap.avg_miss_latency_ms) == (7.5, 200.0)
+        assert snap.speedup_factor == round(200.0 / 7.5, 1) and snap.avg_passthrough_ms == 5.3
         assert snap.storage_entries == 4 and snap.storage_bytes > 0
         assert (snap.head_hit_share, snap.one_hit_tail_ratio) == (round(3 / 5, 4), 0.75)
         cats = {c.category: c for c in snap.categories}
         ev_c, semi_c = cats[VT.EVERGREEN], cats[VT.SEMI_STATIC]
         assert (ev_c.entries, ev_c.pinned_entries, ev_c.hits) == (1, 1, 2)
-        assert (ev_c.avg_ttl_seconds, semi_c.entries, semi_c.hits, semi_c.misses) == (600, 2, 1, 1)
+        assert (ev_c.avg_ttl_seconds, semi_c.entries, semi_c.hits, semi_c.misses) == (600, 2, 2, 1)
         assert [b.bucket_start.hour for b in snap.timeline] == [10, 11, 12]
         assert (snap.timeline[0].exact_hits, snap.timeline[0].misses) == (1, 1)
         assert (snap.timeline[1].bm25_hits, snap.timeline[1].bypasses) == (1, 2)
@@ -183,11 +187,36 @@ async def test_batch_events_sql_groupby_snapshot_buckets_and_window_bounds(tmp_p
         s90 = await store.get_metrics_snapshot(
             window_seconds=90 * 86_400, bucket_seconds=86_400, now=BASE_NOW
         )
-        assert (s90.window_hours, s90.total_hits) == (2160, 7)
+        assert (s90.window_hours, s90.total_hits) == (2160, 8)
         s_all = await store.get_metrics_snapshot(
             window_seconds=None, bucket_seconds=86_400, now=BASE_NOW
         )
-        assert s_all.total_hits == 8 and s_all.window_hours >= 120 * 24
+        assert s_all.total_hits == 9 and s_all.window_hours >= 120 * 24
+
+
+async def test_unpriced_upstream_hit_increments_unpriced_hits_not_upstream_savings(
+    tmp_path: Path,
+) -> None:
+    db_path, t = tmp_path / "upstream-unpriced.db", _Tenant()
+    async with _open_store(db_path) as store:
+        ev = cm.CacheEventRecord(
+            project_id=t.proj,
+            account_id=t.acct,
+            operation="fetch",
+            provider="scrapecreators",
+            tier=HT.UPSTREAM,
+            hit=True,
+            origin=cm.CacheOrigin.UPSTREAM,
+            estimated_savings_usd=None,
+            observed_at=BASE_NOW - timedelta(seconds=30),
+        )
+        assert await store.record_events_batch([ev]) == 1
+        snap = await store.get_metrics_snapshot(window_seconds=3600, now=BASE_NOW)
+        assert snap.upstream_hits == 1 and snap.unpriced_hits == 1
+        assert snap.upstream_savings_usd == Decimal("0")
+        assert snap.estimated_savings_usd == Decimal("0")
+        assert snap.timeline[-1].unpriced_hits == 1
+        assert snap.timeline[-1].upstream_savings_usd == Decimal("0")
 
 
 async def test_bug08_hot_queries_excludes_zero_hits_and_orders_deterministically(
@@ -203,6 +232,7 @@ async def test_bug08_hot_queries_excludes_zero_hits_and_orders_deterministically
             t.entry("exact", "k-tie-b", "tie b", accessed=t_old, hit_count=2),
             t.entry("exact", "k-tie-a", "tie a", accessed=t_old, hit_count=2),
             t.entry("exact", "k-low", "low neg cost", accessed=t_old, hit_count=1),
+            t.entry("exact", "k-unp", "unpriced query", accessed=t_old, cost=None, hit_count=1),
         ):
             await store.put_exact(e)
         await store.put_document(t.entry("doc", "d-zero", "https://example.com/zero", hit_count=0))
@@ -217,10 +247,12 @@ async def test_bug08_hot_queries_excludes_zero_hits_and_orders_deterministically
             ("tie a", "search", 2),
             ("tie b", "search", 2),
             ("low neg cost", "search", 1),
+            ("unpriced query", "search", 1),
         ]
         assert [(h.label, h.kind, h.hit_count) for h in hot] == exp
         assert hot[0].pinned is True and hot[0].estimated_savings_usd == Decimal("0.05")
-        assert hot[-1].estimated_savings_usd == Decimal("0")
+        assert hot[-2].estimated_savings_usd == Decimal("0")
+        assert hot[-1].estimated_savings_usd is None
         top2 = (await store.get_metrics_snapshot(now=BASE_NOW, top_queries=2)).hot_queries
         assert [h.label for h in top2] == ["top query", "https://example.com/hot"]
 

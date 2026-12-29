@@ -248,7 +248,7 @@ def _response_billing_attributes(resp: SearchResponse | FetchResponse) -> dict[s
         return cached_attrs
     wf = resp.waterfall
     known = [i.cost_usd for i in wf if i.cost_usd is not None]
-    if known and all(i.cost_usd is not None or i.status != "success" for i in wf):
+    if known and all(i.cost_usd is not None or not i.is_billable_attempt for i in wf):
         base: dict[str, object] = {
             **extra,
             ta.BILLED: (t := sum(known, Decimal("0"))) > 0,
@@ -259,7 +259,7 @@ def _response_billing_attributes(resp: SearchResponse | FetchResponse) -> dict[s
             if key in usage_attrs:
                 base[key] = usage_attrs[key]
         return base
-    if any(c > 0 for c in known):
+    if any(c > 0 for c in known) or any(i.billed is True for i in wf):
         return {**extra, ta.BILLED: True}
     return {**extra, **_usage_billing_attributes(resp)}
 

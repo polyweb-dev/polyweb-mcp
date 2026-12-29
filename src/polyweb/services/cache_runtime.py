@@ -27,7 +27,7 @@ from polyweb.models.cache import (
     ExactCacheEntry,
 )
 from polyweb.models.contracts import FetchRequest, SearchRequest
-from polyweb.models.provider_limits import AuthMode, CRDPriceProfile
+from polyweb.models.provider_limits import AuthMode, CRDPriceProfile, LimitOperation
 from polyweb.persistence.storage import UsageBatchEntry
 from polyweb.services.cache_telemetry import CacheTelemetryBatcher
 from polyweb.services.cache_volatility import is_entry_fresh
@@ -35,6 +35,9 @@ from polyweb.services.scrapecreators_cache import is_confirmed_upstream_hit
 from polyweb.services.usage_cost import usage_cost
 
 type CacheOperation = Literal["search", "fetch"]
+type PricingProfileLookup = Callable[[str, LimitOperation, AuthMode], CRDPriceProfile | None]
+type _Prof = CRDPriceProfile | PricingProfileLookup | None
+type _Resp = _SResp | ct.FetchResponse
 type SearchUpstreamFn = Callable[[], Awaitable[ct.SearchResponse]]
 type FetchUpstreamFn = Callable[[], Awaitable[ct.FetchResponse]]
 type _LookupFn[RespT] = Callable[[], Awaitable[tuple[RespT, HitMeta] | None]]
@@ -136,7 +139,7 @@ class FlightOutcome[RespT]:
     classification: cm.ClassificationResult | None
     cached_at_store: bool
     upstream_ms: float
-    cost_usd: Decimal = _ZERO
+    cost_usd: Decimal | None = None
     upstream_hit: bool = False
     upstream_cached_at: datetime | None = None
 
@@ -152,7 +155,7 @@ class HitMeta:
     similarity: float | None = None
     model_inference_ms: float | None = None
     lookup_ms: float = 0.0
-    savings_usd: Decimal = _ZERO
+    savings_usd: Decimal | None = None
     touch_kind: Literal["exact", "document"] | None = None
     origin: CacheOrigin = CacheOrigin.LOCAL
 
@@ -183,6 +186,10 @@ def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+def _opt_nonneg_dec(v: Decimal | None) -> Decimal | None:
+    return None if v is None or not v.is_finite() or v < 0 else (_ZERO if v == 0 else v)
+
+
 def _nonneg_dec(value: Decimal | None) -> Decimal:
     return value if value is not None and value.is_finite() and value > 0 else _ZERO
 
@@ -203,19 +210,68 @@ def _fresh(e: ExactCacheEntry | DocumentCacheEntry, age: int | None, now: dateti
     )
 
 
+def _event_auth_mode(event: ct.UsageEvent, response: _SResp | ct.FetchResponse) -> AuthMode:
+    m, pm, kl = event.metadata, response.provider_metadata or {}, AuthMode.KEYLESS.value
+    vals = (m.get("auth_mode"), m.get("access_tier"), m.get("mode"), pm.get("access_tier"))
+    return AuthMode.KEYLESS if kl in vals else AuthMode.KEYED
+
+
+def _pick_profile(p: str, op: str, m: AuthMode, prof: _Prof) -> CRDPriceProfile | None:
+    if not callable(prof):
+        return prof
+    got = prof(p, LimitOperation(op), m) if op in LimitOperation else None
+    return got if isinstance(got, CRDPriceProfile) else None
+
+
+def _usage_event_cost_usd(
+    ev: ct.UsageEvent | None, resp: _Resp, prof: _Prof = None
+) -> Decimal | None:
+    agg = ct.AGGREGATED_PROVIDER
+    if ev is None or (ev.provider == agg and ev.unit_kind is None and ev.cost_usd is None):
+        return None
+    mode, c = _event_auth_mode(ev, resp), ev.cost_usd
+    if c is not None and not isinstance(prof, CRDPriceProfile):
+        return None if mode is AuthMode.KEYLESS and c > 0 else _opt_nonneg_dec(c)
+    cp = _pick_profile(ev.provider, ev.operation.value, mode, prof)
+    priced = usage_cost(ev, auth_mode=mode, conversion_profile=cp)
+    return None if priced is None else _opt_nonneg_dec(priced.usd)
+
+
+def _waterfall_cost_usd(resp: _Resp, prof: _Prof = None) -> tuple[bool, Decimal | None]:
+    if not (wf := resp.waterfall):
+        return False, None
+    billable = [w for w in wf if w.is_billable_attempt]
+    if not billable:
+        return True, None
+    ov = isinstance(prof, CRDPriceProfile)
+
+    def _w(w: ct.ProviderTraceItem) -> Decimal | None:
+        use_c = w.cost_usd is not None and (not ov or w.usage is None)
+        return _opt_nonneg_dec(w.cost_usd) if use_c else _usage_event_cost_usd(w.usage, resp, prof)
+
+    priced = [c for w in billable if (c := _w(w)) is not None]
+    if not priced:
+        f, n = billable[0], len(billable)
+        bare = n == 1 and f.status == "success" and f.usage is None and f.cost_usd is None
+        return (False, None) if bare and resp.usage is not None else (True, None)
+    total = sum(priced, _ZERO)
+    return True, (None if total == 0 and len(priced) < len(billable) else total or _ZERO)
+
+
 def estimate_response_cost_usd(
     response: _SResp | ct.FetchResponse,
     *,
     conversion_profile: CRDPriceProfile | None = None,
-) -> Decimal:
+    pricing_profile: PricingProfileLookup | None = None,
+) -> Decimal | None:
+    prof: _Prof = conversion_profile if conversion_profile is not None else pricing_profile
     try:
-        if (
-            isinstance(response, ct.FetchResponse)
-            and is_confirmed_upstream_hit(response.upstream_cache)
-            and response.upstream_cache is not None
-            and (live_credits := response.upstream_cache.estimated_live_credits) is not None
-            and live_credits > 0
+        if isinstance(response, ct.FetchResponse) and is_confirmed_upstream_hit(
+            response.upstream_cache
         ):
+            obs = response.upstream_cache
+            if obs is None or (live_credits := obs.estimated_live_credits) is None:
+                return None
             synth = ct.UsageEvent(
                 provider=response.provider,
                 operation=ct.UsageOperation.FETCH,
@@ -223,25 +279,14 @@ def estimate_response_cost_usd(
                 unit_kind=ct.UnitKind.CREDIT,
                 observed_at=datetime.now(UTC),
             )
-            priced = usage_cost(
-                synth, auth_mode=AuthMode.KEYED, conversion_profile=conversion_profile
-            )
-        elif response.usage is not None and response.usage.cost_usd is not None:
-            return _nonneg_dec(response.usage.cost_usd)
-        else:
-            priced = (
-                usage_cost(
-                    response.usage,
-                    auth_mode=AuthMode.KEYED,
-                    conversion_profile=conversion_profile,
-                )
-                if response.usage
-                else None
-            )
+            cp = _pick_profile(response.provider, "fetch", AuthMode.KEYED, prof)
+            priced = usage_cost(synth, auth_mode=AuthMode.KEYED, conversion_profile=cp)
+            return None if priced is None else _opt_nonneg_dec(priced.usd)
+        handled, wf_cost = _waterfall_cost_usd(response, prof)
+        return wf_cost if handled else _usage_event_cost_usd(response.usage, response, prof)
     except Exception:
-        _LOGGER.warning("cache.estimate_cost_failed; defaulting to 0", exc_info=True)
-        return _ZERO
-    return _nonneg_dec(priced.usd if priced is not None else None)
+        _LOGGER.warning("cache.estimate_cost_failed; pricing unavailable", exc_info=True)
+        return None
 
 
 def extract_fetch_etag(response: ct.FetchResponse) -> str | None:
@@ -316,6 +361,7 @@ def build_hit_usage(
     if tier not in _OP_HT.get(ctx.operation, frozenset()) or prov is None:
         raise ValueError(f"invalid hit usage: {ctx.operation!r}/{tier!r}/{prov!r}")
     now, ms = _as_utc(ctx.now), _nonneg_ms(meta.lookup_ms)
+    savings = _opt_nonneg_dec(meta.savings_usd)
     cost = ct.UsageCost(usd=_ZERO, source=ct.CostSource.ESTIMATED)
     ev = ct.UsageEvent(
         provider=prov,
@@ -334,7 +380,7 @@ def build_hit_usage(
             "cache_origin": CacheOrigin(meta.origin).value,
             "cache_age_seconds": cm.compute_age_seconds(_as_utc(meta.stored_at), now),
             "cache_category": cm.CacheVolatilityTier(meta.category).value,
-            "estimated_savings_usd": str(_nonneg_dec(meta.savings_usd)),
+            **({"estimated_savings_usd": str(savings)} if savings is not None else {}),
             **({"coalesced": True} if coalesced else {}),
         },
     )
@@ -384,7 +430,7 @@ def build_cache_event(
         lookup_ms=_nonneg_ms(lookup_ms),
         model_inference_ms=_nonneg_ms(model_inference_ms),
         upstream_ms=None if upstream_ms is None else _nonneg_ms(upstream_ms),
-        estimated_savings_usd=_nonneg_dec(estimated_savings_usd) if is_hit else _ZERO,
+        estimated_savings_usd=_opt_nonneg_dec(estimated_savings_usd) if is_hit else _ZERO,
         query_preview=prev,
         observed_at=_as_utc(ctx.now),
     )
@@ -489,13 +535,14 @@ async def guarded_lookup[RespT](
         meta, stored = hit[1], _as_utc(hit[1].stored_at)
         if _nonneg_ms(meta.lookup_ms) == 0.0:
             meta = replace(meta, lookup_ms=_nonneg_ms((time.perf_counter() - t0) * 1000))
+        savings = _opt_nonneg_dec(meta.savings_usd)
         attrs = {
             ta.CACHE_HIT_TIER: meta.tier.value,
             ta.CACHE_ORIGIN: CacheOrigin(meta.origin).value,
             ta.CACHE_CATEGORY: meta.category.value,
             ta.CACHE_CACHED_AT: stored.isoformat(),
             ta.CACHE_AGE_SECONDS: cm.compute_age_seconds(stored, _as_utc(ctx.now)),
-            ta.CACHE_SAVINGS_USD: str(_nonneg_dec(meta.savings_usd)),
+            **({ta.CACHE_SAVINGS_USD: str(savings)} if savings is not None else {}),
             **({ta.CACHE_SIMILARITY: meta.similarity} if meta.similarity is not None else {}),
         }
         span.set_attributes(attrs)

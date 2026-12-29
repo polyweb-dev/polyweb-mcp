@@ -38,12 +38,17 @@ def _cost_and_latency(r: ct.SearchResponse | ct.FetchResponse) -> tuple[Decimal 
     u, wf = r.usage, r.waterfall
     if r.cache and r.cache.cached:
         cost: Decimal | None = Decimal("0")
+    elif wf:
+        bs = [w for w in wf if w.is_billable_attempt]
+        cs = [w.cost_usd for w in bs if w.cost_usd is not None]
+        bare = len(bs) == 1 and bs[0].status == "success" and bs[0].usage is None
+        cost = u.cost_usd if not cs and bare and u is not None else None
+        if cs and ((tot := sum(cs, Decimal("0"))) > 0 or len(cs) == len(bs)):
+            cost = tot
     elif u and u.cost_usd is not None:
         cost = u.cost_usd
     else:
-        ok = [w for w in wf if w.status == "success"]
-        cs = [w.cost_usd for w in ok if w.cost_usd is not None]
-        cost = sum(cs, Decimal("0")) if ok and len(cs) == len(ok) else None
+        cost = None
     wf_lat = sum(w.latency_ms for w in wf) if wf else None
     return cost, (u.latency_ms if u and u.latency_ms is not None else wf_lat)
 

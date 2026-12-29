@@ -7,6 +7,7 @@ import { useScopedResource } from "@/shared/lib/useScopedResource"
 import { formatLatency } from "@/shared/lib/formatTime"
 import { Button } from "@/shared/ui/button"
 import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
+import { EstimatedMark } from "@/shared/ui/EstimatedMark"
 import { formatCacheAge, formatCacheSavingsUsd, type ResponseCacheInfo } from "@/shared/lib/cacheProvenance"
 import { InspectorSplitPane } from "@/shared/ui/InspectorSplitPane"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
@@ -71,7 +72,7 @@ function fallbackItem(search: SearchResponse, cached: boolean): ReactNode {
 
 function costTelemetryItem(activeSearch: SearchResponse, usage: { label: string; value: string }): ReactNode {
   if (hasCacheSavings(activeSearch.cache)) {
-    return telemetryItem("Saved", <span className="text-[var(--accent-seafoam)]">{formatCacheSavingsUsd(activeSearch.cache?.estimatedSavingsUsd)}</span>)
+    return telemetryItem("Est. avoided", <span title="Estimated upstream spend avoided; not an actual invoice reduction" className="text-[var(--accent-seafoam)]"><EstimatedMark /><span>{formatCacheSavingsUsd(activeSearch.cache?.estimatedSavingsUsd)}</span></span>)
   }
   const value = activeSearch.pendingMetering ? <span className="text-[var(--status-warning)]">{usage.value}</span> : usage.value
   return telemetryItem(usage.label, value)

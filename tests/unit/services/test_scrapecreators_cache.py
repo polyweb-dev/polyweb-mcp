@@ -1233,3 +1233,84 @@ def test_multi_binding_scrapecreators_only_retains_sc_rules() -> None:
     )
     assert dec_s.allow_semantic is False
     assert dec_s.write_scope == f"project:{ACC}:{PROJ_A}"
+
+
+async def test_execution_service_set_limits_late_binds_cache_pricing_profile(
+    tmp_path: Path,
+) -> None:
+    """ExecutionService(limits=None) + set_limits() propagates live pricing to cache_service."""
+    from polyweb.configuration.provider_limits import (
+        provider_limit_defaults,
+        scrapecreators_price_profile,
+    )
+    from polyweb.persistence.storage import SQLiteRepository
+    from polyweb.services.execution import ExecutionService
+    from polyweb.services.provider_limits import ProviderLimitsService
+
+    def _sc_limits(profile: object) -> ProviderLimitsService:
+        recs = [
+            r.model_copy(update={"conversion_profile": profile})
+            for r in provider_limit_defaults()
+            if r.provider == "scrapecreators"
+        ]
+        return ProviderLimitsService(None, records=recs, tier_defaults={})
+
+    from typing import Any, cast
+
+    repo = await SQLiteRepository.open(tmp_path / "late-limits.db")
+    svc = ExecutionService(repository=repo, secret_store=cast(Any, object()), limits=None)
+    pol = EffectiveCachePolicy(
+        cache_enabled=True,
+        scrapecreators_upstream_cache_enabled=True,
+        scrapecreators_fetch_cache_ttl_seconds=3600,
+    )
+    try:
+        assert svc.cache_service is not None
+
+        async def _upstream(url: str) -> FetchResponse:
+            return FetchResponse(
+                provider="scrapecreators",
+                document=FetchedDocument(url=AnyHttpUrl(url), content="Transcript", fetched_at=NOW),
+                usage=UsageEvent(
+                    provider="scrapecreators",
+                    operation=UsageOperation.FETCH,
+                    units=Decimal("0"),
+                    unit_kind=UnitKind.CREDIT,
+                    cost_usd=Decimal("0"),
+                    observed_at=NOW,
+                ),
+                upstream_cache=UpstreamCacheObservation(
+                    cached=True,
+                    credits_charged=0,
+                    estimated_live_credits=1,
+                ),
+            )
+
+        svc.set_limits(_sc_limits(scrapecreators_price_profile("business")))
+        r_biz = await svc.cache_service.execute_fetch(
+            _sc_fetch("https://www.youtube.com/watch?v=biz12345678"),
+            policy=pol,
+            account_id=ACC,
+            attribution=ATTR_A,
+            provider_key="require:scrapecreators:bind-1",
+            upstream=lambda: _upstream("https://www.youtube.com/watch?v=biz12345678"),
+            now=NOW,
+        )
+        assert r_biz.cache is not None and r_biz.cache.origin is CacheOrigin.UPSTREAM
+        assert r_biz.cache.estimated_savings_usd == Decimal("0.000994")
+
+        svc.set_limits(_sc_limits(scrapecreators_price_profile("enterprise")))
+        r_ent = await svc.cache_service.execute_fetch(
+            _sc_fetch("https://www.youtube.com/watch?v=ent12345678"),
+            policy=pol,
+            account_id=ACC,
+            attribution=ATTR_A,
+            provider_key="require:scrapecreators:bind-1",
+            upstream=lambda: _upstream("https://www.youtube.com/watch?v=ent12345678"),
+            now=NOW,
+        )
+        assert r_ent.cache is not None and r_ent.cache.origin is CacheOrigin.UPSTREAM
+        assert r_ent.cache.estimated_savings_usd is None
+    finally:
+        await svc.aclose()
+        await repo.close()

@@ -3,7 +3,7 @@ import { formatCallCost } from "@/domains/providers"
 import type { UsageFigures } from "@/domains/usage"
 import { formatCacheSavingsUsd } from "@/shared/lib/cacheProvenance"
 import { EstimatedMark } from "@/shared/ui/EstimatedMark"
-import { formatMetric, metricValue, shareOf, USAGE_METRIC_TONES, type UsageMetric } from "../model/usageDashboard"
+import { formatMetric, isSavingsUnavailable, metricValue, shareOf, USAGE_METRIC_TONES, type UsageMetric } from "../model/usageDashboard"
 import { renderShareCell, renderUsageTable, type UsageColumn } from "./usageTableParts"
 
 /** One breakdown row; cache figures are set only where the cache reports them (per day). */
@@ -16,12 +16,20 @@ export interface UsageRollupRow extends UsageFigures {
   zeroCreditCalls?: number
   unknownCreditCalls?: number
   retryCount?: number
-  cache?: { hits: number; misses: number; savedUsd: number }
+  cache?: { hits: number; misses: number; savedUsd: number; unpricedHits?: number }
 }
 
 const NUM = "tnum text-right"
-const NO_CACHE = { hits: 0, misses: 0, savedUsd: 0 }
+const NO_CACHE = { hits: 0, misses: 0, savedUsd: 0, unpricedHits: 0 }
 const dash = (text: string, zero: boolean) => (zero ? <span className="text-[var(--muted)]">—</span> : text)
+
+function renderSavingsCell(cache: NonNullable<UsageRollupRow["cache"]>) {
+  const unpriced = cache.unpricedHits ?? 0
+  if (isSavingsUnavailable(cache.savedUsd, cache.hits, unpriced)) return <td className={NUM} title={`Pricing unavailable for ${cache.hits} cache ${cache.hits === 1 ? "hit" : "hits"}`}><span className="text-[var(--muted)]">—</span></td>
+  const note = unpriced > 0 ? ` (${unpriced} unpriced ${unpriced === 1 ? "hit" : "hits"} excluded)` : ""
+  if (cache.savedUsd > 0) return <td className={`${NUM} text-[var(--accent-seafoam)]`} title={`Estimated upstream spend avoided, not an actual invoice reduction${note}`}><EstimatedMark />{formatCacheSavingsUsd(cache.savedUsd)}</td>
+  return cache.hits > 0 ? <td className={NUM} title={`No estimated spend avoided ($0.00)${note}`}>{formatCacheSavingsUsd(0)}</td> : <td className={NUM}><span className="text-[var(--muted)]">—</span></td>
+}
 
 function renderCostCell(row: UsageRollupRow) {
   if (row.costUsd > 0) {
@@ -75,7 +83,7 @@ function buildRollupColumns(heading: string, flags: RollupTableFlags): UsageColu
   if (flags.withCache) cols.push({ label: "Cache hits", numeric: true })
   cols.push({ label: "Cost", numeric: true })
   if (flags.withCache) {
-    cols.push({ label: "Avoided", numeric: true, hint: "Spend the cache avoided, estimated from catalog prices" })
+    cols.push({ label: "Est. avoided", numeric: true, hint: "Estimated upstream spend avoided by cache hits, not an actual invoice reduction" })
   }
   if (flags.withCredits) cols.push({ label: "Provider credits", numeric: true })
   if (flags.withRetries) cols.push({ label: "Retries", numeric: true })
@@ -102,11 +110,7 @@ function renderRollupRow(row: UsageRollupRow, metric: UsageMetric, total: number
       <td className={NUM}>{row.calls.toLocaleString("en-US")}</td>
       {flags.withCache && renderCacheHitsCell(cache)}
       {renderCostCell(row)}
-      {flags.withCache && (
-        <td className={`${NUM} text-[var(--accent-seafoam)]`}>
-          {dash(formatCacheSavingsUsd(cache.savedUsd), cache.savedUsd === 0)}
-        </td>
-      )}
+      {flags.withCache && renderSavingsCell(cache)}
       {flags.withCredits && renderCreditsCell(row)}
       {flags.withRetries && <td className={NUM}>{dash(retries.toLocaleString("en-US"), retries === 0)}</td>}
     </tr>

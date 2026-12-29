@@ -13,7 +13,7 @@ type BreakdownView = "Provider" | "Operation" | "Day"
 function dayRows(buckets: readonly JoinedBucket[], withCache: boolean, hourly: boolean): UsageRollupRow[] {
   return buckets.filter((b) => b.calls + b.hits > 0).reverse().map((b) => ({
     key: b.bucketStart, label: bucketLabel(b.bucketStart, hourly), calls: b.calls, costUsd: b.costUsd, credits: b.credits,
-    ...(withCache ? { cache: { hits: b.hits, misses: b.misses, savedUsd: b.savedUsd } } : {}),
+    ...(withCache ? { cache: { hits: b.hits, misses: b.misses, savedUsd: b.savedUsd, unpricedHits: b.unpricedHits } } : {}),
   }))
 }
 

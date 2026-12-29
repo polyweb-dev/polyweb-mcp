@@ -95,7 +95,7 @@ from polyweb.services.control_access import require_project_permission, run_cont
 from polyweb.services.control_errors import ControlStorageUnavailable
 from polyweb.services.manual_quota import resolve_manual_reset_day
 from polyweb.services.usage_analytics import build_usage_analytics
-from polyweb.services.usage_cost import catalog_usage_event, usage_cost
+from polyweb.services.usage_cost import catalog_usage_event, failed_attempt_cost, usage_cost
 
 if TYPE_CHECKING:
     from polyweb.services.provider_limits import ProviderLimitsService
@@ -458,6 +458,10 @@ def resolve_response_usage(
     if usage is None:
         return None, None
     metadata = dict(usage.metadata)
+    if auth_mode is AuthMode.KEYLESS and AuthMode.KEYLESS.value not in {
+        metadata.get(k) for k in ("auth_mode", "mode", "access_tier")
+    }:
+        metadata["auth_mode"] = AuthMode.KEYLESS.value
     if queue_wait_ms is not None:
         metadata["queue_wait_ms"] = max(0, queue_wait_ms)
     measured = usage.model_copy(
@@ -634,18 +638,28 @@ async def _record_failure_usage(
     latency_ms: int | None,
     binding: AttemptBinding | None = None,
     queue_wait_ms: int | None = None,
+    failure: BaseException | None = None,
+    auth_mode: AuthMode = AuthMode.KEYED,
+    limits: "ProviderLimitsService | None" = None,
 ) -> None:
-    """Persist a zero-unit failure usage event for a failed call; never raise."""
+    """Persist failure usage (zero-unit normally, or confirmed billed USD when charged)."""
 
     if repository is None:
         return
     try:
         metadata = {"queue_wait_ms": max(0, queue_wait_ms)} if queue_wait_ms is not None else {}
+        f, op, am = failure, operation, auth_mode
+        billed = failed_attempt_cost(f, operation=op, auth_mode=am, limits=limits)[1] if f else None
+        charged = billed if billed is not None and billed.usd > 0 else None
         await repository.record_usage(
             UsageEvent(
                 provider=provider,
                 operation=operation,
-                units=Decimal("0"),
+                units=charged.usd if charged is not None else Decimal("0"),
+                unit_kind=UnitKind.USD if charged is not None else None,
+                display_unit="USD" if charged is not None else None,
+                cost_usd=charged.usd if charged is not None else None,
+                cost_source=charged.source if charged is not None else None,
                 observed_at=datetime.now(UTC),
                 request_id=current_observability().current_trace_id(),
                 latency_ms=latency_ms,
@@ -657,6 +671,7 @@ async def _record_failure_usage(
             credential_id=binding.credential_id if binding is not None else None,
             binding_id=binding.binding_id if binding is not None else None,
             pool_id=binding.pool_id if binding is not None else None,
+            cost=charged,
         )
     except Exception:
         logger.warning("failure usage telemetry could not be persisted")
@@ -1908,6 +1923,9 @@ async def _record_failure_telemetry_for(
         latency_ms=_measured_latency_ms(adapter.name, latency_ms),
         binding=binding,
         queue_wait_ms=consume_queue_wait(),
+        failure=exc,
+        auth_mode=_adapter_auth_mode(adapter),
+        limits=limits,
     )
     await record_failure_telemetry(
         repository,
@@ -2143,7 +2161,7 @@ def _charged_native(details: dict[str, Any]) -> Decimal | None:
     """Return a confirmed native charge reported by an adapter failure."""
 
     value = details.get("native_credits")
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     try:
         return Decimal(str(value))

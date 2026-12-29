@@ -47,6 +47,10 @@ _UPSTREAM_SAVINGS_SQL: Final[str] = (
     f"COALESCE(SUM(CASE WHEN {_UPSTREAM_HIT_SQL} AND {_SAVINGS_COND} "
     "THEN CAST(estimated_savings_usd AS REAL) ELSE 0.0 END), 0.0)"
 )
+_UNPRICED_HITS_SQL: Final[str] = (
+    f"COALESCE(SUM(CASE WHEN {_HIT_SQL} AND estimated_savings_usd = '{cm.UNAVAILABLE_COST_TEXT}' "
+    "THEN 1 ELSE 0 END), 0)"
+)
 _BUCKET_FLOOR_SQL: Final[str] = (
     "CASE WHEN observed_at >= 0 OR observed_at % ? = 0 "
     "THEN (observed_at / ?) * ? ELSE ((observed_at / ?) - 1) * ? END"
@@ -147,7 +151,7 @@ def _validate_event_numbers(event: cm.CacheEventRecord) -> None:
         val = getattr(event, field)
         if val is not None and (not math.isfinite(val) or val < 0.0):
             raise ValueError(f"{field} must be finite and >= 0")
-    if not event.estimated_savings_usd.is_finite() or event.estimated_savings_usd < 0:
+    if (s := event.estimated_savings_usd) is not None and (not s.is_finite() or s < 0):
         raise ValueError("estimated_savings_usd must be finite and >= 0")
 
 
@@ -157,8 +161,10 @@ def _event_row_params(event: cm.CacheEventRecord) -> dict[str, Any]:
     if event.hit is not (event.tier.value in _HIT_TIERS):
         raise ValueError(f"hit={event.hit} contradicts tier={event.tier.value!r}")
     _validate_event_numbers(event)
+    sav = event.estimated_savings_usd
     return {
         **event.model_dump(mode="json"),
+        **({"estimated_savings_usd": cm.UNAVAILABLE_COST_TEXT} if sav is None else {}),
         "hit": int(event.hit),
         "query_preview": event.query_preview[:160] if event.query_preview else None,
         "observed_at": int(event.observed_at.astimezone(UTC).timestamp()),
@@ -175,7 +181,8 @@ def _timeline_buckets(
         f"SUM({_MISS_SQL}) AS misses, SUM({_BYPASS_SQL}) AS bypasses, "
         f"{_SAVINGS_SQL} AS savings_usd, "
         f"{_LOCAL_SAVINGS_SQL} AS local_savings_usd, "
-        f"{_UPSTREAM_SAVINGS_SQL} AS upstream_savings_usd "
+        f"{_UPSTREAM_SAVINGS_SQL} AS upstream_savings_usd, "
+        f"{_UNPRICED_HITS_SQL} AS unpriced_hits "
         f"FROM cache_events WHERE {where} GROUP BY bucket_epoch ORDER BY bucket_epoch ASC"
     )
     buckets: list[cm.CacheTimeBucket] = []
@@ -192,6 +199,7 @@ def _timeline_buckets(
             savings_usd=local_sav + upstream_sav,
             local_savings_usd=local_sav,
             upstream_savings_usd=upstream_sav,
+            unpriced_hits=int(row["unpriced_hits"] or 0),
         )
         buckets.append(cm.CacheTimeBucket.model_validate(counts))
     if not buckets:
@@ -221,6 +229,7 @@ def _bucket_totals(buckets: list[cm.CacheTimeBucket]) -> dict[str, Any]:
         "estimated_savings_usd": local_savings + upstream_savings,
         "local_savings_usd": local_savings,
         "upstream_savings_usd": upstream_savings,
+        "unpriced_hits": sum(b.unpriced_hits for b in buckets),
         "quota_calls_avoided": hits,
     }
 
@@ -341,7 +350,11 @@ def _hot_queries(
             category=_category(r["category"]),
             hit_count=int(r["hit_count"]),
             pinned=bool(r["pinned"]),
-            estimated_savings_usd=_safe_decimal(r["estimated_unit_cost_usd"]) * int(r["hit_count"]),
+            estimated_savings_usd=(
+                None
+                if (c := r["estimated_unit_cost_usd"]) == cm.UNAVAILABLE_COST_TEXT
+                else _safe_decimal(c) * int(r["hit_count"])
+            ),
             last_accessed_at=_utc_from_epoch(r["last_accessed_at"]),
         )
         for r in conn.execute(sql, (*params, now_epoch, *params, now_epoch, top_n))

@@ -405,7 +405,7 @@ class ExecutionService:
         self._cache_service = cache_service
         if cache_service is None and enable_cache:
             self._cache_service = execution_cache.build_execution_cache(
-                repository, secret_store=secret_store
+                repository, secret_store=secret_store, limits_provider=lambda: self.limits
             )
         self._closed = False
         # The observability argument exists for compositions that pre-build a
@@ -1886,10 +1886,10 @@ class ExecutionService:
                         timing=timing,
                     )
                     return _attach_fallback_waterfall(
-                        response, leg, request, chain.attempts, started_ns, timing
+                        response, leg, request, chain.attempts, started_ns, timing, self._limits
                     )
                 except ProviderOperationError as error:
-                    _record_failed_attempt(chain, leg.provider, error, started_ns, timing)
+                    _record_failed_attempt(chain, leg, error, started_ns, timing, operation)
                     if (
                         retried
                         or not self._retry_allowed(error)
@@ -1908,7 +1908,7 @@ class ExecutionService:
                     retried = True
                     await self._defer_retry(leg, delay, announced)
                 except LimitDeniedError as error:
-                    _record_failed_attempt(chain, leg.provider, error, started_ns, timing)
+                    _record_failed_attempt(chain, leg, error, started_ns, timing, operation)
                     raise
                 except Exception as error:
                     # Only a normalized provider failure is a routing candidate
@@ -2349,8 +2349,7 @@ class ExecutionService:
     ) -> _FanoutLegOutcome:
         """Run one fanout leg, converting handled failures to the outcome record."""
 
-        timing = ProviderTiming()
-        started_ns = time.perf_counter_ns()
+        timing, started_ns = ProviderTiming(), time.perf_counter_ns()
         leg_ms: int | None = None
         attributes = {
             TraceAttribute.OPERATION: TraceOperation.SEARCH.value,
@@ -2380,9 +2379,7 @@ class ExecutionService:
                     )
                     return response
             finally:
-                leg_ms = _fanout_elapsed_ms(
-                    None if span_ref is None else span_ref.duration_ms, span_ns
-                )
+                leg_ms = _fanout_elapsed_ms(span_ref.duration_ms if span_ref else None, span_ns)
 
         leg_deadline = self._effective_leg_deadline(leg, request, deadline)
         try:
@@ -2403,6 +2400,8 @@ class ExecutionService:
                 exc,
                 _fanout_elapsed_ms(leg_ms, started_ns),
                 provider_latency_ms=timing.measured_latency_ms,
+                auth_mode=_adapter_auth_mode(leg.adapter),
+                limits=self._limits,
             )
         return _succeeded_fanout_outcome(
             leg.provider,
@@ -2411,6 +2410,7 @@ class ExecutionService:
             provider_latency_ms=timing.measured_latency_ms,
             auth_mode=_adapter_auth_mode(leg.adapter),
             request=request,
+            limits=self._limits,
         )
 
     async def _tracked_attempt[ResponseT: SearchResponse | FetchResponse](
