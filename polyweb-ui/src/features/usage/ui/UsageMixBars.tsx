@@ -2,15 +2,16 @@ import type { ReactNode } from "react"
 import { formatPercent, type CacheMetricsSnapshot } from "@/domains/cache"
 import type { UsageSummary } from "@/domains/usage"
 import { Section } from "@/shared/ui/Section"
-import { formatMetric, shareOf } from "../model/usageDashboard"
+import { formatMetric, isSavingsUnavailable, shareOf } from "../model/usageDashboard"
 import { CacheTierBreakdown } from "./CacheTierBreakdown"
 
-interface Segment { label: string; value: number; display: string; tone: string }
+interface Segment { label: string; value: number; display: string; tone: string; unpriced?: boolean }
 
 const tierSum = (d: CacheMetricsSnapshot, tiers: readonly string[]): number => tiers.reduce((sum, tier) => sum + (d.hitsByTier[tier] ?? 0), 0)
 
 function renderMix(title: string, segments: readonly Segment[]): ReactNode {
   const total = segments.reduce((sum, s) => sum + s.value, 0)
+  const hideShares = segments.some((s) => s.unpriced)
   return (
     <div className="space-y-2.5">
       <h4 className="text-[13px] font-medium text-[var(--text-strong)]">{title}</h4>
@@ -23,7 +24,9 @@ function renderMix(title: string, segments: readonly Segment[]): ReactNode {
             <span aria-hidden="true" className="size-2 rounded-[2px]" style={{ background: s.tone }} />
             <span className="text-[var(--muted)]">{s.label}</span>
             <span className="font-medium text-[var(--text-strong)]">{s.display}</span>
-            <span className="text-[var(--muted)]">{formatPercent(shareOf(s.value, total), 0)}</span>
+            {s.unpriced
+              ? <span className="text-[var(--muted)]">Pricing unavailable</span>
+              : !hideShares && <span className="text-[var(--muted)]">{formatPercent(shareOf(s.value, total), 0)}</span>}
           </li>
         ))}
       </ul>
@@ -38,9 +41,10 @@ function renderMix(title: string, segments: readonly Segment[]): ReactNode {
  */
 export function UsageMixBars({ summary, cache }: { summary: UsageSummary; cache: CacheMetricsSnapshot }) {
   const saved = cache.estimatedSavingsUsd
+  const unpriced = isSavingsUnavailable(saved, cache.totalHits, cache.unpricedHits ?? 0)
   const spend: Segment[] = [
     { label: "Paid upstream", value: summary.costUsd, display: formatMetric(summary.costUsd, "cost"), tone: "var(--signal-ink)" },
-    { label: "Est. avoided by cache", value: saved, display: formatMetric(saved, "cost"), tone: "var(--accent-seafoam)" },
+    { label: "Est. avoided by cache", value: saved, display: unpriced ? "—" : formatMetric(saved, "cost"), tone: "var(--accent-seafoam)", unpriced },
   ]
   const exact = tierSum(cache, ["exact", "url"])
   const semantic = tierSum(cache, ["semantic", "hybrid", "bm25"])

@@ -148,11 +148,13 @@ def _event_row_params(event: cm.CacheEventRecord) -> dict[str, Any]:
     if event.hit is not (event.tier.value in _HIT_TIERS):
         raise ValueError(f"hit={event.hit} contradicts tier={event.tier.value!r}")
     _validate_event_numbers(event)
-    dumped = event.model_dump(mode="json")
-    if event.estimated_savings_usd is None:
-        dumped["estimated_savings_usd"] = cm.UNAVAILABLE_COST_TEXT
     return {
-        **dumped,
+        **event.model_dump(mode="json"),
+        **(
+            {"estimated_savings_usd": cm.UNAVAILABLE_COST_TEXT}
+            if event.estimated_savings_usd is None
+            else {}
+        ),
         "hit": int(event.hit),
         "query_preview": event.query_preview[:160] if event.query_preview else None,
         "observed_at": int(event.observed_at.astimezone(UTC).timestamp()),
@@ -294,12 +296,6 @@ def _populate_storage(
     snap["categories"] = categories
 
 
-def _hot_savings(raw_cost: Any, hit_count: int) -> Decimal | None:
-    if raw_cost == cm.UNAVAILABLE_COST_TEXT:
-        return None
-    return _safe_decimal(raw_cost) * hit_count
-
-
 def _hot_queries(
     conn: sqlite3.Connection, scope_pred: _SqlPred, now_epoch: int, top_n: int
 ) -> list[cm.HotQueryStat]:
@@ -320,7 +316,11 @@ def _hot_queries(
             category=_category(r["category"]),
             hit_count=int(r["hit_count"]),
             pinned=bool(r["pinned"]),
-            estimated_savings_usd=_hot_savings(r["estimated_unit_cost_usd"], int(r["hit_count"])),
+            estimated_savings_usd=(
+                None
+                if r["estimated_unit_cost_usd"] == cm.UNAVAILABLE_COST_TEXT
+                else _safe_decimal(r["estimated_unit_cost_usd"]) * int(r["hit_count"])
+            ),
             last_accessed_at=_utc_from_epoch(r["last_accessed_at"]),
         )
         for r in conn.execute(sql, (*params, now_epoch, *params, now_epoch, top_n))

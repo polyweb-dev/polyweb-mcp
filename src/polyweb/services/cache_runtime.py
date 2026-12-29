@@ -210,11 +210,16 @@ def _usage_event_cost_usd(
         and event.cost_usd is None
     ):
         return None
+    mode = _event_auth_mode(event, response)
     if event.cost_usd is not None:
-        return _opt_nonneg_dec(event.cost_usd)
+        return (
+            None
+            if mode is AuthMode.KEYLESS and event.cost_usd > 0
+            else _opt_nonneg_dec(event.cost_usd)
+        )
     if event.status is ct.UsageStatus.FAILURE and event.units == 0:
         return None
-    priced = usage_cost(event, auth_mode=_event_auth_mode(event, response))
+    priced = usage_cost(event, auth_mode=mode)
     return None if priced is None else _opt_nonneg_dec(priced.usd)
 
 
@@ -224,20 +229,20 @@ def _waterfall_cost_usd(response: _SResp | ct.FetchResponse) -> tuple[bool, Deci
     billable = [w for w in wf if w.is_billable_attempt]
     if not billable:
         return True, None
-    resolved = [
-        _opt_nonneg_dec(w.cost_usd)
-        if w.cost_usd is not None
-        else _usage_event_cost_usd(w.usage, response)
+    priced = [
+        c
         for w in billable
+        if (
+            c := _opt_nonneg_dec(w.cost_usd)
+            if w.cost_usd is not None
+            else _usage_event_cost_usd(w.usage, response)
+        )
+        is not None
     ]
-    priced = [c for c in resolved if c is not None]
     if not priced:
-        first = billable[0]
+        f = billable[0]
         bare = (
-            len(billable) == 1
-            and first.status == "success"
-            and first.usage is None
-            and first.cost_usd is None
+            len(billable) == 1 and f.status == "success" and f.usage is None and f.cost_usd is None
         )
         return (False, None) if bare and response.usage is not None else (True, None)
     total = sum(priced, _ZERO)

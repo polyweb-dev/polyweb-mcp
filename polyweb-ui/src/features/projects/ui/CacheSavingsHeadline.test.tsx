@@ -17,12 +17,13 @@ describe("CacheSavingsHeadline", () => {
   afterEach(() => vi.clearAllMocks())
 
   it("shows 30-day estimated avoided spend with the calls avoided and invoice disclaimer", async () => {
-    api.getProjectCacheMetrics.mockResolvedValue(METRICS)
+    api.getProjectCacheMetrics.mockResolvedValue({ ...METRICS, unpricedHits: 2 })
     render(<MemoryRouter><CacheSavingsHeadline accountId="a" projectId="p1" enabled canViewUsage /></MemoryRouter>)
     const headline = await screen.findByRole("region", { name: "Estimated savings" })
     expect(headline).toHaveTextContent("Estimated ~$1.25 in avoided provider spend over the last 30 days")
     expect(headline).toHaveTextContent("4 provider calls avoided")
-    expect(headline).toHaveTextContent("Estimate, not an invoice reduction")
+    expect(headline).toHaveTextContent("2 unpriced")
+    expect(headline).toHaveTextContent("Not an invoice reduction")
     expect(api.getProjectCacheMetrics).toHaveBeenCalledWith("p1", "30d", expect.anything())
     expect(screen.getByRole("link", { name: "See cache details" })).toHaveAttribute("href", "/p/p1/usage?window=30d#usage-cache")
   })

@@ -5,7 +5,7 @@ import { formatLatency } from "@/shared/lib/formatTime"
 import { EstimatedMark } from "@/shared/ui/EstimatedMark"
 import { Section } from "@/shared/ui/Section"
 import { Stat, type StatProps } from "@/shared/ui/Stat"
-import { formatMetric, type UsageCacheState } from "../model/usageDashboard"
+import { formatMetric, isSavingsUnavailable, type UsageCacheState } from "../model/usageDashboard"
 
 const num = (n: number): string => n.toLocaleString("en-US")
 const hitLatency = (ms: number): string => (ms > 0 && ms < 1 ? "<1 ms" : formatLatency(ms))
@@ -44,29 +44,16 @@ function savingsStat(state: UsageCacheState): StatProps {
   const { estimatedSavingsUsd: saved, quotaCallsAvoided: avoided, totalHits } = state.data
   const unpriced = state.data.unpricedHits ?? 0
   const callsText = `${num(avoided)} upstream ${avoided === 1 ? "call" : "calls"} avoided`
-  if (saved === 0 && totalHits > 0 && unpriced >= totalHits) {
-    return {
-      label: "Estimated cache savings",
-      value: <span className="text-[var(--muted)]">—</span>,
-      detail: `Pricing unavailable · ${callsText}`,
-    }
+  if (isSavingsUnavailable(saved, totalHits, unpriced)) {
+    return { label: "Estimated cache savings", value: <span className="text-[var(--muted)]">—</span>, detail: `Pricing unavailable · ${callsText}` }
   }
-  const detail = unpriced > 0
-    ? `${callsText} · ${num(unpriced)} unpriced · estimate, not invoice reduction`
-    : `${callsText} · estimate, not invoice reduction`
-  return {
-    label: "Estimated cache savings",
-    value: (
-      <span
-        className={saved > 0 ? "text-[var(--accent-seafoam)]" : undefined}
-        title="Estimated upstream spend avoided from provider rates; not an actual invoice reduction"
-      >
-        {saved > 0 && <EstimatedMark />}
-        <span>{formatCacheSavingsUsd(saved)}</span>
-      </span>
-    ),
-    detail,
-  }
+  const detail = `${callsText}${unpriced > 0 ? ` · ${num(unpriced)} unpriced` : ""} · estimate, not invoice reduction`
+  const val = (
+    <span className={saved > 0 ? "text-[var(--accent-seafoam)]" : undefined} title="Estimated upstream spend avoided from provider rates; not an actual invoice reduction">
+      {saved > 0 && <EstimatedMark />}<span>{formatCacheSavingsUsd(saved)}</span>
+    </span>
+  )
+  return { label: "Estimated cache savings", value: val, detail }
 }
 
 function liveStat(summary: UsageSummary): StatProps {

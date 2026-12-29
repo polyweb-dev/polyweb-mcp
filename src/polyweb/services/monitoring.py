@@ -94,8 +94,9 @@ from polyweb.services.authorization import ScopedAuthorizationService
 from polyweb.services.control_access import require_project_permission, run_control_read
 from polyweb.services.control_errors import ControlStorageUnavailable
 from polyweb.services.manual_quota import resolve_manual_reset_day
+from polyweb.services.pool_budget import failure_price
 from polyweb.services.usage_analytics import build_usage_analytics
-from polyweb.services.usage_cost import catalog_usage_event, usage_cost
+from polyweb.services.usage_cost import _catalog_record, catalog_usage_event, usage_cost
 
 if TYPE_CHECKING:
     from polyweb.services.provider_limits import ProviderLimitsService
@@ -562,18 +563,13 @@ async def record_failure_telemetry(
 def _charged_document_cost(
     pe: ProviderError, operation: UsageOperation, auth_mode: AuthMode
 ) -> UsageCost | None:
-    native = _charged_native(pe.details) if isinstance(pe.details, dict) else None
-    if native is None or not native.is_finite() or native <= 0:
+    try:
+        record = _catalog_record(pe.provider, LimitOperation(operation.value), auth_mode)
+    except ValueError:
         return None
-    ev = UsageEvent(
-        provider=pe.provider,
-        operation=operation,
-        units=native,
-        unit_kind=UnitKind.CREDIT,
-        observed_at=datetime.now(UTC),
-        status=UsageStatus.FAILURE,
-    )
-    return _priced_usage(ev, auth_mode)
+    if record is None or (usd := failure_price(record, pe)) is None or usd <= 0:
+        return None
+    return UsageCost(usd=usd, source=CostSource.ESTIMATED)
 
 
 def failed_attempt_cost(

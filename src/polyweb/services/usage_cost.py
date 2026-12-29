@@ -38,11 +38,24 @@ _DISPLAY_UNITS = {
 }
 
 
+def _explicit_event_cost(
+    event: UsageEvent, auth_mode: AuthMode, *, positive_only: bool = False
+) -> UsageCost | None:
+    if auth_mode is not AuthMode.KEYED or event.cost_usd is None or not event.cost_usd.is_finite():
+        return None
+    if event.cost_usd <= 0 if positive_only else event.cost_usd < 0:
+        return None
+    source = event.cost_source or (
+        CostSource.ESTIMATED if _is_estimated(event.metadata) else CostSource.REPORTED
+    )
+    return UsageCost(usd=event.cost_usd, source=source)
+
+
 def usage_cost(event: UsageEvent, *, auth_mode: AuthMode = AuthMode.KEYED) -> UsageCost | None:
     """Return the USD cost of ``event`` on the ``auth_mode`` rail, or ``None`` when unknown."""
 
-    if event.status is UsageStatus.FAILURE and event.units == 0 and event.cost_usd is None:
-        return None
+    if event.status is UsageStatus.FAILURE and event.units == 0:
+        return _explicit_event_cost(event, auth_mode, positive_only=True)
     if event.unit_kind is UnitKind.USD:
         return UsageCost(
             usd=event.units,
@@ -64,17 +77,7 @@ def usage_cost(event: UsageEvent, *, auth_mode: AuthMode = AuthMode.KEYED) -> Us
         return UsageCost(usd=parallel, source=CostSource.ESTIMATED)
     price = _catalog_unit_price(event, auth_mode)
     if price is None:
-        if (
-            auth_mode is AuthMode.KEYED
-            and event.cost_usd is not None
-            and event.cost_usd.is_finite()
-            and event.cost_usd >= 0
-        ):
-            source = event.cost_source or (
-                CostSource.ESTIMATED if _is_estimated(event.metadata) else CostSource.REPORTED
-            )
-            return UsageCost(usd=event.cost_usd, source=source)
-        return None
+        return _explicit_event_cost(event, auth_mode)
     return UsageCost(usd=event.units * price, source=CostSource.ESTIMATED)
 
 

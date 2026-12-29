@@ -668,10 +668,15 @@ def test_failed_attempt_cost_reconciles_billability_and_charged_documents() -> N
     from polyweb.models.contracts import CostSource, ProviderError
     from polyweb.services.monitoring import failed_attempt_cost
 
-    def _op(code: str = "fetch_failed", status: int | None = None, **details: object) -> Exception:
+    def _op(
+        provider: str = "tavily",
+        code: str = "fetch_failed",
+        status: int | None = None,
+        **details: object,
+    ) -> Exception:
         return ProviderOperationError(
             ProviderError(
-                provider="tavily", code=code, message="err", status_code=status, details=details
+                provider=provider, code=code, message="err", status_code=status, details=details
             )
         )
 
@@ -691,10 +696,14 @@ def test_failed_attempt_cost_reconciles_billability_and_charged_documents() -> N
         and c2.source is CostSource.ESTIMATED
     )
     b3, c3 = failed_attempt_cost(
-        _op(charged_document=True, native_credits="1"), operation=UsageOperation.SEARCH
+        _op("tavily", charged_document=True, native_credits="1"), operation=UsageOperation.SEARCH
     )
     assert b3 is True and c3 is not None and c3.usd == Decimal("0.008")
+    b4, c4 = failed_attempt_cost(
+        _op("exa", charged_document=True, native_credits="0.005"), operation=UsageOperation.SEARCH
+    )
+    assert b4 is True and c4 is not None and c4.usd == Decimal("0.005")
     assert failed_attempt_cost(
-        _op(charged_document=True, native_credits=True), operation=UsageOperation.SEARCH
+        _op("tavily", charged_document=True, native_credits=True), operation=UsageOperation.SEARCH
     ) == (True, None)
     assert failed_attempt_cost(_op(charged_document=True)) == (True, None)

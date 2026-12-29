@@ -28,7 +28,7 @@ export function SampleProjectPreview({ onClose }: { onClose: () => void }) {
               <span aria-hidden="true">~</span>{SAMPLE_SAVINGS.usd}
             </strong>
             {" "}in avoided provider spend over the last 30 days
-            <span className="text-[var(--muted)]"> · {SAMPLE_SAVINGS.callsAvoided} provider calls avoided · cached answers {SAMPLE_SAVINGS.speedup}× faster · Estimate, not an invoice reduction</span>
+            <span className="text-[var(--muted)]"> · {SAMPLE_SAVINGS.callsAvoided} provider calls avoided · cached answers {SAMPLE_SAVINGS.speedup}× faster · Not an invoice reduction</span>
           </span>
         </p>
         <div className="fs-panel overflow-hidden">
