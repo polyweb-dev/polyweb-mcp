@@ -127,7 +127,7 @@ def _entry_base(
     p: str,
     body: str,
     cls: _Cls,
-    cost: Decimal,
+    cost: Decimal | None,
     *,
     scope: str | None = None,
     origin: cm.CacheOrigin = cm.CacheOrigin.LOCAL,
@@ -326,7 +326,7 @@ def _semantic_ok(c: _Call[_SReq], e: cm.ExactCacheEntry) -> bool:
 async def _timed_up[R: (ct.SearchResponse, ct.FetchResponse)](
     up: Callable[[], Awaitable[R]],
     ref: Callable[[R], _Cls | None],
-    wr: Callable[[R, _Cls | None, Decimal], Awaitable[bool]],
+    wr: Callable[[R, _Cls | None, Decimal | None], Awaitable[bool]],
 ) -> rt.FlightOutcome[R]:
     t0 = time.perf_counter()
     raw = await up()
@@ -599,7 +599,9 @@ class CacheService:
         base_m = _entry_meta(hit.entry, hit.tier, "exact", hit.response.provider)
         return hit.response, replace(base_m, similarity=sim, model_inference_ms=ims)
 
-    async def _write_search(self, c: _Call[_SReq], r: _SResp, cl: _Cls | None, d: Decimal) -> bool:
+    async def _write_search(
+        self, c: _Call[_SReq], r: _SResp, cl: _Cls | None, d: Decimal | None
+    ) -> bool:
         ctx, ok = c.ctx, prov.is_cacheable_search_response
         ttl = cl.recommended_ttl_seconds if cl is not None else 0
         if not ctx.decision.allow_write or cl is None or not ok(r, ttl_seconds=ttl):
@@ -777,7 +779,7 @@ class CacheService:
         c: _Call[_FReq],
         r: _FResp,
         cl: _Cls | None,
-        d: Decimal,
+        d: Decimal | None,
         *,
         origin: cm.CacheOrigin = cm.CacheOrigin.LOCAL,
         created_at: datetime | None = None,

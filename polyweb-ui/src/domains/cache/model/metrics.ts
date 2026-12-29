@@ -29,6 +29,7 @@ export interface CacheTimeBucket {
   savingsUsd: number
   localSavingsUsd?: number
   upstreamSavingsUsd?: number
+  unpricedHits?: number
 }
 
 export interface CacheMetricsSnapshot {
@@ -43,6 +44,7 @@ export interface CacheMetricsSnapshot {
   estimatedSavingsUsd: number
   localSavingsUsd?: number
   upstreamSavingsUsd?: number
+  unpricedHits?: number
   quotaCallsAvoided: number
   avgHitLatencyMs: number
   avgLocalHitLatencyMs?: number

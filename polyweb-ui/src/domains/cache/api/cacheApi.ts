@@ -66,7 +66,7 @@ function decodeBucket(raw: unknown): CacheTimeBucket | null {
   const localSavingsUsd = toFiniteNumber(r.local_savings_usd) ?? Math.max(0, savingsUsd - upstreamSavingsUsd)
   return {
     bucketStart, hits, upstreamHits, misses: numOr(r, "misses"),
-    savingsUsd, localSavingsUsd, upstreamSavingsUsd,
+    savingsUsd, localSavingsUsd, upstreamSavingsUsd, ...(numOr(r, "unpriced_hits") > 0 ? { unpricedHits: numOr(r, "unpriced_hits") } : {}),
   }
 }
 
@@ -97,6 +97,7 @@ function decodeMetricsRecord(raw: unknown): CacheMetricsSnapshot | null {
     ...decodeOriginMetrics(d, totalHits, hitsByTier),
     quotaCallsAvoided: numOr(d, "quota_calls_avoided"),
     avgMissLatencyMs: numOr(d, "avg_miss_latency_ms"),
+    unpricedHits: numOr(d, "unpriced_hits"),
     speedupFactor: toFiniteNumber(d.speedup_factor),
     storageEntries: numOr(d, "storage_entries"), storageBytes: numOr(d, "storage_bytes"),
     maxCacheBytes: numOr(d, "max_cache_bytes", 536_870_912),

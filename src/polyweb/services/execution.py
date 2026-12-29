@@ -1886,7 +1886,7 @@ class ExecutionService:
                         response, leg, request, chain.attempts, started_ns, timing
                     )
                 except ProviderOperationError as error:
-                    _record_failed_attempt(chain, leg.provider, error, started_ns, timing)
+                    _record_failed_attempt(chain, leg, error, started_ns, timing, operation)
                     if (
                         retried
                         or not self._retry_allowed(error)
@@ -1905,7 +1905,7 @@ class ExecutionService:
                     retried = True
                     await self._defer_retry(leg, delay, announced)
                 except LimitDeniedError as error:
-                    _record_failed_attempt(chain, leg.provider, error, started_ns, timing)
+                    _record_failed_attempt(chain, leg, error, started_ns, timing, operation)
                     raise
                 except Exception as error:
                     # Only a normalized provider failure is a routing candidate
@@ -2400,6 +2400,7 @@ class ExecutionService:
                 exc,
                 _fanout_elapsed_ms(leg_ms, started_ns),
                 provider_latency_ms=timing.measured_latency_ms,
+                auth_mode=_adapter_auth_mode(leg.adapter),
             )
         return _succeeded_fanout_outcome(
             leg.provider,

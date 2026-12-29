@@ -5,6 +5,7 @@ import { providerIdentity } from "@/domains/providers"
 import { formatCacheAge, formatCacheDuration, formatCacheModeLabel, formatCacheOriginLabel, formatCacheSavingsUsd, formatPolicyBypassReason, formatSimilarityPercent, formatVolatilityLabel, isCacheHitTier } from "@/shared/lib/cacheProvenance"
 import { formatLatency } from "@/shared/lib/formatTime"
 import { CacheTierBadge } from "@/shared/ui/CacheTierBadge"
+import { EstimatedMark } from "@/shared/ui/EstimatedMark"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { TraceActorCell } from "@/domains/activity"
 import { formatTraceBilling, formatTraceRouting } from "../model/traceRowPresentation"
@@ -75,7 +76,11 @@ function hitCacheFacts(trace: TraceDetail): (CacheFact | false)[] {
   const sim = formatSimilarityPercent(trace.cacheSimilarity)
   return [
     trace.cacheOrigin !== undefined && cacheFact("Origin", formatCacheOriginLabel(trace.cacheOrigin)),
-    (trace.cacheSavingsUsd ?? 0) > 0 && cacheFact("Saved", <span className="font-medium text-[var(--accent-seafoam)]">{formatCacheSavingsUsd(trace.cacheSavingsUsd)}</span>),
+    (trace.cacheSavingsUsd ?? 0) > 0 && cacheFact("Est. avoided", (
+      <span title="Estimated upstream spend avoided; not an actual invoice reduction" className="font-medium text-[var(--accent-seafoam)]">
+        <EstimatedMark /><span className="text-[var(--accent-seafoam)]">{formatCacheSavingsUsd(trace.cacheSavingsUsd)}</span>
+      </span>
+    )),
     (trace.cacheAgeSeconds !== undefined || trace.cachedAt !== undefined) && cacheFact("Age", <span title={trace.cachedAt}>{formatCacheAge(trace.cacheAgeSeconds, trace.cachedAt)}</span>),
     trace.cacheTtlRemainingSeconds !== undefined && cacheFact("Expires in", formatCacheDuration(trace.cacheTtlRemainingSeconds)),
     sim !== undefined && cacheFact("Similarity", sim),

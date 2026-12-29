@@ -40,6 +40,8 @@ MODELS=(
 )
 
 EXTRA_MUTANTS=(
+  "oauth/ParallelOAuthThreePollReachabilityMutant"
+  "oauth/ParallelOAuthExpiryMutant"
   "execution/ExecutionBudgetFailoverCancelMutant"
   "execution/ExecutionBudgetFailoverCacheMutant"
   "execution/StrictDispatchReleasePurgeMutant"

@@ -5,7 +5,7 @@ import { formatLatency } from "@/shared/lib/formatTime"
 import { EstimatedMark } from "@/shared/ui/EstimatedMark"
 import { Section } from "@/shared/ui/Section"
 import { Stat, type StatProps } from "@/shared/ui/Stat"
-import { formatMetric, type UsageCacheState } from "../model/usageDashboard"
+import { formatMetric, isSavingsUnavailable, type UsageCacheState } from "../model/usageDashboard"
 
 const num = (n: number): string => n.toLocaleString("en-US")
 const hitLatency = (ms: number): string => (ms > 0 && ms < 1 ? "<1 ms" : formatLatency(ms))
@@ -58,21 +58,29 @@ function hitStat(state: UsageCacheState): StatProps {
   }
 }
 
+function savingsOrigins(local: number | undefined, upstream: number | undefined, saved: number): string {
+  const upstreamSaved = upstream ?? 0
+  const localSaved = local ?? Math.max(0, saved - upstreamSaved)
+  return upstreamSaved > 0 ? ` · ${formatCacheSavingsUsd(localSaved)} local · ${formatCacheSavingsUsd(upstreamSaved)} upstream` : ""
+}
+
 function savingsStat(state: UsageCacheState): StatProps {
   if (state.status !== "ready") return pendingCacheStat("Estimated cache savings", state)
   const d = state.data
   const saved = d.estimatedSavingsUsd
-  const avoided = d.quotaCallsAvoided
-  const upstreamSaved = d.upstreamSavingsUsd ?? 0
-  const localSaved = d.localSavingsUsd ?? Math.max(0, saved - upstreamSaved)
-  const detail = upstreamSaved > 0
-    ? `${formatCacheSavingsUsd(localSaved)} local · ${formatCacheSavingsUsd(upstreamSaved)} upstream`
-    : `${num(avoided)} upstream ${avoided === 1 ? "call" : "calls"} avoided`
-  return {
-    label: "Estimated cache savings",
-    value: <span className={saved > 0 ? "text-[var(--accent-seafoam)]" : undefined}>{formatCacheSavingsUsd(saved)}</span>,
-    detail,
+  const unpriced = d.unpricedHits ?? 0
+  const callsText = `${num(d.quotaCallsAvoided)} upstream ${d.quotaCallsAvoided === 1 ? "call" : "calls"} avoided`
+  if (isSavingsUnavailable(saved, d.totalHits, unpriced)) {
+    return { label: "Estimated cache savings", value: <span className="text-[var(--muted)]">—</span>, detail: `Pricing unavailable · ${callsText}` }
   }
+  const origins = savingsOrigins(d.localSavingsUsd, d.upstreamSavingsUsd, saved)
+  const detail = `${callsText}${origins}${unpriced > 0 ? ` · ${num(unpriced)} unpriced` : ""} · estimate, not invoice reduction`
+  const val = (
+    <span className={saved > 0 ? "text-[var(--accent-seafoam)]" : undefined} title="Estimated upstream spend avoided from provider rates; not an actual invoice reduction">
+      {saved > 0 && <EstimatedMark />}<span>{formatCacheSavingsUsd(saved)}</span>
+    </span>
+  )
+  return { label: "Estimated cache savings", value: val, detail }
 }
 
 function liveStat(summary: UsageSummary): StatProps {

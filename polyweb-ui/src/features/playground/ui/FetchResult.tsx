@@ -12,6 +12,7 @@ import {
   formatVolatilityLabel,
   type ResponseCacheInfo,
 } from "@/shared/lib/cacheProvenance"
+import { EstimatedMark } from "@/shared/ui/EstimatedMark"
 import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { documentSizeText } from "../model/documentSize"
 import { extractSafeMetadataFacts, formatPlatformLabel, formatSlugLabel } from "../model/scrapecreatorsCatalog"
@@ -63,7 +64,11 @@ function cacheDetailRows(cache: ResponseCacheInfo): ReactNode[] {
     hasAge ? factRow("Age", <span className="text-[var(--text-strong)] tnum" title={cache.cachedAt}>{formatCacheAge(cache.ageSeconds, cache.cachedAt)}</span>) : null,
     cache.ttlRemainingSeconds !== undefined ? factRow("Expires in", <span className="text-[var(--text-strong)] tnum">{formatCacheDuration(cache.ttlRemainingSeconds)}</span>) : null,
     categoryRow(cache),
-    (cache.estimatedSavingsUsd ?? 0) > 0 ? factRow("Saved", <span className="text-[var(--accent-seafoam)] font-medium tnum">{formatCacheSavingsUsd(cache.estimatedSavingsUsd)}</span>) : null,
+    (cache.estimatedSavingsUsd ?? 0) > 0 ? factRow("Est. avoided", (
+      <span title="Estimated upstream spend avoided; not an actual invoice reduction" className="text-[var(--accent-seafoam)] font-medium tnum">
+        <EstimatedMark /><span>{formatCacheSavingsUsd(cache.estimatedSavingsUsd)}</span>
+      </span>
+    )) : null,
   ].filter(Boolean)
 }
 

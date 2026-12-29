@@ -38,11 +38,12 @@
 EXTENDS Naturals, Integers
 
 CONSTANTS
-    Polls,          \* Concurrent poll callers (e.g., {"p1", "p2"})
+    Polls,          \* Concurrent poll callers (e.g., {"p1", "p2", "p3"})
     Refreshes,      \* Concurrent refresh callers (e.g., {"rf1", "rf2"})
     POLL_INTERVAL,  \* RFC 8628 poll interval in ticks (e.g., 1)
     MAX_TIME,       \* Clock horizon (e.g., 2)
-    MAX_GEN         \* Token generation bound (e.g., 5)
+    MAX_GEN,        \* Token generation bound (e.g., 5)
+    LEASE_TICKS     \* _POLL_LEASE_SECONDS expressed in ticks (e.g., 1)
 
 VARIABLES
     now,                    \* Clock tick 0..MAX_TIME
@@ -58,6 +59,11 @@ VARIABLES
     initiatorPermitted,     \* TRUE while initiator holds manage permission
     \* --- Concurrent poll workers ---
     pollPhase,              \* [Polls -> {"idle","polling_vendor","got_tokens","got_expired","done"}]
+    \* --- Poll lease stored with the pacing row (credential_oauth.py:182-214) ---
+    leaseOwner,             \* "none", or the poll whose lease_id the row carries
+    leaseUntil,             \* tick the recorded lease_until falls on
+    leaseLapsed,            \* TRUE after a lease lapses in the current flow
+    pollSawLapse,           \* [Polls -> BOOLEAN]: lapse history observed at claim
     pollGen,                \* [Polls -> 0..MAX_GEN]
     \* --- Concurrent refresh workers ---
     rfPhase,                \* [Refreshes -> {"idle","calling_vendor","got_tokens","got_unpaired","done"}]
@@ -74,7 +80,8 @@ VARIABLES
 vars == <<now, grantStatus, tokenGen, accessExpiresAt, lastPollAt, vendorCodeConsumed,
           initiatorPermitted, pollPhase, pollGen, rfPhase, rfGen,
           disconnectedByPoll, genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
-          expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+          expiredTokenServed, revokedInitiatorConn, approvedFlowKilled,
+          leaseOwner, leaseUntil, leaseLapsed, pollSawLapse>>
 
 Statuses == {"disconnected", "pending", "connected", "refresh_failed"}
 
@@ -97,6 +104,10 @@ TypeOK ==
     /\ expiredTokenServed \in BOOLEAN
     /\ revokedInitiatorConn \in BOOLEAN
     /\ approvedFlowKilled \in BOOLEAN
+    /\ leaseOwner \in (Polls \union {"none"})
+    /\ leaseUntil \in 0..(MAX_TIME + LEASE_TICKS)
+    /\ leaseLapsed \in BOOLEAN
+    /\ pollSawLapse \in [Polls -> BOOLEAN]
 
 Init ==
     /\ now = 0
@@ -117,6 +128,10 @@ Init ==
     /\ expiredTokenServed = FALSE
     /\ revokedInitiatorConn = FALSE
     /\ approvedFlowKilled = FALSE
+    /\ leaseOwner = "none"
+    /\ leaseUntil = 0
+    /\ leaseLapsed = FALSE
+    /\ pollSawLapse = [p \in Polls |-> FALSE]
 
 \* ---------------------------------------------------------------------------
 \* Device Flow Actions
@@ -135,19 +150,41 @@ StartFlow ==
     /\ lastPollAt' = -1
     /\ vendorCodeConsumed' = FALSE
     /\ disconnectedByPoll' = FALSE
+    /\ leaseOwner' = "none"
+    /\ leaseUntil' = 0
+    /\ leaseLapsed' = FALSE
+    /\ pollSawLapse' = [q \in Polls |-> FALSE]
     /\ UNCHANGED <<now, initiatorPermitted, pollPhase, pollGen, rfPhase, rfGen,
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
                    expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
 
-\* CredentialOAuthService._claim_poll (credential_oauth.py:451-474)
-\* Enforces poll interval via RuntimeSettingRow, then releases transaction before vendor HTTP I/O.
+\* CredentialOAuthService._claim_poll
+\* Enforces poll interval via RuntimeSettingRow and takes the flow's poll lease,
+\* then releases the transaction before vendor HTTP I/O. A poll whose lease is
+\* live is still at the vendor (its lease outlasts _POLL_VENDOR_DEADLINE_SECONDS,
+\* though the holder may still be completing after that deadline); while it
+\* holds the device code no other poll may claim the flow (POLYWEBMCP-76).
+\* The lease lives in the row, not in the holder's phase: it is taken for
+\* LEASE_TICKS of wall-clock time and lapses on its own once the clock passes
+\* leaseUntil, whatever phase its holder is still in. A holder can therefore be
+\* mid-flight -- even holding tokens -- with no lease left (POLYWEBMCP-76).
+LeaseLive == leaseOwner # "none" /\ now < leaseUntil
+
 ClaimPoll(p) ==
+    /\ now < MAX_TIME
     /\ pollPhase[p] = "idle"
     /\ grantStatus = "pending"
     /\ (lastPollAt = -1 \/ now >= lastPollAt + POLL_INTERVAL)
+    /\ ~LeaseLive
     /\ lastPollAt' = now
     /\ pollGen' = [pollGen EXCEPT ![p] = tokenGen]
     /\ pollPhase' = [pollPhase EXCEPT ![p] = "polling_vendor"]
+    /\ leaseOwner' = p
+    /\ leaseUntil' = now + LEASE_TICKS
+    \* Every orderly exit clears the row's lease, so finding one still recorded
+    \* means it lapsed under a holder that may yet redeem the device code.
+    /\ leaseLapsed' = (leaseLapsed \/ leaseOwner # "none")
+    /\ pollSawLapse' = [pollSawLapse EXCEPT ![p] = leaseLapsed']
     /\ UNCHANGED <<now, grantStatus, tokenGen, accessExpiresAt, vendorCodeConsumed,
                    initiatorPermitted, rfPhase, rfGen, disconnectedByPoll,
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
@@ -160,6 +197,7 @@ VendorApprovePoll(p) ==
     /\ ~vendorCodeConsumed
     /\ vendorCodeConsumed' = TRUE
     /\ pollPhase' = [pollPhase EXCEPT ![p] = "got_tokens"]
+    /\ UNCHANGED <<leaseOwner, leaseUntil, leaseLapsed, pollSawLapse>>
     /\ UNCHANGED <<now, grantStatus, tokenGen, accessExpiresAt, lastPollAt,
                    initiatorPermitted, pollGen, rfPhase, rfGen, disconnectedByPoll,
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
@@ -171,17 +209,38 @@ VendorRejectConsumedPoll(p) ==
     /\ pollPhase[p] = "polling_vendor"
     /\ vendorCodeConsumed
     /\ pollPhase' = [pollPhase EXCEPT ![p] = "got_expired"]
+    /\ UNCHANGED <<leaseOwner, leaseUntil, leaseLapsed, pollSawLapse>>
     /\ UNCHANGED <<now, grantStatus, tokenGen, accessExpiresAt, lastPollAt, vendorCodeConsumed,
                    initiatorPermitted, pollGen, rfPhase, rfGen, disconnectedByPoll,
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
                    expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+\* Pending, slow-down and transient vendor outcomes all release the lease if
+\* still owned. Pacing backoff arithmetic is outside the model.
+PollRelease(p) ==
+    /\ pollPhase[p] = "polling_vendor"
+    /\ pollPhase' = [pollPhase EXCEPT ![p] = "done"]
+    /\ leaseOwner' = IF leaseOwner = p THEN "none" ELSE leaseOwner
+    /\ leaseUntil' = IF leaseOwner = p THEN 0 ELSE leaseUntil
+    /\ UNCHANGED <<now, grantStatus, tokenGen, accessExpiresAt, lastPollAt,
+                   vendorCodeConsumed, initiatorPermitted, pollGen, rfPhase, rfGen,
+                   disconnectedByPoll, genRegressed, resurrectedDisconnected,
+                   resurrectedRefreshFail, expiredTokenServed, revokedInitiatorConn,
+                   approvedFlowKilled, leaseLapsed, pollSawLapse>>
 
 \* CredentialOAuthService._end_flow (credential_oauth.py:347, 603-636; oauth_grants.py:404-447)
 \* Disconnects the grant if token_generation still matches pollGen[p].
 PollEndFlow(p) ==
     /\ pollPhase[p] = "got_expired"
     /\ tokenGen < MAX_GEN
-    /\ IF grantStatus # "disconnected" /\ tokenGen = pollGen[p]
+    \* credential_oauth.py: invalid_grant only says the single-use code is gone,
+    \* never who spent it. The vendor answers polls in its own order, so the
+    \* refused poll may be the original holder whose lease was reclaimed by the
+    \* poll now holding tokens. End the flow only when no lapse was observed
+    \* at claim and this poll still owns its lease (_end_flow require_lease).
+    /\ IF /\ ~pollSawLapse[p]
+          /\ leaseOwner = p
+          /\ grantStatus # "disconnected" /\ tokenGen = pollGen[p]
        THEN /\ grantStatus' = "disconnected"
             /\ tokenGen' = tokenGen + 1
             /\ disconnectedByPoll' = TRUE
@@ -189,6 +248,11 @@ PollEndFlow(p) ==
             /\ tokenGen' = tokenGen
             /\ disconnectedByPoll' = disconnectedByPoll
     /\ pollPhase' = [pollPhase EXCEPT ![p] = "done"]
+    \* _end_flow / _release_poll drop the lease only when it is still ours.
+    /\ leaseOwner' = IF leaseOwner = p THEN "none" ELSE leaseOwner
+    /\ leaseUntil' = IF leaseOwner = p THEN 0 ELSE leaseUntil
+    /\ pollSawLapse' = [pollSawLapse EXCEPT ![p] = FALSE]
+    /\ UNCHANGED leaseLapsed
     /\ UNCHANGED <<now, accessExpiresAt, lastPollAt, vendorCodeConsumed,
                    initiatorPermitted, pollGen, rfPhase, rfGen,
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
@@ -226,6 +290,10 @@ PollComplete(p) ==
                         THEN TRUE
                         ELSE approvedFlowKilled
     /\ pollPhase' = [pollPhase EXCEPT ![p] = "done"]
+    /\ leaseOwner' = IF leaseOwner = p THEN "none" ELSE leaseOwner
+    /\ leaseUntil' = IF leaseOwner = p THEN 0 ELSE leaseUntil
+    /\ pollSawLapse' = [pollSawLapse EXCEPT ![p] = FALSE]
+    /\ UNCHANGED leaseLapsed
     /\ UNCHANGED <<now, lastPollAt, vendorCodeConsumed, initiatorPermitted, pollGen,
                    rfPhase, rfGen, disconnectedByPoll, genRegressed, resurrectedDisconnected,
                    resurrectedRefreshFail, expiredTokenServed, revokedInitiatorConn>>
@@ -241,6 +309,7 @@ RevokeInitiatorPermission ==
             /\ tokenGen' = tokenGen + 1
        ELSE /\ grantStatus' = grantStatus
             /\ tokenGen' = tokenGen
+    /\ UNCHANGED <<leaseOwner, leaseUntil, leaseLapsed, pollSawLapse>>
     /\ UNCHANGED <<now, accessExpiresAt, lastPollAt, vendorCodeConsumed,
                    pollPhase, pollGen, rfPhase, rfGen, disconnectedByPoll,
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
@@ -256,6 +325,7 @@ RefreshRead(rf) ==
     /\ grantStatus = "connected"
     /\ rfGen' = [rfGen EXCEPT ![rf] = tokenGen]
     /\ rfPhase' = [rfPhase EXCEPT ![rf] = "calling_vendor"]
+    /\ UNCHANGED <<leaseOwner, leaseUntil, leaseLapsed, pollSawLapse>>
     /\ UNCHANGED <<now, grantStatus, tokenGen, accessExpiresAt, lastPollAt, vendorCodeConsumed,
                    initiatorPermitted, pollPhase, pollGen, disconnectedByPoll,
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
@@ -265,6 +335,7 @@ RefreshRead(rf) ==
 RefreshVendorSuccess(rf) ==
     /\ rfPhase[rf] = "calling_vendor"
     /\ rfPhase' = [rfPhase EXCEPT ![rf] = "got_tokens"]
+    /\ UNCHANGED <<leaseOwner, leaseUntil, leaseLapsed, pollSawLapse>>
     /\ UNCHANGED <<now, grantStatus, tokenGen, accessExpiresAt, lastPollAt, vendorCodeConsumed,
                    initiatorPermitted, pollPhase, pollGen, rfGen, disconnectedByPoll,
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
@@ -275,6 +346,7 @@ RefreshVendorSuccess(rf) ==
 RefreshVendorInvalidGrant(rf) ==
     /\ rfPhase[rf] = "calling_vendor"
     /\ rfPhase' = [rfPhase EXCEPT ![rf] = "got_unpaired"]
+    /\ UNCHANGED <<leaseOwner, leaseUntil, leaseLapsed, pollSawLapse>>
     /\ UNCHANGED <<now, grantStatus, tokenGen, accessExpiresAt, lastPollAt, vendorCodeConsumed,
                    initiatorPermitted, pollPhase, pollGen, rfGen, disconnectedByPoll,
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
@@ -295,6 +367,7 @@ RefreshMarkFailed(rf) ==
        ELSE /\ grantStatus' = grantStatus
             /\ tokenGen' = tokenGen
     /\ rfPhase' = [rfPhase EXCEPT ![rf] = "done"]
+    /\ UNCHANGED <<leaseOwner, leaseUntil, leaseLapsed, pollSawLapse>>
     /\ UNCHANGED <<now, accessExpiresAt, lastPollAt, vendorCodeConsumed,
                    initiatorPermitted, pollPhase, pollGen, rfGen, disconnectedByPoll,
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
@@ -321,6 +394,7 @@ RefreshStoreTokens(rf) ==
             /\ tokenGen' = tokenGen
             /\ accessExpiresAt' = accessExpiresAt
     /\ rfPhase' = [rfPhase EXCEPT ![rf] = "done"]
+    /\ UNCHANGED <<leaseOwner, leaseUntil, leaseLapsed, pollSawLapse>>
     /\ UNCHANGED <<now, lastPollAt, vendorCodeConsumed, initiatorPermitted,
                    pollPhase, pollGen, rfGen, disconnectedByPoll, genRegressed,
                    resurrectedDisconnected, expiredTokenServed, revokedInitiatorConn,
@@ -333,8 +407,24 @@ Disconnect ==
     /\ tokenGen < MAX_GEN
     /\ grantStatus' = "disconnected"
     /\ tokenGen' = tokenGen + 1
+    /\ UNCHANGED <<leaseOwner, leaseUntil, leaseLapsed, pollSawLapse>>
     /\ UNCHANGED <<now, accessExpiresAt, lastPollAt, vendorCodeConsumed,
                    initiatorPermitted, pollPhase, pollGen, rfPhase, rfGen, disconnectedByPoll,
+                   genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
+                   expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
+
+\* Flow expiry is terminal only after any live poll lease has ended.
+ExpireFlow ==
+    /\ grantStatus = "pending"
+    /\ now = MAX_TIME
+    /\ ~LeaseLive
+    /\ tokenGen < MAX_GEN
+    /\ grantStatus' = "disconnected"
+    /\ tokenGen' = tokenGen + 1
+    /\ disconnectedByPoll' = (disconnectedByPoll \/ LeaseLive)
+    /\ UNCHANGED <<leaseOwner, leaseUntil, leaseLapsed, pollSawLapse>>
+    /\ UNCHANGED <<now, accessExpiresAt, lastPollAt, vendorCodeConsumed,
+                   initiatorPermitted, pollPhase, pollGen, rfPhase, rfGen,
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
                    expiredTokenServed, revokedInitiatorConn, approvedFlowKilled>>
 
@@ -349,6 +439,7 @@ LoadMaterialCheck ==
 TickClock ==
     /\ now < MAX_TIME
     /\ now' = now + 1
+    /\ UNCHANGED <<leaseOwner, leaseUntil, leaseLapsed, pollSawLapse>>
     /\ UNCHANGED <<grantStatus, tokenGen, accessExpiresAt, lastPollAt, vendorCodeConsumed,
                    initiatorPermitted, pollPhase, pollGen, rfPhase, rfGen, disconnectedByPoll,
                    genRegressed, resurrectedDisconnected, resurrectedRefreshFail,
@@ -366,6 +457,7 @@ Next ==
     \/ \E p \in Polls : ClaimPoll(p)
     \/ \E p \in Polls : VendorApprovePoll(p)
     \/ \E p \in Polls : VendorRejectConsumedPoll(p)
+    \/ \E p \in Polls : PollRelease(p)
     \/ \E p \in Polls : PollEndFlow(p)
     \/ \E p \in Polls : PollComplete(p)
     \/ RevokeInitiatorPermission
@@ -375,6 +467,7 @@ Next ==
     \/ \E rf \in Refreshes : RefreshMarkFailed(rf)
     \/ \E rf \in Refreshes : RefreshStoreTokens(rf)
     \/ Disconnect
+    \/ ExpireFlow
     \/ LoadMaterialCheck
     \/ TickClock
     \/ Done
@@ -407,7 +500,7 @@ RevokedInitiatorCannotConnect ==
 RefreshFailedNeverResurrected ==
     ~resurrectedRefreshFail
 
-\* INV-6 (REAL BUG FOUND in credential_oauth.py:318-350, 451-474, 603-636!):
+\* INV-6 (FIXED RACE FOUND in credential_oauth.py:318-350, 451-474, 603-636!):
 \* A user-approved device flow whose vendor token exchange succeeded must not be
 \* disconnected and have its fresh tokens revoked by a concurrent poll racing on the
 \* same single-use RFC 8628 device code.

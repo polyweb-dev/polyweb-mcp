@@ -16,12 +16,14 @@ const METRICS = {
 describe("CacheSavingsHeadline", () => {
   afterEach(() => vi.clearAllMocks())
 
-  it("shows 30-day cache savings with the calls avoided", async () => {
-    api.getProjectCacheMetrics.mockResolvedValue(METRICS)
+  it("shows 30-day estimated avoided spend with the calls avoided and invoice disclaimer", async () => {
+    api.getProjectCacheMetrics.mockResolvedValue({ ...METRICS, unpricedHits: 2 })
     render(<MemoryRouter><CacheSavingsHeadline accountId="a" projectId="p1" enabled canViewUsage /></MemoryRouter>)
-    const headline = await screen.findByRole("region", { name: "Savings" })
-    expect(headline).toHaveTextContent("The cache saved this project $1.25 in the last 30 days")
+    const headline = await screen.findByRole("region", { name: "Estimated savings" })
+    expect(headline).toHaveTextContent("Estimated ~$1.25 in avoided provider spend over the last 30 days")
     expect(headline).toHaveTextContent("4 provider calls avoided")
+    expect(headline).toHaveTextContent("2 unpriced")
+    expect(headline).toHaveTextContent("Not an invoice reduction")
     expect(api.getProjectCacheMetrics).toHaveBeenCalledWith("p1", "30d", expect.anything())
     expect(screen.getByRole("link", { name: "See cache details" })).toHaveAttribute("href", "/p/p1/usage?window=30d#usage-cache")
   })
@@ -29,7 +31,7 @@ describe("CacheSavingsHeadline", () => {
   it("says call, not calls, when one call was avoided", async () => {
     api.getProjectCacheMetrics.mockResolvedValue({ ...METRICS, quotaCallsAvoided: 1 })
     render(<MemoryRouter><CacheSavingsHeadline accountId="a" projectId="p1" enabled canViewUsage /></MemoryRouter>)
-    expect(await screen.findByRole("region", { name: "Savings" })).toHaveTextContent("1 provider call avoided")
+    expect(await screen.findByRole("region", { name: "Estimated savings" })).toHaveTextContent("1 provider call avoided")
   })
 
   it("stays hidden with nothing saved or without permission", async () => {
@@ -38,7 +40,7 @@ describe("CacheSavingsHeadline", () => {
     const { unmount } = render(<MemoryRouter><CacheSavingsHeadline accountId="a" projectId="p1" enabled canViewUsage /></MemoryRouter>)
     // Settle the load inside act, so the ready state has rendered before the absence check.
     await act(async () => metrics.resolve({ ...METRICS, estimatedSavingsUsd: 0 }))
-    expect(screen.queryByRole("region", { name: "Savings" })).toBeNull()
+    expect(screen.queryByRole("region", { name: "Estimated savings" })).toBeNull()
     unmount()
     render(<MemoryRouter><CacheSavingsHeadline accountId="a" projectId="p1" enabled={false} canViewUsage /></MemoryRouter>)
     expect(api.getProjectCacheMetrics).toHaveBeenCalledTimes(1)

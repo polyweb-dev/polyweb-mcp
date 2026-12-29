@@ -2,10 +2,10 @@ import { useState, type ReactNode } from "react"
 import { cn } from "cn"
 import { formatPercent } from "@/domains/cache"
 import { EmptyState } from "@/shared/ui/EmptyState"
-import { bucketLabel, formatMetric, USAGE_METRIC_LABELS, USAGE_METRIC_TONES, type TimelinePoint, type UsageMetric } from "../model/usageDashboard"
+import { bucketLabel, formatMetric, isSavingsUnavailable, USAGE_METRIC_LABELS, USAGE_METRIC_TONES, type TimelinePoint, type UsageMetric } from "../model/usageDashboard"
 
 const SERIES: Readonly<Record<UsageMetric, readonly [string, string | null]>> = {
-  cost: ["Spent", "Saved by cache"], calls: ["Live", "Cached"], credits: ["Credits", null],
+  cost: ["Spent", "Est. avoided by cache"], calls: ["Live", "Cached"], credits: ["Credits", null],
 }
 const CACHED_TONE = "var(--accent-seafoam)"
 
@@ -20,13 +20,21 @@ function niceAxisMax(raw: number, metric: UsageMetric): number {
   return raw <= 4 ? 4 : Math.ceil(raw / step) * step
 }
 
+function costCacheReadout(p: TimelinePoint): string {
+  const unpriced = p.unpricedHits ?? 0
+  if (isSavingsUnavailable(p.cached, p.hits ?? 0, unpriced)) {
+    return `pricing unavailable (${unpriced} unpriced ${unpriced === 1 ? "hit" : "hits"})`
+  }
+  return `${formatMetric(p.cached, "cost")} est. avoided by cache${unpriced > 0 ? ` (${unpriced} unpriced)` : ""}`
+}
+
 /** The figures of one column; without cache figures it names only the paid side. */
 function pointReadout(p: TimelinePoint, metric: UsageMetric, hourly: boolean, withCache: boolean): string {
   const label = bucketLabel(p.bucketStart, hourly)
   if (metric === "credits") return `${label}: ${formatMetric(p.paid, metric)} credits`
   const paid = `${label}: ${formatMetric(p.paid, metric)} ${metric === "cost" ? "spent" : "live"}`
   if (!withCache) return paid
-  if (metric === "cost") return `${paid}, ${formatMetric(p.cached, metric)} saved by cache`
+  if (metric === "cost") return `${paid}, ${costCacheReadout(p)}`
   const total = p.paid + p.cached
   return `${paid}, ${formatMetric(p.cached, metric)} cached (${formatPercent(total > 0 ? p.cached / total : 0)} cached)`
 }
@@ -79,6 +87,8 @@ function renderLegend(metric: UsageMetric, withCache: boolean): ReactNode {
   )
 }
 
+const hasCostHits = (points: readonly TimelinePoint[], metric: UsageMetric, withCache: boolean): boolean => metric === "cost" && withCache && points.some((p) => (p.hits ?? 0) > 0)
+
 /**
  * Hourly (24h) or daily stacked columns: the metric paid upstream, with what
  * the cache served on top. Without cache figures (`withCache` false) the
@@ -89,7 +99,7 @@ export function UsageTimelineChart({ points, metric, hourly, withCache }: { poin
   const [pinned, setPinned] = useState<number | null>(null)
   const active = hovered ?? pinned
   const maxTotal = points.reduce((max, p) => Math.max(max, p.paid + p.cached), 0)
-  const hasActivity = maxTotal > 0
+  const hasActivity = maxTotal > 0 || hasCostHits(points, metric, withCache)
   const axisMax = niceAxisMax(maxTotal, metric)
   const activePoint = active !== null ? (points[active] ?? null) : null
   const chart: ChartState = { axisMax, metric, hourly, withCache, active, pinned, onPin: (i) => setPinned((prev) => (prev === i ? null : i)) }

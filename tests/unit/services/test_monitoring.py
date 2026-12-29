@@ -660,3 +660,50 @@ def test_parallel_observed_402_expires_at_reset_instant() -> None:
     for ts in (at_reset, after):
         assert is_hard_quota_exhausted("parallel", snap, now=ts) is False
         assert is_observed_402_exhaustion("parallel", snap, now=ts) is False
+
+
+def test_failed_attempt_cost_reconciles_billability_and_charged_documents() -> None:
+    """failed_attempt_cost prices explicit USD and charged_document credits, ignoring unbilled."""
+    from polyweb.infrastructure.resilience import ProviderOperationError
+    from polyweb.models.contracts import CostSource, ProviderError
+    from polyweb.services.monitoring import failed_attempt_cost
+
+    def _op(
+        provider: str = "tavily",
+        code: str = "fetch_failed",
+        status: int | None = None,
+        **details: object,
+    ) -> Exception:
+        return ProviderOperationError(
+            ProviderError(
+                provider=provider, code=code, message="err", status_code=status, details=details
+            )
+        )
+
+    assert failed_attempt_cost(_op(code="rate_limited", status=429)) == (False, None)
+    b1, c1 = failed_attempt_cost(_op(actual_usd="0.004"))
+    assert (
+        b1 is True
+        and c1 is not None
+        and c1.usd == Decimal("0.004")
+        and c1.source is CostSource.REPORTED
+    )
+    b2, c2 = failed_attempt_cost(_op(cost_usd="0.005"))
+    assert (
+        b2 is True
+        and c2 is not None
+        and c2.usd == Decimal("0.005")
+        and c2.source is CostSource.ESTIMATED
+    )
+    b3, c3 = failed_attempt_cost(
+        _op("tavily", charged_document=True, native_credits="1"), operation=UsageOperation.SEARCH
+    )
+    assert b3 is True and c3 is not None and c3.usd == Decimal("0.008")
+    b4, c4 = failed_attempt_cost(
+        _op("exa", charged_document=True, native_credits="0.005"), operation=UsageOperation.SEARCH
+    )
+    assert b4 is True and c4 is not None and c4.usd == Decimal("0.005")
+    assert failed_attempt_cost(
+        _op("tavily", charged_document=True, native_credits=True), operation=UsageOperation.SEARCH
+    ) == (True, None)
+    assert failed_attempt_cost(_op(charged_document=True)) == (True, None)

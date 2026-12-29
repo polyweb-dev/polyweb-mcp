@@ -667,6 +667,13 @@ async def test_m1_corrupt_rows_fallback_without_bumping_and_soft_coercion(
         assert s2 is not None and s2.estimated_unit_cost_usd == Decimal("0")
         assert s3 is not None and s3.category is CacheVolatilityTier.EVERGREEN
         assert s3.estimated_unit_cost_usd == Decimal("0")
+        unp = fx.exact("unpriced-1").model_copy(update={"estimated_unit_cost_usd": None})
+        assert (await store.put_exact(unp)).written is True
+        got_unp = await store.get_exact_by_key(cache_key="unpriced-1", now=BASE_NOW)
+        assert got_unp is not None and got_unp.estimated_unit_cost_usd is None
+        assert fx.sql_all(
+            "SELECT estimated_unit_cost_usd FROM exact_search_cache WHERE cache_key='unpriced-1'"
+        ) == [("unavailable",)]
 
 
 @pytest.mark.parametrize("bad_scopes", ["account:1", b"account:1", bytearray(b"account:1")])

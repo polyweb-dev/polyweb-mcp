@@ -43,6 +43,19 @@ _DISPLAY_UNITS = {
 }
 
 
+def _explicit_event_cost(
+    event: UsageEvent, auth_mode: AuthMode, *, positive_only: bool = False
+) -> UsageCost | None:
+    if auth_mode is not AuthMode.KEYED or event.cost_usd is None or not event.cost_usd.is_finite():
+        return None
+    if event.cost_usd <= 0 if positive_only else event.cost_usd < 0:
+        return None
+    source = event.cost_source or (
+        CostSource.ESTIMATED if _is_estimated(event.metadata) else CostSource.REPORTED
+    )
+    return UsageCost(usd=event.cost_usd, source=source)
+
+
 def usage_cost(
     event: UsageEvent,
     *,
@@ -58,7 +71,7 @@ def usage_cost(
     """
 
     if event.status is UsageStatus.FAILURE and event.units == 0:
-        return None
+        return _explicit_event_cost(event, auth_mode, positive_only=True)
     if event.unit_kind is UnitKind.USD:
         return UsageCost(
             usd=event.units,
@@ -86,7 +99,7 @@ def usage_cost(
             and _is_priced_credit_zero(event, auth_mode)
         ):
             return UsageCost(usd=Decimal("0"), source=CostSource.ESTIMATED)
-        return None
+        return _explicit_event_cost(event, auth_mode)
     return UsageCost(usd=event.units * price, source=CostSource.ESTIMATED)
 
 
