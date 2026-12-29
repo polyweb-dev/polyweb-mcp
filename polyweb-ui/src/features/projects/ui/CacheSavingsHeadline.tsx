@@ -7,19 +7,10 @@ import { useScopedResource } from "@/shared/lib/useScopedResource"
 
 
 /**
- * "Polyweb saved you $X" on the project overview: spend the cache avoided in
- * the last 30 days, as the cache metrics report it, with the provider calls
- * it avoided. Only cache savings count, so the figure is never a guess about
- * free providers or fallbacks. Hidden until there is something saved.
+ * Estimated avoided spend headline on the project overview: spend the cache
+ * avoided in the last 30 days, as the cache metrics report it, with the provider
+ * calls it avoided (estimate, not an invoice reduction). Hidden until positive.
  */
-function headlineFacts(calls: number, unpriced: number, speedup: number | null): string[] {
-  return [
-    calls > 0 ? `${calls.toLocaleString("en-US")} provider ${calls === 1 ? "call" : "calls"} avoided` : null,
-    unpriced > 0 ? `${unpriced.toLocaleString("en-US")} unpriced` : null,
-    speedup !== null && speedup > 1 ? `cached answers ${speedup.toFixed(1)}× faster` : null,
-  ].filter((fact): fact is string => fact !== null)
-}
-
 export function CacheSavingsHeadline({ accountId, projectId, enabled, canViewUsage }: {
   accountId: string
   projectId: string
@@ -39,9 +30,7 @@ export function CacheSavingsHeadline({ accountId, projectId, enabled, canViewUsa
         <Sparkles aria-hidden="true" className="size-4 text-[var(--accent-seafoam)]" />
         <span>
           Estimated{" "}
-          <strong className="font-semibold text-[var(--accent-seafoam)]" title="Estimated upstream spend avoided from provider rates; not an actual invoice reduction">
-            <span aria-hidden="true">~</span><span>{formatCacheSavingsUsd(estimatedSavingsUsd)}</span>
-          </strong>
+          <strong className="font-semibold text-[var(--accent-seafoam)]" title="Estimated upstream spend avoided from provider rates; not an actual invoice reduction"><span aria-hidden="true">~</span><span>{formatCacheSavingsUsd(estimatedSavingsUsd)}</span></strong>
           {" "}in avoided provider spend over the last 30 days
           {facts.length > 0 && <span className="text-[var(--muted)]"> · {facts.join(" · ")}</span>}
           <span className="text-[var(--muted)]"> · Not an invoice reduction</span>
@@ -51,3 +40,8 @@ export function CacheSavingsHeadline({ accountId, projectId, enabled, canViewUsa
     </section>
   )
 }
+
+const headlineFacts = (calls: number, unpriced: number, speedup: number | null): string[] => [
+  calls > 0 ? `${calls.toLocaleString("en-US")} provider ${calls === 1 ? "call" : "calls"} avoided` : null,
+  unpriced > 0 ? `${unpriced.toLocaleString("en-US")} unpriced` : null, speedup !== null && speedup > 1 ? `cached answers ${speedup.toFixed(1)}× faster` : null,
+].filter((fact): fact is string => fact !== null)

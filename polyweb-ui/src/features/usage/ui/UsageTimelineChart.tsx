@@ -87,6 +87,8 @@ function renderLegend(metric: UsageMetric, withCache: boolean): ReactNode {
   )
 }
 
+const hasCostHits = (points: readonly TimelinePoint[], metric: UsageMetric, withCache: boolean): boolean => metric === "cost" && withCache && points.some((p) => (p.hits ?? 0) > 0)
+
 /**
  * Hourly (24h) or daily stacked columns: the metric paid upstream, with what
  * the cache served on top. Without cache figures (`withCache` false) the
@@ -97,7 +99,7 @@ export function UsageTimelineChart({ points, metric, hourly, withCache }: { poin
   const [pinned, setPinned] = useState<number | null>(null)
   const active = hovered ?? pinned
   const maxTotal = points.reduce((max, p) => Math.max(max, p.paid + p.cached), 0)
-  const hasActivity = maxTotal > 0 || (withCache && points.some((p) => (p.hits ?? 0) > 0))
+  const hasActivity = maxTotal > 0 || hasCostHits(points, metric, withCache)
   const axisMax = niceAxisMax(maxTotal, metric)
   const activePoint = active !== null ? (points[active] ?? null) : null
   const chart: ChartState = { axisMax, metric, hourly, withCache, active, pinned, onPin: (i) => setPinned((prev) => (prev === i ? null : i)) }

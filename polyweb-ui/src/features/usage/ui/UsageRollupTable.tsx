@@ -25,11 +25,9 @@ function renderSavingsCell(cache: NonNullable<UsageRollupRow["cache"]>) {
   if (isSavingsUnavailable(cache.savedUsd, cache.hits, unpriced)) {
     return <td className={NUM} title={`Pricing unavailable for ${cache.hits} cache ${cache.hits === 1 ? "hit" : "hits"}`}><span className="text-[var(--muted)]">—</span></td>
   }
-  if (cache.savedUsd > 0) {
-    const note = unpriced > 0 ? ` (${unpriced} unpriced ${unpriced === 1 ? "hit" : "hits"} excluded)` : ""
-    return <td className={`${NUM} text-[var(--accent-seafoam)]`} title={`Estimated upstream spend avoided, not an actual invoice reduction${note}`}><EstimatedMark />{formatCacheSavingsUsd(cache.savedUsd)}</td>
-  }
-  if (cache.hits > 0) return <td className={NUM} title="Genuinely free cache hits ($0.00 avoided)">{formatCacheSavingsUsd(0)}</td>
+  const note = unpriced > 0 ? ` (${unpriced} unpriced ${unpriced === 1 ? "hit" : "hits"} excluded)` : ""
+  if (cache.savedUsd > 0) return <td className={`${NUM} text-[var(--accent-seafoam)]`} title={`Estimated upstream spend avoided, not an actual invoice reduction${note}`}><EstimatedMark />{formatCacheSavingsUsd(cache.savedUsd)}</td>
+  if (cache.hits > 0) return <td className={NUM} title={`No estimated spend avoided ($0.00)${note}`}>{formatCacheSavingsUsd(0)}</td>
   return <td className={NUM}><span className="text-[var(--muted)]">—</span></td>
 }
 

@@ -205,37 +205,53 @@ describe("ProjectUsagePage", () => {
     expect(stat("Cache speed")).toHaveTextContent("<1 ms hit vs 37 ms live")
     unmount()
 
-    // All-unpriced window: KPI, Spend mix bar, Timeline readout, and Day rollup all show pricing unavailable.
-    stubDashboard(() => ok(metricsPayload({
-      total_hits: 3, quota_calls_avoided: 3, estimated_savings_usd: "0", unpriced_hits: 3,
-      timeline: [{ bucket_start: "2026-12-13T00:00:00Z", exact_hits: 3, semantic_hits: 0, bm25_hits: 0, hybrid_hits: 0, url_hits: 0, misses: 1, bypasses: 0, hit_rate: 0.75, savings_usd: "0", unpriced_hits: 3 }],
-    })))
+    // All-unpriced window: KPI, Spend mix bar, Timeline readout, Day rollup, and zero-credit Credits empty state.
+    stubDashboard(
+      () => ok(metricsPayload({
+        total_hits: 3, quota_calls_avoided: 3, estimated_savings_usd: "0", unpriced_hits: 3,
+        timeline: [{ bucket_start: "2026-12-13T00:00:00Z", exact_hits: 3, semantic_hits: 0, bm25_hits: 0, hybrid_hits: 0, url_hits: 0, misses: 1, bypasses: 0, hit_rate: 0.75, savings_usd: "0", unpriced_hits: 3 }],
+      })),
+      () => ok({
+        ...dashboardPayload(),
+        daily_buckets: [{ date: "2026-12-13", bucket_start: "2026-12-13T00:00:00Z", calls: 4, cost_usd: "0.02", provider_credits: "0" }],
+      }),
+    )
     const rAll = render(page(PROJECT_ALPHA_ID))
     await waitFor(() => expect(stat("Estimated cache savings")).toHaveTextContent("—Pricing unavailable · 3 upstream calls avoided"))
     expect(within(screen.getByRole("list", { name: "Spend" })).getAllByRole("listitem").map((i) => i.textContent)).toEqual([
       "Paid upstream$0.08", "Est. avoided by cache—Pricing unavailable",
     ])
     expect(screen.getByRole("button", { name: "Dec 13: $0.02 spent, pricing unavailable (3 unpriced hits)" })).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Credits" }))
+    expect(screen.getByText("No activity in this window")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Cost" }))
     await user.click(screen.getByRole("button", { name: "Day" }))
     const dec13 = within(screen.getByRole("table", { name: "Usage breakdown" })).getByText("Dec 13").closest("tr")!
     expect(within(dec13).getByTitle("Pricing unavailable for 3 cache hits")).toHaveTextContent("—")
     rAll.unmount()
 
-    // Mixed priced + unpriced bucket alongside a genuinely free ($0.00) hit day.
+    // Mixed priced+unpriced, mixed $0+unpriced, and $0-avoided hit days.
     stubDashboard(() => ok(metricsPayload({
-      total_hits: 5, quota_calls_avoided: 5, estimated_savings_usd: "0.04", unpriced_hits: 1,
+      total_hits: 7, quota_calls_avoided: 7, estimated_savings_usd: "0.04", unpriced_hits: 2,
       timeline: [
+        { bucket_start: "2026-12-11T00:00:00Z", exact_hits: 2, semantic_hits: 0, bm25_hits: 0, hybrid_hits: 0, url_hits: 0, misses: 0, bypasses: 0, hit_rate: 1, savings_usd: "0", unpriced_hits: 1 },
         { bucket_start: "2026-12-12T00:00:00Z", exact_hits: 2, semantic_hits: 0, bm25_hits: 0, hybrid_hits: 0, url_hits: 0, misses: 0, bypasses: 0, hit_rate: 1, savings_usd: "0", unpriced_hits: 0 },
         { bucket_start: "2026-12-13T00:00:00Z", exact_hits: 3, semantic_hits: 0, bm25_hits: 0, hybrid_hits: 0, url_hits: 0, misses: 1, bypasses: 0, hit_rate: 0.75, savings_usd: "0.04", unpriced_hits: 1 },
       ],
     })))
     render(page(PROJECT_ALPHA_ID))
-    await waitFor(() => expect(stat("Estimated cache savings")).toHaveTextContent("1 unpriced"))
+    await waitFor(() => expect(stat("Estimated cache savings")).toHaveTextContent("2 unpriced"))
     expect(screen.getByRole("button", { name: "Dec 13: $0.02 spent, $0.04 est. avoided by cache (1 unpriced)" })).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Day" }))
     const table = screen.getByRole("table", { name: "Usage breakdown" })
     expect(within(within(table).getByText("Dec 13").closest("tr")!).getByTitle(/1 unpriced hit excluded/)).toHaveTextContent("Estimated ~$0.04")
-    expect(within(within(table).getByText("Dec 12").closest("tr")!).getByTitle(/Genuinely free cache hits/)).toHaveTextContent("$0.00")
+    const dec12Cell = within(within(table).getByText("Dec 12").closest("tr")!).getByTitle("No estimated spend avoided ($0.00)")
+    expect(dec12Cell).toHaveTextContent("$0.00")
+    const dec11Cell = within(within(table).getByText("Dec 11").closest("tr")!).getByTitle(/1 unpriced hit excluded/)
+    expect(dec11Cell).toHaveTextContent("$0.00")
+    expect(dec11Cell.getAttribute("title")).toBe("No estimated spend avoided ($0.00) (1 unpriced hit excluded)")
+    expect(dec11Cell.getAttribute("title")).not.toMatch(/Genuinely free/i)
+    expect(dec12Cell.getAttribute("title")).not.toMatch(/Genuinely free/i)
   })
 
   it("breaks the window down by provider, operation, or day with cache columns per day", async () => {
