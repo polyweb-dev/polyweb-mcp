@@ -126,6 +126,7 @@ def build_execution_cache(
     secret_store: AsyncSecretStore | None = None,
     settings: Settings | None = None,
     sweep_interval_seconds: float | None = None,
+    limits: object = None,
 ) -> CacheService | None:
     """Open a sibling ``polyweb-cache.db`` ``CacheService``, failing open without CWD fallback."""
     if repository is None:
@@ -162,6 +163,7 @@ def build_execution_cache(
             semantic=semantic,
             sweep_interval_seconds=interval,
             sweep_policy=load_policy,
+            pricing_profile=getattr(limits, "pricing_profile", None),
         )
     except BaseException:
         store.executor.close()

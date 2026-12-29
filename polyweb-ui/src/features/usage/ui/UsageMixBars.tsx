@@ -2,15 +2,16 @@ import type { ReactNode } from "react"
 import { formatPercent, type CacheMetricsSnapshot } from "@/domains/cache"
 import type { UsageSummary } from "@/domains/usage"
 import { Section } from "@/shared/ui/Section"
-import { formatMetric, shareOf } from "../model/usageDashboard"
+import { formatMetric, isSavingsUnavailable, shareOf } from "../model/usageDashboard"
 import { CacheTierBreakdown } from "./CacheTierBreakdown"
 
-interface Segment { label: string; value: number; display: string; tone: string }
+interface Segment { label: string; value: number; display: string; tone: string; unpriced?: boolean }
 
 const tierSum = (d: CacheMetricsSnapshot, tiers: readonly string[]): number => tiers.reduce((sum, tier) => sum + (d.hitsByTier[tier] ?? 0), 0)
 
 function renderMix(title: string, segments: readonly Segment[]): ReactNode {
   const total = segments.reduce((sum, s) => sum + s.value, 0)
+  const hideShares = segments.some((s) => s.unpriced)
   return (
     <div className="space-y-2.5">
       <h4 className="text-[13px] font-medium text-[var(--text-strong)]">{title}</h4>
@@ -23,7 +24,7 @@ function renderMix(title: string, segments: readonly Segment[]): ReactNode {
             <span aria-hidden="true" className="size-2 rounded-[2px]" style={{ background: s.tone }} />
             <span className="text-[var(--muted)]">{s.label}</span>
             <span className="font-medium text-[var(--text-strong)]">{s.display}</span>
-            <span className="text-[var(--muted)]">{formatPercent(shareOf(s.value, total), 0)}</span>
+            {s.unpriced ? <span className="text-[var(--muted)]">Pricing unavailable</span> : !hideShares && <span className="text-[var(--muted)]">{formatPercent(shareOf(s.value, total), 0)}</span>}
           </li>
         ))}
       </ul>
@@ -40,15 +41,16 @@ export function UsageMixBars({ summary, cache }: { summary: UsageSummary; cache:
   const saved = cache.estimatedSavingsUsd
   const upstreamSaved = cache.upstreamSavingsUsd ?? 0
   const localSaved = cache.localSavingsUsd ?? Math.max(0, saved - upstreamSaved)
+  const unpriced = isSavingsUnavailable(saved, cache.totalHits, cache.unpricedHits ?? 0)
   const spend: Segment[] = upstreamSaved > 0
     ? [
         { label: "Paid upstream", value: summary.costUsd, display: formatMetric(summary.costUsd, "cost"), tone: "var(--signal-ink)" },
-        { label: "Local cache saved", value: localSaved, display: formatMetric(localSaved, "cost"), tone: "var(--accent-seafoam)" },
-        { label: "Upstream cache saved", value: upstreamSaved, display: formatMetric(upstreamSaved, "cost"), tone: "var(--accent-cyan)" },
+        { label: "Est. local cache avoided", value: localSaved, display: formatMetric(localSaved, "cost"), tone: "var(--accent-seafoam)" },
+        { label: "Est. upstream cache avoided", value: upstreamSaved, display: formatMetric(upstreamSaved, "cost"), tone: "var(--accent-cyan)" },
       ]
     : [
         { label: "Paid upstream", value: summary.costUsd, display: formatMetric(summary.costUsd, "cost"), tone: "var(--signal-ink)" },
-        { label: "Avoided by cache", value: saved, display: formatMetric(saved, "cost"), tone: "var(--accent-seafoam)" },
+        { label: "Est. avoided by cache", value: saved, display: unpriced ? "—" : formatMetric(saved, "cost"), tone: "var(--accent-seafoam)", unpriced },
       ]
   const exact = tierSum(cache, ["exact", "url"])
   const semantic = tierSum(cache, ["semantic", "hybrid", "bm25"])
@@ -62,7 +64,7 @@ export function UsageMixBars({ summary, cache }: { summary: UsageSummary; cache:
     { label: "Live upstream", value: summary.calls, display: summary.calls.toLocaleString("en-US"), tone: "var(--signal-ink)" },
   ]
   return (
-    <Section title="Spend and traffic" description="Paid calls against what the cache answered instead">
+    <Section title="Spend and traffic" description="Paid calls against estimated spend avoided by cache (not an invoice reduction)">
       <div className="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-12">
         <div className="fs-panel space-y-6 p-4 xl:col-span-8">
           {renderMix("Spend", spend)}

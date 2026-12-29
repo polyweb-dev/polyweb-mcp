@@ -70,6 +70,8 @@ class CacheScope(StrEnum):
 
 
 CACHE_SCOPE_CONSTRAINT_ORDER: Final[tuple[str, ...]] = tuple(scope.value for scope in CacheScope)
+UNAVAILABLE_COST_TEXT: Final[str] = "unavailable"
+_EST_NOTE: Final[str] = "Estimated spend avoided (USD), not invoice reduction."
 
 
 class CacheVolatilityTier(StrEnum):
@@ -135,7 +137,7 @@ class ResponseCacheInfo(_CacheProvenanceBase):
     ttl_seconds: int | None = Field(default=None, ge=0)
     cached_item_count: int = Field(default=0, ge=0)
     live_item_count: int = Field(default=0, ge=0)
-    estimated_savings_usd: Decimal | None = Field(default=None, ge=0)
+    estimated_savings_usd: Decimal | None = Field(default=None, ge=0, description=_EST_NOTE)
     bypass_reason: str | None = None
     etag: str | None = None
     model_inference_ms: float | None = Field(default=None, ge=0.0)
@@ -227,7 +229,7 @@ class _StoredCacheEntryBase(_CacheEntryMetaBase):
     origin: CacheOrigin = CacheOrigin.LOCAL
     pinned: bool = False
     hit_count: int = Field(default=0, ge=0)
-    estimated_unit_cost_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    estimated_unit_cost_usd: Decimal | None = Field(default=Decimal("0"), ge=0)
 
 
 class ExactCacheEntry(_StoredCacheEntryBase):
@@ -286,7 +288,7 @@ class CacheEventRecord(_CacheBaseModel):
     lookup_ms: float = Field(default=0.0, ge=0.0)
     model_inference_ms: float = Field(default=0.0, ge=0.0)
     upstream_ms: float | None = Field(default=None, ge=0.0)
-    estimated_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    estimated_savings_usd: Decimal | None = Field(default=Decimal("0"), ge=0)
     query_preview: str | None = None
     observed_at: AwareDatetime
 
@@ -337,9 +339,10 @@ class CacheTimeBucket(_CacheBaseModel):
     misses: int = Field(default=0, ge=0)
     bypasses: int = Field(default=0, ge=0)
     hit_rate: float = Field(default=0.0, ge=0.0, le=1.0)
-    savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    savings_usd: Decimal = Field(default=Decimal("0"), ge=0, description=_EST_NOTE)
     local_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
     upstream_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    unpriced_hits: int = Field(default=0, ge=0, description="Hits with unavailable pricing.")
 
 
 class HotQueryStat(_CacheBaseModel):
@@ -349,7 +352,7 @@ class HotQueryStat(_CacheBaseModel):
     category: CacheVolatilityTier
     hit_count: int = Field(ge=0)
     pinned: bool = False
-    estimated_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    estimated_savings_usd: Decimal | None = Field(default=Decimal("0"), ge=0, description=_EST_NOTE)
     last_accessed_at: AwareDatetime
 
 
@@ -365,9 +368,10 @@ class CacheMetricsSnapshot(_CacheBaseModel):
     local_hits: int = Field(default=0, ge=0)
     upstream_hits: int = Field(default=0, ge=0)
     bypasses_by_reason: dict[str, int] = Field(default_factory=dict)
-    estimated_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    estimated_savings_usd: Decimal = Field(default=Decimal("0"), ge=0, description=_EST_NOTE)
     local_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
     upstream_savings_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    unpriced_hits: int = Field(default=0, ge=0, description="Hits with unavailable pricing.")
     quota_calls_avoided: int = Field(default=0, ge=0)
     avg_hit_latency_ms: float = Field(default=0.0, ge=0.0)
     avg_local_hit_latency_ms: float = Field(default=0.0, ge=0.0)

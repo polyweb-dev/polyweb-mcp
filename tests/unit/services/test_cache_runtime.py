@@ -120,8 +120,127 @@ def test_contracts_pure_helpers_and_entry_satisfaction() -> None:
     assert c.project_id == _P and c.lookup_timeout_s == pytest.approx(0.05) and not c.should_replace
     bad_u = _sresp().usage.model_copy(update={"units": Decimal("-1")})
     bad_r = _sresp().model_copy(update={"usage": bad_u})
-    assert est(_sresp(None)) == _D0 and est(_sresp()) == _D1 and est(_fr()) == _D1
-    assert est(_sresp(Decimal("1"), _UK.REQUEST, "unk")) == _D0 and est(bad_r) == _D0
+    assert est(_sresp(None)) is None and est(_sresp()) == _D1 and est(_fr()) == _D1
+    assert est(_sresp(Decimal("1"), _UK.REQUEST, "unk")) is None and est(bad_r) is None
+    free_ev = ct.UsageEvent(
+        provider="tinyfish",
+        operation=_UO.SEARCH,
+        units=Decimal("1"),
+        unit_kind=_UK.REQUEST,
+        observed_at=T0,
+        metadata={"cost_usd": _D0},
+    )
+    keyless_tav = ct.UsageEvent(
+        provider="tavily",
+        operation=_UO.SEARCH,
+        units=Decimal("1"),
+        unit_kind=_UK.CREDIT,
+        observed_at=T0,
+        metadata={"auth_mode": "keyless"},
+    )
+    bk_ev = ct.UsageEvent(
+        provider=ct.AGGREGATED_PROVIDER, operation=_UO.SEARCH, units=_D0, observed_at=T0
+    )
+    wf_paid = [
+        ct.ProviderTraceItem(provider="keenable", status="success", cost_usd=Decimal("0.004")),
+        ct.ProviderTraceItem(provider="brave", status="success", cost_usd=Decimal("0.005")),
+    ]
+    wf_bill_fail = [
+        ct.ProviderTraceItem(
+            provider="exa", status="failed", cost_usd=Decimal("0.004"), billed=True
+        ),
+        ct.ProviderTraceItem(provider="brave", status="success", cost_usd=Decimal("0.005")),
+    ]
+    wf_free_unk = [
+        ct.ProviderTraceItem(provider="tinyfish", status="success", cost_usd=_D0),
+        ct.ProviderTraceItem(provider="mystery", status="success", cost_usd=None),
+    ]
+    assert est(ct.SearchResponse(query="q", results=[], provider="tinyfish", usage=free_ev)) == _D0
+    assert (
+        est(ct.SearchResponse(query="q", results=[], provider="tavily", usage=keyless_tav)) is None
+    )
+    assert (
+        est(ct.SearchResponse(query="q", results=[], provider=ct.AGGREGATED_PROVIDER, usage=bk_ev))
+        is None
+    )
+    assert est(
+        ct.SearchResponse(
+            query="q", results=[], provider=ct.AGGREGATED_PROVIDER, usage=bk_ev, waterfall=wf_paid
+        )
+    ) == Decimal("0.009")
+    assert est(
+        ct.SearchResponse(query="q", results=[], provider="brave", waterfall=wf_bill_fail)
+    ) == Decimal("0.009")
+    assert (
+        est(
+            ct.SearchResponse(
+                query="q", results=[], provider=ct.AGGREGATED_PROVIDER, waterfall=wf_free_unk
+            )
+        )
+        is None
+    )
+    from polyweb.configuration.provider_limits import scrapecreators_price_profile
+
+    biz = scrapecreators_price_profile("business")
+    ent_unk = scrapecreators_price_profile("enterprise")
+    sc_up = _fr().model_copy(
+        update={
+            "provider": "scrapecreators",
+            "usage": ct.UsageEvent(
+                provider="scrapecreators",
+                operation=_UO.FETCH,
+                units=_D0,
+                unit_kind=_UK.CREDIT,
+                cost_usd=_D0,
+                observed_at=T0,
+            ),
+            "upstream_cache": cm.UpstreamCacheObservation(
+                cached=True, credits_charged=0, estimated_live_credits=1
+            ),
+        }
+    )
+    assert est(sc_up) == Decimal("0.00188")
+    assert est(sc_up, conversion_profile=biz) == Decimal("0.000994")
+    assert est(sc_up, conversion_profile=ent_unk) is None
+    assert (
+        est(
+            sc_up.model_copy(
+                update={
+                    "upstream_cache": cm.UpstreamCacheObservation(
+                        cached=True, credits_charged=0, estimated_live_credits=None
+                    )
+                }
+            )
+        )
+        is None
+    )
+    sc_ev = ct.UsageEvent(
+        provider="scrapecreators",
+        operation=_UO.SEARCH,
+        units=Decimal("1"),
+        unit_kind=_UK.CREDIT,
+        observed_at=T0,
+    )
+    wf_sc = [
+        ct.ProviderTraceItem(provider="brave", status="success", cost_usd=Decimal("0.005")),
+        ct.ProviderTraceItem(provider="scrapecreators", status="success", usage=sc_ev),
+    ]
+    mix_sc = ct.SearchResponse(
+        query="q", results=[], provider=ct.AGGREGATED_PROVIDER, waterfall=wf_sc
+    )
+    assert est(
+        mix_sc, pricing_profile=lambda p, _o, _m: biz if p == "scrapecreators" else None
+    ) == Decimal("0.005994")
+    assert est(
+        mix_sc, pricing_profile=lambda p, _o, _m: ent_unk if p == "scrapecreators" else None
+    ) == Decimal("0.005")
+    assert (
+        est(
+            ct.SearchResponse(query="q", results=[], provider="scrapecreators", usage=sc_ev),
+            pricing_profile=lambda p, _o, _m: ent_unk if p == "scrapecreators" else None,
+        )
+        is None
+    )
     assert ext(_fr({"other": "x", "ETAG": ' "v1" '})) == '"v1"' and ext(_fr({"etag": 7})) is None
     assert ext(_fr({"etag": " "}, {"Etag": 'W/"v2"'})) == 'W/"v2"'
     v = '"v1"'
@@ -162,6 +281,9 @@ async def test_builders_and_emit_telemetry() -> None:
     assert u.event.request_id == "t1" and u.event.latency_ms == 0
     assert u.cost and u.cost.usd == _D0 and u.event.observed_at.tzinfo is UTC
     assert u.event.metadata["coalesced"] and u.event.metadata["estimated_savings_usd"] == "0"
+    u_none = hu(c0, _meta(sav=None), trace_id="t2")
+    assert "estimated_savings_usd" not in u_none.event.metadata
+    assert ce(c0, _HT.EXACT, estimated_savings_usd=None).estimated_savings_usd is None
     assert [hu(c0, _meta(ms=v)).event.latency_ms for v in (1e20, True)] == [(1 << 63) - 1, 0]
     k1 = dict(provider=" exa ", bypass_reason="no", category=_V.EVERGREEN, lookup_ms=True)
     k1 |= dict(model_inference_ms=-1.0, estimated_savings_usd=Decimal("0.03"))
@@ -207,6 +329,9 @@ async def test_guarded_lookup_spans_fail_open_and_cancellation(caplog) -> None:
         assert r_san and 0.0 <= r_san[1].lookup_ms < 10_000.0
     r2 = await _lu((_sresp(), _meta(ms=4.5)))
     assert r2 and r2[1].lookup_ms == 4.5 and ta.CACHE_SIMILARITY not in obs.spans[-1].attrs
+    assert obs.spans[-1].attrs[ta.CACHE_SAVINGS_USD] == "0.01"
+    r_unk = await _lu((_sresp(), _meta(ms=3.0, sav=None)))
+    assert r_unk and ta.CACHE_SAVINGS_USD not in obs.spans[-1].attrs
     assert await _lu(None) is None and obs.spans[-1].attrs[ta.CACHE_HIT_TIER] == "miss"
     with caplog.at_level(logging.WARNING, logger="polyweb.services.cache_runtime"):
         short = _ctx(pol=cm.EffectiveCachePolicy(lookup_timeout_ms=20))

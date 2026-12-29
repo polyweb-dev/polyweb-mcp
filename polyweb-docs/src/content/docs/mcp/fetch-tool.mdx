@@ -68,7 +68,7 @@ Deterministic ScrapeCreators profile fetch (requires ScrapeCreators enabled and 
 | `document` | object | The page, see below. |
 | `waterfall` | array | One row per attempted provider (`provider`, `latency_ms`, `provider_latency_ms`, `status`, `results_count`, `cost_credits`, `usage`, `cost_usd`, `cost_source`, `error`), including failed fallback attempts. |
 | `usage` | object or null | Measured usage (`cost_usd`, `cost_source`, `request_id`, etc.) when metered. Pass `request_id` to [`get_result`](/mcp/get-result-tool/) to replay the response. |
-| `cache` | object or null | Cache provenance (`cached`, `tier`, `cached_at`, `age_seconds`, `ttl_seconds`, `estimated_savings_usd`, `bypass_reason`, etc.). Omitted when null. |
+| `cache` | object or null | Cache provenance (`cached`, `tier`, `cached_at`, `age_seconds`, `ttl_seconds`, `estimated_savings_usd`, `bypass_reason`, etc.). `estimated_savings_usd` is an estimate of avoided upstream spend (not an actual invoice reduction) and is omitted when pricing is unavailable. Omitted when null. |
 | `provider_metadata` | object | Provider extras. Present only when the provider returned some. |
 
 The `document` object holds `url`, `content` (the page text), `title` (or null), `content_type` (or null), `fetched_at` (ISO 8601 time), and `metadata`.

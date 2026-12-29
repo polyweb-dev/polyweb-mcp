@@ -42,6 +42,7 @@ type _FResp = ct.FetchResponse
 type _Miss = tuple[cm.CacheVolatilityTier, int | None, cm.CacheHitTier, str | None]
 type _Item[R] = tuple[R, rt.HitMeta] | rt.FlightOutcome[R]
 type _PolicyFn = Callable[[], _Pol | Awaitable[_Pol]]
+type _OptDec = Decimal | None
 
 _LOGGER = logging.getLogger(__name__)
 _PREVIEW_MAX: Final = 160
@@ -127,7 +128,7 @@ def _entry_base(
     p: str,
     body: str,
     cls: _Cls,
-    cost: Decimal,
+    cost: Decimal | None,
     *,
     scope: str | None = None,
     origin: cm.CacheOrigin = cm.CacheOrigin.LOCAL,
@@ -326,12 +327,13 @@ def _semantic_ok(c: _Call[_SReq], e: cm.ExactCacheEntry) -> bool:
 async def _timed_up[R: (ct.SearchResponse, ct.FetchResponse)](
     up: Callable[[], Awaitable[R]],
     ref: Callable[[R], _Cls | None],
-    wr: Callable[[R, _Cls | None, Decimal], Awaitable[bool]],
+    wr: Callable[[R, _Cls | None, _OptDec], Awaitable[bool]],
+    prof: rt.PricingProfileLookup | None = None,
 ) -> rt.FlightOutcome[R]:
     t0 = time.perf_counter()
     raw = await up()
     elapsed = (time.perf_counter() - t0) * 1000.0
-    fcls, cost = ref(raw), rt.estimate_response_cost_usd(raw)
+    fcls, cost = ref(raw), rt.estimate_response_cost_usd(raw, pricing_profile=prof)
     return rt.FlightOutcome(raw, fcls, await wr(raw, fcls, cost), elapsed, cost)
 
 
@@ -446,6 +448,7 @@ class CacheService:
         clock: Callable[[], datetime] | None = None,
         sweep_interval_seconds: float = 0.0,
         sweep_policy: _PolicyFn | None = None,
+        pricing_profile: rt.PricingProfileLookup | None = None,
     ) -> None:
         iv = sweep_interval_seconds
         if isinstance(iv, bool) or not isinstance(iv, (int, float)):
@@ -457,6 +460,7 @@ class CacheService:
         self.set_semantic_engine(semantic)
         self._observability, self._clock = observability, clock or (lambda: datetime.now(UTC))
         self._sweep_iv, self._sweep_policy = interval, sweep_policy or cm.EffectiveCachePolicy
+        self._pricing_profile = pricing_profile
         self._search_sf, self._fetch_sf = SingleFlightCoalescer(), SingleFlightCoalescer()
         self._sweep_task: asyncio.Task[None] | None = None
         self._close_lock = asyncio.Lock()
@@ -554,6 +558,7 @@ class CacheService:
                 upstream,
                 lambda r: _refine_search(c.icls, request, r, policy, now_utc),
                 lambda r, cl, cost: self._write_search(c, r, cl, cost),
+                self._pricing_profile,
             ),
             lambda hit: _finish_search(c, hit),
             lambda outcome, *, is_follower: _finish_search(c, outcome, is_follower),
@@ -599,7 +604,7 @@ class CacheService:
         base_m = _entry_meta(hit.entry, hit.tier, "exact", hit.response.provider)
         return hit.response, replace(base_m, similarity=sim, model_inference_ms=ims)
 
-    async def _write_search(self, c: _Call[_SReq], r: _SResp, cl: _Cls | None, d: Decimal) -> bool:
+    async def _write_search(self, c: _Call[_SReq], r: _SResp, cl: _Cls | None, d: _OptDec) -> bool:
         ctx, ok = c.ctx, prov.is_cacheable_search_response
         ttl = cl.recommended_ttl_seconds if cl is not None else 0
         if not ctx.decision.allow_write or cl is None or not ok(r, ttl_seconds=ttl):
@@ -709,7 +714,7 @@ class CacheService:
             if fcls is not None
             else c.ctx.decision.effective_ttl_seconds
         )
-        cost = rt.estimate_response_cost_usd(raw)
+        cost = rt.estimate_response_cost_usd(raw, pricing_profile=self._pricing_profile)
         if sc.is_confirmed_upstream_hit(raw.upstream_cache):
             assert raw.upstream_cache is not None
             check = sc.validate_upstream_origin_timestamp(
@@ -777,7 +782,7 @@ class CacheService:
         c: _Call[_FReq],
         r: _FResp,
         cl: _Cls | None,
-        d: Decimal,
+        d: Decimal | None,
         *,
         origin: cm.CacheOrigin = cm.CacheOrigin.LOCAL,
         created_at: datetime | None = None,

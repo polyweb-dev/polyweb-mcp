@@ -14,9 +14,11 @@ from functools import lru_cache
 from polyweb.adapters.parallel import request_cost_usd as parallel_request_cost_usd
 from polyweb.adapters.parallel import usage_event_cost_usd as parallel_usage_cost_usd
 from polyweb.configuration.provider_limits import provider_limit_defaults
+from polyweb.infrastructure.trace_payloads import _failure_billing
 from polyweb.models.contracts import (
     CostSource,
     FetchRequest,
+    ProviderError,
     QuotaSource,
     SearchRequest,
     UnitKind,
@@ -32,8 +34,9 @@ from polyweb.models.provider_limits import (
     ProviderLimitRecord,
 )
 from polyweb.services.credit_units import request_native_cost
+from polyweb.services.pool_budget import failure_price
 
-__all__ = ["catalog_usage_event", "usage_cost"]
+__all__ = ["catalog_usage_event", "failed_attempt_cost", "usage_cost"]
 
 _DISPLAY_UNITS = {
     UnitKind.REQUEST: "requests",
@@ -41,6 +44,22 @@ _DISPLAY_UNITS = {
     UnitKind.USD: "USD",
     UnitKind.FREE: "free",
 }
+
+
+def _explicit_event_cost(
+    ev: UsageEvent,
+    mode: AuthMode,
+    *,
+    positive_only: bool = False,
+    profile: CRDPriceProfile | None = None,
+) -> UsageCost | None:
+    if (profile and profile.native_usd_per_unit is None) or mode is not AuthMode.KEYED:
+        return None
+    if (c := ev.cost_usd) is None or not c.is_finite() or (c <= 0 if positive_only else c < 0):
+        return None
+    est = _is_estimated(ev.metadata)
+    src = ev.cost_source or (CostSource.ESTIMATED if est else CostSource.REPORTED)
+    return UsageCost(usd=c, source=src)
 
 
 def usage_cost(
@@ -58,7 +77,7 @@ def usage_cost(
     """
 
     if event.status is UsageStatus.FAILURE and event.units == 0:
-        return None
+        return _explicit_event_cost(event, auth_mode, positive_only=True)
     if event.unit_kind is UnitKind.USD:
         return UsageCost(
             usd=event.units,
@@ -86,7 +105,7 @@ def usage_cost(
             and _is_priced_credit_zero(event, auth_mode)
         ):
             return UsageCost(usd=Decimal("0"), source=CostSource.ESTIMATED)
-        return None
+        return _explicit_event_cost(event, auth_mode, profile=conversion_profile)
     return UsageCost(usd=event.units * price, source=CostSource.ESTIMATED)
 
 
@@ -232,3 +251,33 @@ def _catalog_record(
         if record.key == (provider, operation, auth_mode) and record.supported:
             return record
     return None
+
+
+def _charged_document_cost(
+    pe: ProviderError, op: UsageOperation, mode: AuthMode
+) -> UsageCost | None:
+    if op.value not in LimitOperation:
+        return None
+    rec = _catalog_record(pe.provider, LimitOperation(op.value), mode)
+    usd = None if rec is None else failure_price(rec, pe)
+    return None if usd is None or usd <= 0 else UsageCost(usd=usd, source=CostSource.ESTIMATED)
+
+
+def failed_attempt_cost(
+    error: BaseException,
+    *,
+    operation: UsageOperation | None = None,
+    auth_mode: AuthMode = AuthMode.KEYED,
+) -> tuple[bool | None, UsageCost | None]:
+    """Return ``(billed, cost)`` for one failed attempt according to actual billability."""
+    billed, raw_cost = _failure_billing(error)
+    if billed is not True:
+        return billed, None
+    pe = getattr(error, "error", None)
+    details = pe.details if isinstance(pe, ProviderError) and isinstance(pe.details, dict) else {}
+    if raw_cost is not None:
+        src = CostSource.REPORTED if details.get("actual_usd") is not None else CostSource.ESTIMATED
+        return True, UsageCost(usd=Decimal(raw_cost), source=src)
+    if isinstance(pe, ProviderError) and operation is not None and details.get("charged_document"):
+        return True, _charged_document_cost(pe, operation, auth_mode)
+    return True, None

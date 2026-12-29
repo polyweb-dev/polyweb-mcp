@@ -23,9 +23,10 @@ export function SampleProjectPreview({ onClose }: { onClose: () => void }) {
         <p className="fs-panel flex items-center gap-2.5 px-4 py-3 text-[14px] text-[var(--text-strong)]">
           <Sparkles aria-hidden="true" className="size-4 text-[var(--accent-seafoam)]" />
           <span>
-            The cache saved this project{" "}
-            <strong className="font-semibold text-[var(--accent-seafoam)]">{SAMPLE_SAVINGS.usd}</strong> in the last 30 days
-            <span className="text-[var(--muted)]"> · {SAMPLE_SAVINGS.callsAvoided} provider calls avoided · cached answers {SAMPLE_SAVINGS.speedup}× faster</span>
+            Estimated{" "}
+            <strong className="font-semibold text-[var(--accent-seafoam)]"><span aria-hidden="true">~</span>{SAMPLE_SAVINGS.usd}</strong>
+            {" "}in avoided provider spend over the last 30 days
+            <span className="text-[var(--muted)]"> · {SAMPLE_SAVINGS.callsAvoided} provider calls avoided · cached answers {SAMPLE_SAVINGS.speedup}× faster · Not an invoice reduction</span>
           </span>
         </p>
         <div className="fs-panel overflow-hidden">

@@ -158,11 +158,16 @@ def _decode_row[ModelT: (cm.ExactCacheEntry, cm.DocumentCacheEntry)](
         data["payload_json"] = decompress_payload(bytes(data.pop("payload_blob")))
         data["category"], data["pinned"] = _category(data["category"]), bool(data["pinned"])
         data["origin"] = _origin(data.get("origin"))
-        try:
-            cost = Decimal(str(data["estimated_unit_cost_usd"] or "0"))
-        except ArithmeticError:
-            cost = Decimal("0")
-        data["estimated_unit_cost_usd"] = cost if cost.is_finite() and cost >= 0 else Decimal("0")
+        if data["estimated_unit_cost_usd"] == cm.UNAVAILABLE_COST_TEXT:
+            data["estimated_unit_cost_usd"] = None
+        else:
+            try:
+                cost = Decimal(str(data["estimated_unit_cost_usd"] or "0"))
+            except ArithmeticError:
+                cost = Decimal("0")
+            data["estimated_unit_cost_usd"] = (
+                cost if cost.is_finite() and cost >= 0 else Decimal("0")
+            )
         data.update({col: datetime.fromtimestamp(int(data[col]), tz=UTC) for col in _TS_COLS})
         return model_cls.model_validate(data)
     except (zlib.error, UnicodeDecodeError, ValueError, TypeError) as exc:
@@ -181,7 +186,9 @@ def _put_params(entry: _CacheModel, *, replace: bool) -> dict[str, Any]:
         entry.origin.value,
         pinned,
     )
-    data["estimated_unit_cost_usd"], data["replace"] = str(entry.estimated_unit_cost_usd), repl
+    c = entry.estimated_unit_cost_usd
+    data["estimated_unit_cost_usd"] = cm.UNAVAILABLE_COST_TEXT if c is None else str(c)
+    data["replace"] = repl
     data.update({col: _epoch_seconds(data[col]) for col in _TS_COLS})
     return data
 

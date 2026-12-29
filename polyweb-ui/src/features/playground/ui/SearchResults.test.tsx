@@ -215,7 +215,10 @@ describe("SearchResults View details", () => {
         result={cachedSearch}
       />
     )
-    expect(screen.getByText("$0.0050")).toBeInTheDocument()
+    expect(screen.getByText("Est. avoided")).toBeInTheDocument()
+    const saved = screen.getByText("$0.0050")
+    expect(saved).toBeInTheDocument()
+    expect(saved.parentElement).toHaveAttribute("title", expect.stringMatching(/not an actual invoice reduction/i))
     expect(screen.queryByText("Cost")).toBeNull()
     expect(screen.queryByText("Free")).toBeNull()
     expect(screen.getAllByText("Originally from").length).toBeGreaterThanOrEqual(1)

@@ -51,12 +51,17 @@ export function headlineDetail(summary: UsageSummary, providers: number, metric:
   return parts.join(", ")
 }
 
+/** True when every cache hit in a slice had unavailable upstream pricing. */
+export const isSavingsUnavailable = (savedUsd: number, hits: number, unpricedHits: number): boolean =>
+  savedUsd === 0 && hits > 0 && unpricedHits >= hits
+
 /** One usage bucket joined with the cache bucket that starts at the same instant. */
 export interface JoinedBucket extends UsageFigures {
   bucketStart: string
   hits: number
   misses: number
   savedUsd: number
+  unpricedHits: number
 }
 
 /**
@@ -69,7 +74,7 @@ export function joinBuckets(usage: readonly UsageTimeBucket[], cache: readonly C
   const at = (iso: string): JoinedBucket | null => {
     const key = Date.parse(iso)
     if (Number.isNaN(key)) return null
-    const bucket = byStart.get(key) ?? { bucketStart: iso, calls: 0, costUsd: 0, credits: 0, hits: 0, misses: 0, savedUsd: 0 }
+    const bucket = byStart.get(key) ?? { bucketStart: iso, calls: 0, costUsd: 0, credits: 0, hits: 0, misses: 0, savedUsd: 0, unpricedHits: 0 }
     byStart.set(key, bucket)
     return bucket
   }
@@ -79,7 +84,7 @@ export function joinBuckets(usage: readonly UsageTimeBucket[], cache: readonly C
   }
   for (const b of cache) {
     const bucket = at(b.bucketStart)
-    if (bucket !== null) Object.assign(bucket, { hits: b.hits, misses: b.misses, savedUsd: b.savingsUsd })
+    if (bucket !== null) Object.assign(bucket, { hits: b.hits, misses: b.misses, savedUsd: b.savingsUsd, unpricedHits: b.unpricedHits ?? 0 })
   }
   return [...byStart.entries()].sort(([a], [b]) => a - b).map(([, bucket]) => bucket)
 }
@@ -90,10 +95,12 @@ export interface TimelinePoint {
   paid: number
   /** Cache hits for calls, avoided dollars for cost; credits have no cache side. */
   cached: number
+  hits?: number
+  unpricedHits?: number
 }
 
 export const timelinePoints = (buckets: readonly JoinedBucket[], metric: UsageMetric): TimelinePoint[] =>
-  buckets.map((b) => ({ bucketStart: b.bucketStart, paid: metricValue(b, metric), cached: metric === "calls" ? b.hits : metric === "cost" ? b.savedUsd : 0 }))
+  buckets.map((b) => ({ bucketStart: b.bucketStart, paid: metricValue(b, metric), cached: metric === "calls" ? b.hits : metric === "cost" ? b.savedUsd : 0, hits: b.hits, unpricedHits: b.unpricedHits }))
 
 /** Axis and table label of one bucket: the hour for the 24h window, else the day. */
 export function bucketLabel(iso: string, hourly: boolean): string {
