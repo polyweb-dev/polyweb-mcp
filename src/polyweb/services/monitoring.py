@@ -559,6 +559,23 @@ async def record_failure_telemetry(
         logger.warning("failure telemetry could not be persisted")
 
 
+def _charged_document_cost(
+    pe: ProviderError, operation: UsageOperation, auth_mode: AuthMode
+) -> UsageCost | None:
+    native = _charged_native(pe.details) if isinstance(pe.details, dict) else None
+    if native is None or not native.is_finite() or native <= 0:
+        return None
+    ev = UsageEvent(
+        provider=pe.provider,
+        operation=operation,
+        units=native,
+        unit_kind=UnitKind.CREDIT,
+        observed_at=datetime.now(UTC),
+        status=UsageStatus.FAILURE,
+    )
+    return _priced_usage(ev, auth_mode)
+
+
 def failed_attempt_cost(
     error: BaseException,
     *,
@@ -574,27 +591,8 @@ def failed_attempt_cost(
     if raw_cost is not None:
         src = CostSource.REPORTED if details.get("actual_usd") is not None else CostSource.ESTIMATED
         return True, UsageCost(usd=Decimal(raw_cost), source=src)
-    native = (
-        _charged_native(details)
-        if isinstance(pe, ProviderError) and details.get("charged_document")
-        else None
-    )
-    if (
-        isinstance(pe, ProviderError)
-        and operation is not None
-        and native is not None
-        and native.is_finite()
-        and native > 0
-    ):
-        ev = UsageEvent(
-            provider=pe.provider,
-            operation=operation,
-            units=native,
-            unit_kind=UnitKind.CREDIT,
-            observed_at=datetime.now(UTC),
-            status=UsageStatus.FAILURE,
-        )
-        return True, _priced_usage(ev, auth_mode)
+    if isinstance(pe, ProviderError) and operation is not None and details.get("charged_document"):
+        return True, _charged_document_cost(pe, operation, auth_mode)
     return True, None
 
 
