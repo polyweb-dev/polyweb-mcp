@@ -132,7 +132,10 @@ describe("FetchResult", () => {
     expect(screen.getByText("56m")).toBeInTheDocument()
     expect(screen.getByText("Semi-static")).toBeInTheDocument()
     expect(screen.queryByText("semi_static")).toBeNull()
-    expect(screen.getByText("$0.0050")).toBeInTheDocument()
+    expect(screen.getByText("Est. avoided")).toBeInTheDocument()
+    const saved = screen.getByText("$0.0050")
+    expect(saved).toBeInTheDocument()
+    expect(saved.parentElement).toHaveAttribute("title", expect.stringMatching(/not an actual invoice reduction/i))
     expect(screen.getByText("9 ms")).toHaveClass("text-[var(--accent-seafoam)]")
 
     render(

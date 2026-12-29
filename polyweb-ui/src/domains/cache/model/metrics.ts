@@ -26,6 +26,7 @@ export interface CacheTimeBucket {
   hits: number
   misses: number
   savingsUsd: number
+  unpricedHits?: number
 }
 
 export interface CacheMetricsSnapshot {
@@ -36,6 +37,7 @@ export interface CacheMetricsSnapshot {
   hitRate: number
   hitsByTier: Record<string, number>
   estimatedSavingsUsd: number
+  unpricedHits?: number
   quotaCallsAvoided: number
   avgHitLatencyMs: number
   avgMissLatencyMs: number

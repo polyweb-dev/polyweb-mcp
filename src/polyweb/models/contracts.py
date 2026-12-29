@@ -160,6 +160,17 @@ class ProviderTraceItem(ContractModel):
     cost_usd: Decimal | None = Field(default=None, ge=0)
     cost_source: "CostSource | None" = None
     error: str | None = None
+    billed: bool | None = Field(default=None, exclude=True)
+
+    @property
+    def is_billable_attempt(self) -> bool:
+        """Return whether this waterfall row succeeded or incurred a confirmed provider charge."""
+
+        return (
+            self.status == "success"
+            or self.billed is True
+            or (self.billed is not False and self.cost_usd is not None and self.cost_usd > 0)
+        )
 
     @field_validator("cost_usd", mode="before")
     @classmethod

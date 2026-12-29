@@ -320,3 +320,60 @@ async def test_execution_forwarder_get_result_paths() -> None:
             True,
             False,
         )
+
+
+def test_build_result_summary_reconciles_waterfall_partial_unpriced_and_billed_failures() -> None:
+    from polyweb.models.contracts import ProviderTraceItem
+
+    u5 = UsageEvent(
+        provider="brave",
+        operation=UsageOperation.SEARCH,
+        units=Decimal("1"),
+        cost_usd=Decimal("0.005"),
+        observed_at=_T0,
+    )
+    cases = [
+        (
+            [
+                ProviderTraceItem(provider="brave", cost_usd=Decimal("0.005")),
+                ProviderTraceItem(provider="tavily"),
+            ],
+            u5,
+            Decimal("0.005"),
+        ),
+        (
+            [
+                ProviderTraceItem(provider="keenable", cost_usd=Decimal("0")),
+                ProviderTraceItem(provider="tavily"),
+            ],
+            None,
+            None,
+        ),
+        (
+            [
+                ProviderTraceItem(
+                    provider="exa", status="failed", billed=True, cost_usd=Decimal("0.004")
+                ),
+                ProviderTraceItem(provider="brave", cost_usd=Decimal("0.005")),
+            ],
+            u5,
+            Decimal("0.009"),
+        ),
+        (
+            [
+                ProviderTraceItem(
+                    provider="a", status="failed", billed=False, cost_usd=Decimal("0")
+                ),
+                ProviderTraceItem(provider="b", cost_usd=Decimal("0.005")),
+            ],
+            u5,
+            Decimal("0.005"),
+        ),
+        ([ProviderTraceItem(provider="a", usage=u5), ProviderTraceItem(provider="b")], u5, None),
+        ([ProviderTraceItem(provider="exa")], u5, Decimal("0.005")),
+    ]
+    for wf, usage, expected in cases:
+        resp = SearchResponse(
+            query="q", provider="aggregated", results=[], waterfall=wf, usage=usage
+        )
+        assert build_result_summary(resp, 10).cost_usd == expected

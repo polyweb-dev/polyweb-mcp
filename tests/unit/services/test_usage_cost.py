@@ -316,3 +316,36 @@ def test_catalog_event_for_a_cost_estimate_operation_is_none() -> None:
         catalog_usage_event("firecrawl", UsageOperation.COST_ESTIMATE, AuthMode.KEYED, None, _AT)
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("provider", "kind", "cost_usd", "mode", "expected"),
+    [
+        ("tavily", UnitKind.CREDIT, Decimal("0.008"), AuthMode.KEYED, Decimal("0.008")),
+        ("tavily", UnitKind.CREDIT, Decimal("0"), AuthMode.KEYED, None),
+        ("tavily", UnitKind.CREDIT, None, AuthMode.KEYED, None),
+        ("exa", UnitKind.USD, Decimal("0.004"), AuthMode.KEYED, Decimal("0.004")),
+        ("exa", UnitKind.USD, Decimal("0"), AuthMode.KEYED, None),
+        ("exa", UnitKind.USD, None, AuthMode.KEYED, None),
+        ("custom", UnitKind.REQUEST, Decimal("0"), AuthMode.KEYED, None),
+        ("tavily", UnitKind.CREDIT, Decimal("0.008"), AuthMode.KEYLESS, None),
+    ],
+)
+def test_zero_unit_failure_only_prices_positive_keyed_cost_usd(
+    provider: str,
+    kind: UnitKind,
+    cost_usd: Decimal | None,
+    mode: AuthMode,
+    expected: Decimal | None,
+) -> None:
+    ev = UsageEvent(
+        provider=provider,
+        operation=UsageOperation.SEARCH,
+        units=Decimal("0"),
+        unit_kind=kind,
+        cost_usd=cost_usd,
+        observed_at=_AT,
+        status=UsageStatus.FAILURE,
+    )
+    got = usage_cost(ev, auth_mode=mode)
+    assert (None if got is None else got.usd) == expected

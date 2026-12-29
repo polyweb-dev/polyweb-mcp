@@ -109,6 +109,7 @@ from polyweb.services.monitoring import (
     ProviderTiming,
     _adapter_auth_mode,
     _terminal_quota_402,
+    failed_attempt_cost,
     is_observed_402_exhaustion,
     resolve_response_usage,
 )
@@ -955,10 +956,24 @@ class _FanoutLegOutcome:
 
 
 def _record_failed_attempt(
-    chain: _LegChain, provider: str, exc: Exception, started_ns: int, timing: ProviderTiming
+    chain: _LegChain,
+    leg: _Leg,
+    exc: Exception,
+    started_ns: int,
+    timing: ProviderTiming,
+    operation: UsageOperation = UsageOperation.SEARCH,
 ) -> None:
     ms, p_ms = _fanout_elapsed_ms(None, started_ns), timing.measured_latency_ms
-    chain.attempts.append(_failed_fanout_outcome(provider, exc, ms, provider_latency_ms=p_ms))
+    chain.attempts.append(
+        _failed_fanout_outcome(
+            leg.provider,
+            exc,
+            ms,
+            provider_latency_ms=p_ms,
+            operation=operation,
+            auth_mode=_adapter_auth_mode(leg.adapter),
+        )
+    )
 
 
 def _attach_fallback_waterfall[ResponseT: SearchResponse | FetchResponse](
@@ -1017,10 +1032,18 @@ def _fanout_elapsed_ms(leg_ms: int | None, started_ns: int) -> int:
 
 
 def _failed_fanout_outcome(
-    provider: str, exc: Exception, elapsed_ms: int, *, provider_latency_ms: int | None = None
+    provider: str,
+    exc: Exception,
+    elapsed_ms: int,
+    *,
+    provider_latency_ms: int | None = None,
+    operation: UsageOperation = UsageOperation.SEARCH,
+    auth_mode: AuthMode = AuthMode.KEYED,
 ) -> _FanoutLegOutcome:
     raw = _handled_outcome(provider, exc, elapsed_ms)
-    return _FanoutLegOutcome(*raw, provider_latency_ms, None, None, *_failure_billing(exc))
+    billed, cost = failed_attempt_cost(exc, operation=operation, auth_mode=auth_mode)
+    cost_str = str(cost.usd) if cost is not None else ("0" if billed is False else None)
+    return _FanoutLegOutcome(*raw, provider_latency_ms, None, cost, billed, cost_str)
 
 
 def _succeeded_fanout_outcome(
@@ -1098,6 +1121,7 @@ def _fanout_waterfall(
                 cost_usd=None if item.cost is None else item.cost.usd,
                 cost_source=None if item.cost is None else item.cost.source,
                 error=item.error,
+                billed=item.billed,
             )
         )
         if item.response is not None:
@@ -1121,12 +1145,16 @@ def _aggregate_fanout_usage(
     succeeded = [item for item in waterfall if item.status == "success"]
     if not succeeded:
         return None
+    billed_failed = [
+        item for item in waterfall if item.status != "success" and item.is_billable_attempt
+    ]
     rid = _obs.current_observability().current_trace_id() if request_id is None else request_id
-    if len(succeeded) == 1:
+    if len(succeeded) == 1 and not billed_failed:
         u = succeeded[0].usage
         return u.with_request_context(rid, total_elapsed_ms) if u is not None else None
-    priced = [item for item in succeeded if item.cost_usd is not None]
-    unpriced = [item.provider for item in succeeded if item.cost_usd is None]
+    billable = [*succeeded, *billed_failed]
+    priced = [item for item in billable if item.cost_usd is not None]
+    unpriced = [item.provider for item in billable if item.cost_usd is None]
     total_usd = sum((item.cost_usd for item in priced if item.cost_usd is not None), Decimal("0"))
     if not priced or (total_usd == 0 and unpriced):
         return None

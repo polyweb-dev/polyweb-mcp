@@ -111,7 +111,7 @@ def _decode[R: (ct.SearchResponse, ct.FetchResponse)](cls: type[R], raw: str, ke
         return None
 
 
-def _entry_base(ctx: _Ctx, p: str, body: str, cls: _Cls, cost: Decimal) -> dict[str, object]:
+def _entry_base(ctx: _Ctx, p: str, body: str, cls: _Cls, cost: Decimal | None) -> dict[str, object]:
     now, sub, ws = ctx.now, cls.sub_category, ctx.decision.write_scope
     exp = now + timedelta(seconds=cls.recommended_ttl_seconds)
     a = {"scope": ws, "project_id": ctx.project_id, "account_id": ctx.account_id, "provider": p}
@@ -218,7 +218,7 @@ def _semantic_ok(c: _Call[_SReq], e: cm.ExactCacheEntry) -> bool:
 async def _timed_up[R: (ct.SearchResponse, ct.FetchResponse)](
     up: Callable[[], Awaitable[R]],
     ref: Callable[[R], _Cls | None],
-    wr: Callable[[R, _Cls | None, Decimal], Awaitable[bool]],
+    wr: Callable[[R, _Cls | None, Decimal | None], Awaitable[bool]],
 ) -> rt.FlightOutcome[R]:
     t0 = time.perf_counter()
     raw = await up()
@@ -461,7 +461,9 @@ class CacheService:
         base_m = _entry_meta(hit.entry, hit.tier, "exact", hit.response.provider)
         return hit.response, replace(base_m, similarity=sim, model_inference_ms=ims)
 
-    async def _write_search(self, c: _Call[_SReq], r: _SResp, cl: _Cls | None, d: Decimal) -> bool:
+    async def _write_search(
+        self, c: _Call[_SReq], r: _SResp, cl: _Cls | None, d: Decimal | None
+    ) -> bool:
         ctx, ok = c.ctx, prov.is_cacheable_search_response
         ttl = cl.recommended_ttl_seconds if cl is not None else 0
         if not ctx.decision.allow_write or cl is None or not ok(r, ttl_seconds=ttl):
@@ -531,7 +533,9 @@ class CacheService:
                 return dec, _entry_meta(e, cm.CacheHitTier.URL, "document", dec.provider)
         return None
 
-    async def _write_fetch(self, c: _Call[_FReq], r: _FResp, cl: _Cls | None, d: Decimal) -> bool:
+    async def _write_fetch(
+        self, c: _Call[_FReq], r: _FResp, cl: _Cls | None, d: Decimal | None
+    ) -> bool:
         ctx, ok = c.ctx, prov.is_cacheable_fetch_response
         ttl = cl.recommended_ttl_seconds if cl is not None else 0
         if not ctx.decision.allow_write or cl is None or not ok(r, ttl_seconds=ttl):
