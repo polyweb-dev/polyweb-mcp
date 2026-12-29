@@ -232,8 +232,6 @@ def _usage_event_cost_usd(
     mode, c = _event_auth_mode(ev, resp), ev.cost_usd
     if c is not None and not isinstance(prof, CRDPriceProfile):
         return None if mode is AuthMode.KEYLESS and c > 0 else _opt_nonneg_dec(c)
-    if ev.status is ct.UsageStatus.FAILURE and ev.units == 0:
-        return None
     cp = _pick_profile(ev.provider, ev.operation.value, mode, prof)
     priced = usage_cost(ev, auth_mode=mode, conversion_profile=cp)
     return None if priced is None else _opt_nonneg_dec(priced.usd)
@@ -246,16 +244,12 @@ def _waterfall_cost_usd(resp: _Resp, prof: _Prof = None) -> tuple[bool, Decimal 
     if not billable:
         return True, None
     ov = isinstance(prof, CRDPriceProfile)
-    priced = [
-        c
-        for w in billable
-        if (
-            c := _opt_nonneg_dec(w.cost_usd)
-            if w.cost_usd is not None and (not ov or w.usage is None)
-            else _usage_event_cost_usd(w.usage, resp, prof)
-        )
-        is not None
-    ]
+
+    def _w(w: ct.ProviderTraceItem) -> Decimal | None:
+        use_c = w.cost_usd is not None and (not ov or w.usage is None)
+        return _opt_nonneg_dec(w.cost_usd) if use_c else _usage_event_cost_usd(w.usage, resp, prof)
+
+    priced = [c for w in billable if (c := _w(w)) is not None]
     if not priced:
         f, n = billable[0], len(billable)
         bare = n == 1 and f.status == "success" and f.usage is None and f.cost_usd is None
@@ -276,7 +270,7 @@ def estimate_response_cost_usd(
             response.upstream_cache
         ):
             obs = response.upstream_cache
-            if obs is None or not (live_credits := obs.estimated_live_credits):
+            if obs is None or (live_credits := obs.estimated_live_credits) is None:
                 return None
             synth = ct.UsageEvent(
                 provider=response.provider,

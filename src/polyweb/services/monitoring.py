@@ -640,6 +640,7 @@ async def _record_failure_usage(
     queue_wait_ms: int | None = None,
     failure: BaseException | None = None,
     auth_mode: AuthMode = AuthMode.KEYED,
+    limits: "ProviderLimitsService | None" = None,
 ) -> None:
     """Persist failure usage (zero-unit normally, or confirmed billed USD when charged)."""
 
@@ -647,8 +648,8 @@ async def _record_failure_usage(
         return
     try:
         metadata = {"queue_wait_ms": max(0, queue_wait_ms)} if queue_wait_ms is not None else {}
-        f = failure
-        billed = failed_attempt_cost(f, operation=operation, auth_mode=auth_mode)[1] if f else None
+        f, op, am = failure, operation, auth_mode
+        billed = failed_attempt_cost(f, operation=op, auth_mode=am, limits=limits)[1] if f else None
         charged = billed if billed is not None and billed.usd > 0 else None
         await repository.record_usage(
             UsageEvent(
@@ -1924,6 +1925,7 @@ async def _record_failure_telemetry_for(
         queue_wait_ms=consume_queue_wait(),
         failure=exc,
         auth_mode=_adapter_auth_mode(adapter),
+        limits=limits,
     )
     await record_failure_telemetry(
         repository,

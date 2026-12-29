@@ -214,6 +214,32 @@ def test_contracts_pure_helpers_and_entry_satisfaction() -> None:
         )
         is None
     )
+    sc_zero = sc_up.model_copy(
+        update={
+            "upstream_cache": cm.UpstreamCacheObservation(
+                cached=True, credits_charged=0, estimated_live_credits=0
+            )
+        }
+    )
+    assert est(sc_zero) == _D0 and est(sc_zero, conversion_profile=ent_unk) == _D0
+    fail_zero = ct.UsageEvent(
+        provider="scrapecreators",
+        operation=_UO.SEARCH,
+        units=_D0,
+        unit_kind=_UK.CREDIT,
+        cost_usd=Decimal("0.004"),
+        observed_at=T0,
+        status=ct.UsageStatus.FAILURE,
+    )
+    from polyweb.services.usage_cost import usage_cost
+
+    assert usage_cost(fail_zero, conversion_profile=ent_unk) is None
+    assert (p_biz := usage_cost(fail_zero, conversion_profile=biz)) and p_biz.usd == Decimal(
+        "0.004"
+    )
+    fail_resp = ct.SearchResponse(query="q", results=[], provider="scrapecreators", usage=fail_zero)
+    assert est(fail_resp, conversion_profile=ent_unk) is None
+    assert est(fail_resp, conversion_profile=biz) == Decimal("0.004")
     sc_ev = ct.UsageEvent(
         provider="scrapecreators",
         operation=_UO.SEARCH,

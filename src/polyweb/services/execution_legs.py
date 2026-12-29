@@ -998,15 +998,12 @@ def _record_failed_attempt(
     exc: Exception,
     started_ns: int,
     timing: ProviderTiming,
-    operation: UsageOperation = UsageOperation.SEARCH,
+    op: UsageOperation = UsageOperation.SEARCH,
 ) -> None:
-    ms, p_ms, auth = (
-        _fanout_elapsed_ms(None, started_ns),
-        timing.measured_latency_ms,
-        _adapter_auth_mode(leg.adapter),
-    )
+    ms, p_ms = _fanout_elapsed_ms(None, started_ns), timing.measured_latency_ms
+    auth, lim = _adapter_auth_mode(leg.adapter), getattr(chain._service, "limits", None)
     out = _failed_fanout_outcome(
-        leg.provider, exc, ms, provider_latency_ms=p_ms, operation=operation, auth_mode=auth
+        leg.provider, exc, ms, provider_latency_ms=p_ms, operation=op, auth_mode=auth, limits=lim
     )
     chain.attempts.append(out)
 
@@ -1025,14 +1022,9 @@ def _attach_fallback_waterfall[ResponseT: SearchResponse | FetchResponse](
     ms, p_ms = _fanout_elapsed_ms(None, started_ns), timing.measured_latency_ms
     auth = _adapter_auth_mode(leg.adapter)
     if isinstance(response, SearchResponse) and isinstance(req, SearchRequest):
+        p = response.provider
         win = _succeeded_fanout_outcome(
-            response.provider,
-            response,
-            ms,
-            provider_latency_ms=p_ms,
-            auth_mode=auth,
-            request=req,
-            limits=limits,
+            p, response, ms, provider_latency_ms=p_ms, auth_mode=auth, request=req, limits=limits
         )
     else:
         u, c = resolve_response_usage(
@@ -1083,9 +1075,10 @@ def _failed_fanout_outcome(
     provider_latency_ms: int | None = None,
     operation: UsageOperation = UsageOperation.SEARCH,
     auth_mode: AuthMode = AuthMode.KEYED,
+    limits: Any = None,
 ) -> _FanoutLegOutcome:
     raw = _handled_outcome(provider, exc, elapsed_ms)
-    billed, cost = failed_attempt_cost(exc, operation=operation, auth_mode=auth_mode)
+    billed, cost = failed_attempt_cost(exc, operation=operation, auth_mode=auth_mode, limits=limits)
     cost_str = str(cost.usd) if cost is not None else ("0" if billed is False else None)
     return _FanoutLegOutcome(*raw, provider_latency_ms, None, cost, billed, cost_str)
 
@@ -1100,12 +1093,9 @@ def _succeeded_fanout_outcome(
     request: SearchRequest | None = None,
     limits: Any = None,
 ) -> _FanoutLegOutcome:
+    p_ms = provider_latency_ms
     usage, cost = resolve_response_usage(
-        response,
-        auth_mode=auth_mode,
-        request=request,
-        latency_ms=provider_latency_ms,
-        limits=limits,
+        response, auth_mode=auth_mode, request=request, latency_ms=p_ms, limits=limits
     )
     return _FanoutLegOutcome(
         provider,

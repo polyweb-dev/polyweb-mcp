@@ -10,6 +10,7 @@ whose price is unknown returns ``None`` so unknown cost never becomes zero.
 from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
 from polyweb.adapters.parallel import request_cost_usd as parallel_request_cost_usd
 from polyweb.adapters.parallel import usage_event_cost_usd as parallel_usage_cost_usd
@@ -36,6 +37,9 @@ from polyweb.models.provider_limits import (
 from polyweb.services.credit_units import request_native_cost
 from polyweb.services.pool_budget import failure_price
 
+if TYPE_CHECKING:
+    from polyweb.services.provider_limits import ProviderLimitsService
+
 __all__ = ["catalog_usage_event", "failed_attempt_cost", "usage_cost"]
 
 _DISPLAY_UNITS = {
@@ -47,15 +51,11 @@ _DISPLAY_UNITS = {
 
 
 def _explicit_event_cost(
-    ev: UsageEvent,
-    mode: AuthMode,
-    *,
-    positive_only: bool = False,
-    profile: CRDPriceProfile | None = None,
+    ev: UsageEvent, mode: AuthMode, profile: CRDPriceProfile | None = None, *, pos: bool = False
 ) -> UsageCost | None:
     if (profile and profile.native_usd_per_unit is None) or mode is not AuthMode.KEYED:
         return None
-    if (c := ev.cost_usd) is None or not c.is_finite() or (c <= 0 if positive_only else c < 0):
+    if (c := ev.cost_usd) is None or not c.is_finite() or (c <= 0 if pos else c < 0):
         return None
     est = _is_estimated(ev.metadata)
     src = ev.cost_source or (CostSource.ESTIMATED if est else CostSource.REPORTED)
@@ -77,7 +77,7 @@ def usage_cost(
     """
 
     if event.status is UsageStatus.FAILURE and event.units == 0:
-        return _explicit_event_cost(event, auth_mode, positive_only=True)
+        return _explicit_event_cost(event, auth_mode, conversion_profile, pos=True)
     if event.unit_kind is UnitKind.USD:
         return UsageCost(
             usd=event.units,
@@ -105,7 +105,7 @@ def usage_cost(
             and _is_priced_credit_zero(event, auth_mode)
         ):
             return UsageCost(usd=Decimal("0"), source=CostSource.ESTIMATED)
-        return _explicit_event_cost(event, auth_mode, profile=conversion_profile)
+        return _explicit_event_cost(event, auth_mode, conversion_profile)
     return UsageCost(usd=event.units * price, source=CostSource.ESTIMATED)
 
 
@@ -254,12 +254,14 @@ def _catalog_record(
 
 
 def _charged_document_cost(
-    pe: ProviderError, op: UsageOperation, mode: AuthMode
+    pe: ProviderError, op: UsageOperation, mode: AuthMode, cp: CRDPriceProfile | None, lim: object
 ) -> UsageCost | None:
-    if op.value not in LimitOperation:
+    lop = LimitOperation(op.value) if op.value in LimitOperation else None
+    if lop is None or (rec := _catalog_record(pe.provider, lop, mode)) is None:
         return None
-    rec = _catalog_record(pe.provider, LimitOperation(op.value), mode)
-    usd = None if rec is None else failure_price(rec, pe)
+    if cp is None and callable(fn := getattr(lim, "pricing_profile", None)):
+        cp = got if isinstance(got := fn(pe.provider, lop, mode), CRDPriceProfile) else None
+    usd = failure_price(rec.model_copy(update={"conversion_profile": cp}) if cp else rec, pe)
     return None if usd is None or usd <= 0 else UsageCost(usd=usd, source=CostSource.ESTIMATED)
 
 
@@ -268,6 +270,8 @@ def failed_attempt_cost(
     *,
     operation: UsageOperation | None = None,
     auth_mode: AuthMode = AuthMode.KEYED,
+    conversion_profile: CRDPriceProfile | None = None,
+    limits: "ProviderLimitsService | None" = None,
 ) -> tuple[bool | None, UsageCost | None]:
     """Return ``(billed, cost)`` for one failed attempt according to actual billability."""
     billed, raw_cost = _failure_billing(error)
@@ -279,5 +283,5 @@ def failed_attempt_cost(
         src = CostSource.REPORTED if details.get("actual_usd") is not None else CostSource.ESTIMATED
         return True, UsageCost(usd=Decimal(raw_cost), source=src)
     if isinstance(pe, ProviderError) and operation is not None and details.get("charged_document"):
-        return True, _charged_document_cost(pe, operation, auth_mode)
+        return True, _charged_document_cost(pe, operation, auth_mode, conversion_profile, limits)
     return True, None

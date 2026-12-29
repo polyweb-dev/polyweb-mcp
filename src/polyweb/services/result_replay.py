@@ -39,15 +39,12 @@ def _cost_and_latency(r: ct.SearchResponse | ct.FetchResponse) -> tuple[Decimal 
     if r.cache and r.cache.cached:
         cost: Decimal | None = Decimal("0")
     elif wf:
-        billable = [w for w in wf if w.is_billable_attempt]
-        cs = [w.cost_usd for w in billable if w.cost_usd is not None]
-        if cs:
-            total = sum(cs, Decimal("0"))
-            cost = None if total == 0 and len(cs) < len(billable) else total
-        elif len(billable) == 1 and billable[0].status == "success" and billable[0].usage is None:
-            cost = u.cost_usd if u is not None else None
-        else:
-            cost = None
+        bs = [w for w in wf if w.is_billable_attempt]
+        cs = [w.cost_usd for w in bs if w.cost_usd is not None]
+        bare = len(bs) == 1 and bs[0].status == "success" and bs[0].usage is None
+        cost = u.cost_usd if not cs and bare and u is not None else None
+        if cs and ((tot := sum(cs, Decimal("0"))) > 0 or len(cs) == len(bs)):
+            cost = tot
     elif u and u.cost_usd is not None:
         cost = u.cost_usd
     else:

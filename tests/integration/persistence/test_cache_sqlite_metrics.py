@@ -194,6 +194,31 @@ async def test_batch_events_sql_groupby_snapshot_buckets_and_window_bounds(tmp_p
         assert s_all.total_hits == 9 and s_all.window_hours >= 120 * 24
 
 
+async def test_unpriced_upstream_hit_increments_unpriced_hits_not_upstream_savings(
+    tmp_path: Path,
+) -> None:
+    db_path, t = tmp_path / "upstream-unpriced.db", _Tenant()
+    async with _open_store(db_path) as store:
+        ev = cm.CacheEventRecord(
+            project_id=t.proj,
+            account_id=t.acct,
+            operation="fetch",
+            provider="scrapecreators",
+            tier=HT.UPSTREAM,
+            hit=True,
+            origin=cm.CacheOrigin.UPSTREAM,
+            estimated_savings_usd=None,
+            observed_at=BASE_NOW - timedelta(seconds=30),
+        )
+        assert await store.record_events_batch([ev]) == 1
+        snap = await store.get_metrics_snapshot(window_seconds=3600, now=BASE_NOW)
+        assert snap.upstream_hits == 1 and snap.unpriced_hits == 1
+        assert snap.upstream_savings_usd == Decimal("0")
+        assert snap.estimated_savings_usd == Decimal("0")
+        assert snap.timeline[-1].unpriced_hits == 1
+        assert snap.timeline[-1].upstream_savings_usd == Decimal("0")
+
+
 async def test_bug08_hot_queries_excludes_zero_hits_and_orders_deterministically(
     tmp_path: Path,
 ) -> None:

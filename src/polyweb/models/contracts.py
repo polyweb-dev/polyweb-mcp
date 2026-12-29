@@ -195,13 +195,9 @@ class ProviderTraceItem(ContractModel):
 
     @property
     def is_billable_attempt(self) -> bool:
-        """Return whether this waterfall row succeeded or incurred a confirmed provider charge."""
-
-        return (
-            self.status == "success"
-            or self.billed is True
-            or (self.billed is not False and self.cost_usd is not None and self.cost_usd > 0)
-        )
+        """Whether this waterfall row succeeded or incurred a confirmed provider charge."""
+        paid = self.billed is not False and self.cost_usd is not None and self.cost_usd > 0
+        return self.status == "success" or self.billed is True or paid
 
     @field_validator("cost_usd", mode="before")
     @classmethod

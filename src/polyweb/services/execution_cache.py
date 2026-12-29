@@ -10,7 +10,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +35,10 @@ from polyweb.services.cache_semantic import SemanticCacheEngine
 from polyweb.services.cache_service import CacheService
 from polyweb.services.cache_telemetry import CacheTelemetryBatcher, UsageBatchSink
 from polyweb.services.settings import project_cache_policy_from_stored
+
+if TYPE_CHECKING:
+    from polyweb.models.provider_limits import AuthMode, CRDPriceProfile, LimitOperation
+    from polyweb.services.provider_limits import ProviderLimitsService
 
 type SearchUpstream = Callable[[legs.ExecutionPlan | None], Awaitable[ct.SearchResponse]]
 type FetchUpstream = Callable[[legs.ExecutionPlan | None], Awaitable[ct.FetchResponse]]
@@ -126,7 +130,7 @@ def build_execution_cache(
     secret_store: AsyncSecretStore | None = None,
     settings: Settings | None = None,
     sweep_interval_seconds: float | None = None,
-    limits: object = None,
+    limits_provider: Callable[[], ProviderLimitsService | None] | None = None,
 ) -> CacheService | None:
     """Open a sibling ``polyweb-cache.db`` ``CacheService``, failing open without CWD fallback."""
     if repository is None:
@@ -156,6 +160,11 @@ def build_execution_cache(
                 cfg.allow_private_endpoints or cfg.cache_allow_private_endpoints
             ),
         )
+
+        def _pricing(p: str, o: LimitOperation, m: AuthMode) -> CRDPriceProfile | None:
+            lim = limits_provider() if limits_provider is not None else None
+            return lim.pricing_profile(p, o, m) if lim and hasattr(lim, "pricing_profile") else None
+
         return CacheService(
             store,
             telemetry=telemetry,
@@ -163,7 +172,7 @@ def build_execution_cache(
             semantic=semantic,
             sweep_interval_seconds=interval,
             sweep_policy=load_policy,
-            pricing_profile=getattr(limits, "pricing_profile", None),
+            pricing_profile=_pricing if limits_provider is not None else None,
         )
     except BaseException:
         store.executor.close()

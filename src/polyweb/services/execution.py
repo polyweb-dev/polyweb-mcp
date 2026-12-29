@@ -405,7 +405,7 @@ class ExecutionService:
         self._cache_service = cache_service
         if cache_service is None and enable_cache:
             self._cache_service = execution_cache.build_execution_cache(
-                repository, secret_store=secret_store, limits=limits
+                repository, secret_store=secret_store, limits_provider=lambda: self.limits
             )
         self._closed = False
         # The observability argument exists for compositions that pre-build a
@@ -2349,8 +2349,7 @@ class ExecutionService:
     ) -> _FanoutLegOutcome:
         """Run one fanout leg, converting handled failures to the outcome record."""
 
-        timing = ProviderTiming()
-        started_ns = time.perf_counter_ns()
+        timing, started_ns = ProviderTiming(), time.perf_counter_ns()
         leg_ms: int | None = None
         attributes = {
             TraceAttribute.OPERATION: TraceOperation.SEARCH.value,
@@ -2402,6 +2401,7 @@ class ExecutionService:
                 _fanout_elapsed_ms(leg_ms, started_ns),
                 provider_latency_ms=timing.measured_latency_ms,
                 auth_mode=_adapter_auth_mode(leg.adapter),
+                limits=self._limits,
             )
         return _succeeded_fanout_outcome(
             leg.provider,
