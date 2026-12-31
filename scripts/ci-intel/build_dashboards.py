@@ -181,12 +181,20 @@ def barchart_panel(
     }
 
 
-def col_override(col: str, *, unit: str | None = None, decimals: int | None = None) -> dict[str, Any]:
-    props = []
+def col_override(
+    col: str,
+    *,
+    unit: str | None = None,
+    decimals: int | None = None,
+    color: str | None = None,
+) -> dict[str, Any]:
+    props: list[dict[str, Any]] = []
     if unit is not None:
         props.append({"id": "unit", "value": unit})
     if decimals is not None:
         props.append({"id": "decimals", "value": decimals})
+    if color is not None:
+        props.append({"id": "color", "value": {"mode": "fixed", "fixedColor": color}})
     return {"matcher": {"id": "byName", "options": col}, "properties": props}
 
 
@@ -516,9 +524,83 @@ LIMIT 50
 
 
 def build_perf_and_quality_dashboard() -> dict[str, Any]:
+    repo_flt = "match(repo_full_name, '^(${repo:regex})$')"
     wf_flt = "match(workflow_name, '^(${workflow:regex})$')"
+    status_flt = "match(status, '^(${status:regex})$')"
 
     panels = [
+        barchart_panel(
+            8,
+            "Job Runtime: Avg, Last 5 Avg & p95",
+            f"""
+WITH ranked AS (
+    SELECT
+        workflow_name,
+        duration_s,
+        row_number() OVER (PARTITION BY workflow_name ORDER BY created_at DESC, workflow_id DESC) AS rn
+    FROM ci_intel.v_workflow_runs
+    WHERE duration_s > 0 AND $__timeFilter(created_at) AND {repo_flt} AND {wf_flt} AND {status_flt}
+)
+SELECT
+    workflow_name AS job,
+    round(avg(duration_s), 1) AS Avg,
+    round(avgOrNullIf(duration_s, rn <= 5), 1) AS "Last 5 Avg",
+    round(quantile(0.95)(duration_s), 1) AS p95
+FROM ranked
+GROUP BY workflow_name
+ORDER BY Avg DESC
+""",
+            0,
+            0,
+            w=12,
+            h=10,
+            unit="s",
+            decimals=1,
+            description="Overall average, average of the 5 most recent runs, and p95 runtime per job (sorted by overall average).",
+            overrides=[
+                col_override("Avg", color="blue"),
+                col_override("Last 5 Avg", color="green"),
+                col_override("p95", color="orange"),
+            ],
+        ),
+        barchart_panel(
+            9,
+            "Last 5 Runs Duration by Job (Oldest -> Latest)",
+            f"""
+WITH ranked AS (
+    SELECT
+        workflow_name,
+        duration_s,
+        row_number() OVER (PARTITION BY workflow_name ORDER BY created_at DESC, workflow_id DESC) AS rn
+    FROM ci_intel.v_workflow_runs
+    WHERE duration_s > 0 AND $__timeFilter(created_at) AND {repo_flt} AND {wf_flt} AND {status_flt}
+)
+SELECT
+    workflow_name AS job,
+    round(avgOrNullIf(duration_s, rn = 5), 1) AS "Run -5",
+    round(avgOrNullIf(duration_s, rn = 4), 1) AS "Run -4",
+    round(avgOrNullIf(duration_s, rn = 3), 1) AS "Run -3",
+    round(avgOrNullIf(duration_s, rn = 2), 1) AS "Run -2",
+    round(avgOrNullIf(duration_s, rn = 1), 1) AS Latest
+FROM ranked
+GROUP BY workflow_name
+ORDER BY avg(duration_s) DESC
+""",
+            12,
+            0,
+            w=12,
+            h=10,
+            unit="s",
+            decimals=1,
+            description="Duration of each of the 5 most recent runs per job (left-to-right chronological, same job order as the summary chart).",
+            overrides=[
+                col_override("Run -5", color="#64748b"),
+                col_override("Run -4", color="#93c5fd"),
+                col_override("Run -3", color="#60a5fa"),
+                col_override("Run -2", color="#3b82f6"),
+                col_override("Latest", color="#22c55e"),
+            ],
+        ),
         table_panel(
             1,
             "VM Right-Sizing: Cgroup CPU, Memory & I/O by Workflow Step",
@@ -539,12 +621,12 @@ SELECT
     round(avg(cpu_throttled_ms), 0) AS avg_throttle_ms,
     round(avg(io_write_mb), 0) AS avg_io_write_mb
 FROM ci_intel.v_step_metrics
-WHERE has_cgroup_metrics = 1 AND $__timeFilter(started_at) AND {wf_flt}
+WHERE has_cgroup_metrics = 1 AND $__timeFilter(started_at) AND {repo_flt} AND {wf_flt}
 GROUP BY workflow_name, step_name, machine_type, cpus
 ORDER BY samples DESC, avg_wall_s DESC
 """,
             0,
-            0,
+            10,
             w=24,
             h=9,
             description="From existing test_reports/ci-metrics/*.json. Low avg_cpu_pct + low max_mem_mb = downsize candidate.",
@@ -562,10 +644,10 @@ ORDER BY samples DESC, avg_wall_s DESC
             "Daily Avg Workflow Duration by Suite (seconds)",
             f"SELECT toStartOfDay(created_at) AS time, workflow_name, round(avg(duration_s), 1) AS avg_s "
             f"FROM ci_intel.v_workflow_runs "
-            f"WHERE duration_s > 0 AND $__timeFilter(created_at) AND {wf_flt} "
+            f"WHERE duration_s > 0 AND $__timeFilter(created_at) AND {repo_flt} AND {wf_flt} AND {status_flt} "
             f"GROUP BY time, workflow_name ORDER BY time",
             0,
-            9,
+            19,
             w=12,
             h=8,
             unit="s",
@@ -575,12 +657,12 @@ ORDER BY samples DESC, avg_wall_s DESC
         ts_panel(
             3,
             "Backend Coverage Trend (%)",
-            "SELECT toStartOfDay(recorded_at) AS time, suite_scope, round(avg(line_coverage_pct), 2) AS line_cov_pct "
-            "FROM ci_intel.v_quality_snapshots "
-            "WHERE line_coverage_pct IS NOT NULL AND $__timeFilter(recorded_at) "
-            "GROUP BY time, suite_scope ORDER BY time",
+            f"SELECT toStartOfDay(recorded_at) AS time, suite_scope, round(avg(line_coverage_pct), 2) AS line_cov_pct "
+            f"FROM ci_intel.v_quality_snapshots "
+            f"WHERE line_coverage_pct IS NOT NULL AND $__timeFilter(recorded_at) AND {repo_flt} "
+            f"GROUP BY time, suite_scope ORDER BY time",
             12,
-            9,
+            19,
             w=12,
             h=8,
             unit="percent",
@@ -591,7 +673,7 @@ ORDER BY samples DESC, avg_wall_s DESC
         ts_panel(
             4,
             "Routing Latency Percentiles (Offline, ms)",
-            """
+            f"""
 SELECT
     recorded_at AS time,
     latency_p50_ms AS p50_ms,
@@ -599,11 +681,11 @@ SELECT
     latency_p95_ms AS p95_ms,
     latency_p99_ms AS p99_ms
 FROM ci_intel.v_quality_snapshots
-WHERE suite_scope = 'routing-latency-offline' AND latency_p50_ms IS NOT NULL AND $__timeFilter(recorded_at)
+WHERE suite_scope = 'routing-latency-offline' AND latency_p50_ms IS NOT NULL AND $__timeFilter(recorded_at) AND {repo_flt}
 ORDER BY time
 """,
             0,
-            17,
+            27,
             w=12,
             h=8,
             unit="ms",
@@ -614,7 +696,7 @@ ORDER BY time
         table_panel(
             5,
             "Recent Mutation & CRAP Snapshots",
-            """
+            f"""
 SELECT
     recorded_at,
     pipeline_number AS pipeline,
@@ -627,12 +709,12 @@ SELECT
     crap_functions_total AS crap_funcs,
     crap_above_threshold AS crap_over_30
 FROM ci_intel.v_quality_snapshots
-WHERE (mutants_total > 0 OR crap_functions_total > 0) AND $__timeFilter(recorded_at)
+WHERE (mutants_total > 0 OR crap_functions_total > 0) AND $__timeFilter(recorded_at) AND {repo_flt}
 ORDER BY recorded_at DESC
 LIMIT 40
 """,
             12,
-            17,
+            27,
             w=12,
             h=8,
             overrides=[col_override("mut_score_pct", unit="percent", decimals=2)],
@@ -650,13 +732,13 @@ SELECT
     round(avg(wall_s), 2) AS avg_s,
     max(recorded_at) AS last_failed
 FROM ci_intel.v_test_case_highlights
-WHERE outcome IN ('failed', 'error') AND $__timeFilter(recorded_at) AND {wf_flt}
+WHERE outcome IN ('failed', 'error') AND $__timeFilter(recorded_at) AND {repo_flt} AND {wf_flt}
 GROUP BY workflow_name, suite_scope, classname, test_name
 ORDER BY failures DESC, last_failed DESC
 LIMIT 30
 """,
             0,
-            25,
+            35,
             w=12,
             h=9,
             overrides=[col_override("avg_s", unit="s", decimals=2)],
@@ -675,13 +757,13 @@ SELECT
     round(avg(cpu_ratio), 2) AS avg_cpu_ratio,
     round(avg(rss_mib), 0) AS avg_rss_mib
 FROM ci_intel.v_test_case_highlights
-WHERE $__timeFilter(recorded_at) AND {wf_flt}
+WHERE $__timeFilter(recorded_at) AND {repo_flt} AND {wf_flt}
 GROUP BY workflow_name, classname, test_name
 ORDER BY avg_wall_s DESC
 LIMIT 30
 """,
             12,
-            25,
+            35,
             w=12,
             h=9,
             overrides=[
@@ -702,7 +784,9 @@ LIMIT 30
         "time": {"from": "now-60d", "to": "now"},
         "templating": {
             "list": [
+                query_var("repo", "Repository", "SELECT DISTINCT repo_full_name FROM ci_intel.v_workflow_runs ORDER BY 1"),
                 query_var("workflow", "Workflow", "SELECT DISTINCT workflow_name FROM ci_intel.v_workflow_runs ORDER BY 1"),
+                query_var("status", "Status", "SELECT DISTINCT status FROM ci_intel.v_workflow_runs WHERE duration_s > 0 ORDER BY 1"),
             ]
         },
         "panels": panels,
