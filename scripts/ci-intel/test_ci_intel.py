@@ -9,6 +9,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
+import build_dashboards
 import build_machine_pricing
 import clickhouse_client
 import parsers
@@ -278,7 +279,7 @@ class ShipTelemetryTests(unittest.TestCase):
             self.assertEqual([t for t, _ in ch.inserted], ["ci_intel.provisioner_events", "ci_intel.fleet_snapshots"])
 
 
-class MachinePricingDashboardTests(unittest.TestCase):
+class DashboardBuilderTests(unittest.TestCase):
     def test_machine_catalog_follows_policy_order_and_workflow_labels(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -306,6 +307,35 @@ class MachinePricingDashboardTests(unittest.TestCase):
         self.assertEqual(rows[0]["memory_gib"], 64)
         self.assertEqual(rows[2]["jobs"], "Manual only (any job)")
 
+    def test_dashboards_have_unique_ids_and_no_grid_overlaps(self) -> None:
+        dashboards = [
+            build_dashboards.build_cost_and_usage_dashboard(),
+            build_dashboards.build_perf_and_quality_dashboard(),
+            build_dashboards.build_live_fleet_dashboard(),
+            build_machine_pricing.build_machine_pricing_dashboard(),
+        ]
+        for dash in dashboards:
+            ids = [p["id"] for p in dash["panels"]]
+            self.assertEqual(len(ids), len(set(ids)), f"duplicate panel IDs in {dash['uid']}")
+            occupied: set[tuple[int, int]] = set()
+            for p in dash["panels"]:
+                gp = p["gridPos"]
+                for x in range(gp["x"], gp["x"] + gp["w"]):
+                    for y in range(gp["y"], gp["y"] + gp["h"]):
+                        self.assertNotIn((x, y), occupied, f"grid overlap in {dash['uid']} panel {p['id']}")
+                        occupied.add((x, y))
+
+    def test_perf_dashboard_includes_job_runtime_barcharts(self) -> None:
+        dash = build_dashboards.build_perf_and_quality_dashboard()
+        by_id = {p["id"]: p for p in dash["panels"]}
+        self.assertEqual(by_id[8]["type"], "barchart")
+        self.assertIn("avgOrNullIf(duration_s, rn <= 5)", by_id[8]["targets"][0]["rawSql"])
+        self.assertIn("quantile(0.95)(duration_s)", by_id[8]["targets"][0]["rawSql"])
+        self.assertEqual(by_id[9]["type"], "barchart")
+        self.assertIn("avgOrNullIf(duration_s, rn = 5)", by_id[9]["targets"][0]["rawSql"])
+        self.assertIn("avgOrNullIf(duration_s, rn = 1)", by_id[9]["targets"][0]["rawSql"])
+        var_names = [v["name"] for v in dash["templating"]["list"]]
+        self.assertEqual(var_names, ["repo", "workflow", "status"])
 
 
 if __name__ == "__main__":
