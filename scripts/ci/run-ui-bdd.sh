@@ -48,6 +48,7 @@ fi
 
 cd polyweb-ui
 pnpm bddgen
+"$UV_BIN" run --no-sync python "$REPO_ROOT/scripts/ci/intellici_shard.py" status
 # Stubbed scenarios run fully parallel across Playwright workers (see
 # playwright.config.ts). The default fills the spot worker but never exceeds
 # its cores; PLAYWRIGHT_WORKERS overrides it.
@@ -59,24 +60,57 @@ grep_args=(--grep "${PLAYWRIGHT_GREP:-@stub}")
 if [[ -n "${PLAYWRIGHT_GREP_INVERT:-}" ]]; then
   grep_args+=(--grep-invert "$PLAYWRIGHT_GREP_INVERT")
 fi
-for project in chromium chromium-serial; do
-  echo "Selected in ${project}: $(pnpm exec playwright test --list --project "$project" "${grep_args[@]}" 2>/dev/null | tail -n 1)"
-done
+parallel_args=("${grep_args[@]}")
+serial_args=("${grep_args[@]}")
+intellici_serial_args=()
+skip_parallel=0
+skip_serial=0
+if [[ -n "${SHARD_TESTS_B64:-}${SHARD_TESTS:-}${SHARD_INDEX:-}${SHARD_TOTAL:-}${INTELLICI_QUARANTINE_TESTS_B64:-}${INTELLICI_QUARANTINE_TESTS:-}${QUARANTINE_TESTS:-}${INTELLICI_SERIAL_TESTS_B64:-}" ]]; then
+  pw_list_file="$TEMP_DIR/pw-list.txt"
+  pnpm exec playwright test --list --project chromium --project chromium-serial "${grep_args[@]}" > "$pw_list_file"
+  _pw_lane() {
+    local -n out_arr=$2 skip_var=$3
+    local out_file="$TEMP_DIR/pw-${1}.args" rc=0
+    "$UV_BIN" run --no-sync python "$REPO_ROOT/scripts/ci/intellici_shard.py" playwright-args \
+      --lane="$1" --discovered="$pw_list_file" \
+      --base-grep="${PLAYWRIGHT_GREP:-@stub}" --base-grep-invert="${PLAYWRIGHT_GREP_INVERT:-}" > "$out_file" || rc=$?
+    if (( rc == 3 )); then skip_var=1
+    elif (( rc != 0 )); then exit "$rc"
+    elif [[ -s "$out_file" ]]; then mapfile -t out_arr < "$out_file"; fi
+  }
+  skip_is=0
+  _pw_lane parallel parallel_args skip_parallel
+  _pw_lane serial serial_args skip_serial
+  _pw_lane intellici-serial intellici_serial_args skip_is
+fi
+(( skip_parallel == 0 )) && echo "Selected in chromium: $(pnpm exec playwright test --list --project chromium "${parallel_args[@]}" 2>/dev/null | tail -n 1)" || true
+(( skip_serial == 0 )) && echo "Selected in chromium-serial: $(pnpm exec playwright test --list --project chromium-serial "${serial_args[@]}" 2>/dev/null | tail -n 1)" || true
 
 # Pass 1: everything except `@serial`, in parallel. An empty selection fails.
 # Pass 2: the `@serial` scenarios on one worker, only after pass 1 has
 # finished, so their fixed delay windows never compete with other workers.
 # The gate selection may hold no `@serial` scenario, so pass 2 may be empty.
+# Pass 3 (optional): dynamically classified IntelliCI serial-lane scenarios.
 # Each pass also writes a JUnit report for per-scenario durations and status.
 status=0
 junit_dir="$REPO_ROOT/test_reports/junit"
 mkdir -p "$junit_dir"
-PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report \
-PLAYWRIGHT_JUNIT_OUTPUT_FILE="$junit_dir/ui-bdd-chromium.xml" \
-  pnpm exec playwright test --project chromium "${grep_args[@]}" \
-    --reporter=line --reporter=html --reporter=junit || status=$?
-PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report/serial \
-PLAYWRIGHT_JUNIT_OUTPUT_FILE="$junit_dir/ui-bdd-chromium-serial.xml" \
-  pnpm exec playwright test --project chromium-serial --workers 1 --pass-with-no-tests \
-    "${grep_args[@]}" --reporter=line --reporter=html --reporter=junit || status=$?
+if (( skip_parallel == 0 )); then
+  PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report \
+  PLAYWRIGHT_JUNIT_OUTPUT_FILE="$junit_dir/ui-bdd-chromium.xml" \
+    pnpm exec playwright test --project chromium "${parallel_args[@]}" \
+      --reporter=line --reporter=html --reporter=junit || status=$?
+fi
+if (( skip_serial == 0 )); then
+  PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report/serial \
+  PLAYWRIGHT_JUNIT_OUTPUT_FILE="$junit_dir/ui-bdd-chromium-serial.xml" \
+    pnpm exec playwright test --project chromium-serial --workers 1 --pass-with-no-tests \
+      "${serial_args[@]}" --reporter=line --reporter=html --reporter=junit || status=$?
+fi
+if (( ${#intellici_serial_args[@]} > 0 )); then
+  PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report/intellici-serial \
+  PLAYWRIGHT_JUNIT_OUTPUT_FILE="$junit_dir/ui-bdd-chromium-intellici-serial.xml" \
+    pnpm exec playwright test --project chromium --workers 1 --pass-with-no-tests \
+      "${intellici_serial_args[@]}" --reporter=line --reporter=html --reporter=junit || status=$?
+fi
 exit "$status"

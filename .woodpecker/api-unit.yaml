@@ -60,7 +60,8 @@ steps:
             scripts/ci/check_file_length.py scripts/ci/check_layer_boundaries.py \
             scripts/ci/check_formal_drift.py \
             scripts/ci/check_pr_size.py scripts/ci/check_agent_context_budget.py \
-            scripts/ci/check_required_ci.py
+            scripts/ci/check_required_ci.py \
+            scripts/ci/intellici_shard.py scripts/ci/test_intellici_shard.py
           check_bg file-length test_reports/lint/python-file-lengths.txt \
             uv run --no-sync python scripts/ci/check_file_length.py \
             --json-out test_reports/lint/python-file-lengths.json
@@ -88,9 +89,28 @@ steps:
             uv run --no-sync python -m unittest discover -s scripts/ci-intel -p "test_*.py"
           wait_checks
           wait "$$ruff_json_pid" || true
+          uv run --no-sync python scripts/ci/intellici_shard.py status
+          intellici_args=()
+          skip_pytest=0
+          if [ -n "$${SHARD_TESTS_B64:-}$${SHARD_TESTS:-}$${SHARD_INDEX:-}$${SHARD_TOTAL:-}$${INTELLICI_QUARANTINE_TESTS_B64:-}$${INTELLICI_QUARANTINE_TESTS:-}$${QUARANTINE_TESTS:-}$${INTELLICI_PRIORITY_TESTS_B64:-}" ]; then
+            unit_disc=$$(mktemp) unit_args_file=$$(mktemp)
+            uv run --no-sync pytest --collect-only -q tests/unit > "$$unit_disc"
+            unit_rc=0
+            uv run --no-sync python scripts/ci/intellici_shard.py pytest-args --discovered "$$unit_disc" --target tests/unit > "$$unit_args_file" || unit_rc=$$?
+            if [ "$$unit_rc" -eq 3 ]; then skip_pytest=1; echo "IntelliCI selected 0 runnable unit tests; skipping pytest."
+            elif [ "$$unit_rc" -ne 0 ]; then rm -f "$$unit_disc" "$$unit_args_file"; exit "$$unit_rc"
+            elif [ -s "$$unit_args_file" ]; then mapfile -t intellici_args < "$$unit_args_file"; fi
+            rm -f "$$unit_disc" "$$unit_args_file"
+          fi
           # Coverage reports go to coverage/backend/unit, also after test failures.
-          check pytest /dev/null \
-            uv run python scripts/ci/backend_coverage.py run unit -- uv run pytest tests/unit -n auto -q --junitxml=test_reports/junit/api-unit.xml
+          if [ "$$skip_pytest" -eq 1 ]; then true
+          elif [ "$${#intellici_args[@]}" -gt 0 ]; then
+            check pytest /dev/null \
+              uv run python scripts/ci/backend_coverage.py run unit -- uv run pytest -n auto -q --junitxml=test_reports/junit/api-unit.xml "$${intellici_args[@]}"
+          else
+            check pytest /dev/null \
+              uv run python scripts/ci/backend_coverage.py run unit -- uv run pytest tests/unit -n auto -q --junitxml=test_reports/junit/api-unit.xml
+          fi
           if [ -n "$$failed" ]; then
             echo "Failed checks:$$failed" | tee test_reports/lint/summary.txt
             exit 1
