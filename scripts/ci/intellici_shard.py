@@ -40,8 +40,7 @@ def _dedupe(items: Sequence[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(v for v in vals if v))
 
 
-def decode_b64_list(raw: str, env_name: str) -> tuple[str, ...]:
-    """Decode unpadded URL-safe base64 UTF-8 JSON string array; fail-open on bad input."""
+def _parse_b64(raw: str, env_name: str) -> tuple[str, ...] | None:
     if not (text := raw.strip()):
         return ()
     try:
@@ -53,8 +52,13 @@ def decode_b64_list(raw: str, env_name: str) -> tuple[str, ...]:
             raise ValueError("non-string-list")
     except (ValueError, binascii.Error, UnicodeDecodeError):
         _log(f"ignoring malformed payload in {env_name}")
-        return ()
+        return None
     return _dedupe(data)
+
+
+def decode_b64_list(raw: str, env_name: str) -> tuple[str, ...]:
+    """Decode unpadded URL-safe base64 UTF-8 JSON string array; fail-open on bad input."""
+    return _parse_b64(raw, env_name) or ()
 
 
 def _load_list(env: Mapping[str, str], b64_key: str, *csv_keys: str) -> tuple[str, ...]:
@@ -93,12 +97,14 @@ class IntelliCIConfig:
     def from_env(cls, env: Mapping[str, str] | None = None) -> IntelliCIConfig:
         s = os.environ if env is None else env
         idx, total = _parse_shard_bounds(s)
+        raw = s.get("SHARD_TESTS_B64", "").strip()
+        st = _parse_b64(raw, "SHARD_TESTS_B64") if raw else _load_list(s, "", "SHARD_TESTS")
         qk = ("INTELLICI_QUARANTINE_TESTS", "QUARANTINE_TESTS")
         return cls(
             idx,
             total,
-            _load_list(s, "SHARD_TESTS_B64", "SHARD_TESTS"),
-            _load_list(s, "SHARD_KNOWN_TESTS_B64"),
+            st or (),
+            () if st is None else _load_list(s, "SHARD_KNOWN_TESTS_B64"),
             _load_list(s, "INTELLICI_QUARANTINE_TESTS_B64", *qk),
             _load_list(s, "INTELLICI_PRIORITY_TESTS_B64"),
             _load_list(s, "INTELLICI_SERIAL_TESTS_B64"),
@@ -111,8 +117,6 @@ class SelectionResult:
     selected: tuple[str, ...]
     quarantined: tuple[str, ...]
     used_hash_fallback: bool = False
-    matched_known: int = 0
-    remainder_unknown: int = 0
 
 
 def crc32_shard(name: str, shard_total: int) -> int:
@@ -154,8 +158,8 @@ def _match_ranks(items: Sequence[str], targets: Sequence[str]) -> dict[str, int]
 
 def _shard_partition(
     xs: Sequence[str], own: Sequence[str], k: Sequence[str], cfg: IntelliCIConfig, pw: bool = False
-) -> tuple[list[str], bool, int, int]:
-    """Partition `xs` with 100% union coverage; returns `(chosen, fallback, mk, ru)`."""
+) -> tuple[list[str], bool]:
+    """Partition `xs` with 100% union coverage; returns `(chosen, fallback)`."""
     i, n = cfg.shard_index, cfg.shard_total
     st, pfx, n_tot = f"{i}/{n}", "playwright " if pw else "", len(xs)
     if cfg.shard_known_tests:
@@ -174,22 +178,20 @@ def _shard_partition(
         chosen = list(xs) if pw else [x for x in xs if crc32_shard(x, n) == i]
         fb, mk, ru = bool(cfg.shard_tests), 0, len(chosen)
     _log(f"{pfx}shard {st} matched_known={mk} remainder_unknown={ru} total={len(chosen)}/{n_tot}")
-    return chosen, fb, mk, ru
+    return chosen, fb
 
 
 def select_tests(
     discovered: Sequence[str], cfg: IntelliCIConfig, *, exclude_quarantine: bool = False
 ) -> SelectionResult:
     """Apply deterministic sharding, quarantine filtering, and failure-first ordering."""
-    items, fb, mk, ru = list(_dedupe(discovered)), False, 0, 0
+    items, fb = list(_dedupe(discovered)), False
     if cfg.shard_total <= 1:
         chosen = items
     else:
-        own, kn = (
-            list(_match_ranks(items, cfg.shard_tests)),
-            list(_match_ranks(items, cfg.shard_known_tests)),
-        )
-        chosen, fb, mk, ru = _shard_partition(items, own, kn, cfg)
+        own = list(_match_ranks(items, cfg.shard_tests))
+        kn = list(_match_ranks(items, cfg.shard_known_tests))
+        chosen, fb = _shard_partition(items, own, kn, cfg)
     quarantined = list(_match_ranks(chosen, cfg.quarantine_tests))
     if exclude_quarantine and quarantined:
         q_set = set(quarantined)
@@ -197,7 +199,7 @@ def select_tests(
         _log(f"excluded {len(quarantined)} quarantined test(s)")
     if prio := _match_ranks(chosen, cfg.priority_tests):
         chosen = sorted(chosen, key=lambda n: prio.get(n, len(cfg.priority_tests)))
-    return SelectionResult(tuple(chosen), tuple(quarantined), fb, mk, ru)
+    return SelectionResult(tuple(chosen), tuple(quarantined), fb)
 
 
 def format_status(cfg: IntelliCIConfig) -> str:
@@ -219,8 +221,7 @@ def _behave_emit(names: Sequence[str], items: Sequence[str], excl: bool) -> list
         alt = "|".join(escape_regex(n) for n in bare)
         return rf"^(?!(?:{alt})\s*$).*$" if neg else rf"^(?:{alt})\s*$"
 
-    expr = _rx(names, excl)
-    if len(expr.encode("utf-8")) <= _MAX_REGEX_BYTES:
+    if len((expr := _rx(names, excl)).encode("utf-8")) <= _MAX_REGEX_BYTES:
         return ["--name", expr]
     if not excl and items:
         if not (excluded := [n for n in items if n not in set(names)]):
@@ -363,16 +364,15 @@ def _pw_emit(bg: str, bi: str, inc: Sequence[str], inv: Sequence[str], sh: str =
         args += ["--grep", f"(?=.*(?:{bg}))(?=.*(?:{alt}))" if bg else f"(?:{alt})"]
     elif bg:
         args += ["--grep", bg]
-    inv_p = ([f"(?:{bi})"] if bi else []) + (
+    if inv_p := ([f"(?:{bi})"] if bi else []) + (
         ["(?:" + "|".join(playwright_pattern(n) for n in inv) + ")"] if inv else []
-    )
-    if inv_p:
+    ):
         args += ["--grep-invert", "|".join(inv_p)]
     return [*args, f"--shard={sh}", "--pass-with-no-tests"] if sh else args
 
 
 def _pw_shard(
-    cfg: IntelliCIConfig, ents: Sequence[tuple[str, str]]
+    cfg: IntelliCIConfig, ents: Sequence[tuple[str, str]], bg: str = ""
 ) -> tuple[tuple[str, ...], str, bool]:
     if cfg.shard_total <= 1:
         return (), "", False
@@ -387,10 +387,10 @@ def _pw_shard(
     o_rx, k_rx = _pw_compile(cfg.shard_tests), _pw_compile(cfg.shard_known_tests)
     owned = [t for t in ts if o_rx and o_rx.search(t)]
     all_k = [t for t in ts if k_rx and k_rx.search(t)]
-    chosen, fb, _, _ = _shard_partition(ts, owned, all_k, cfg, pw=True)
+    chosen, fb = _shard_partition(ts, owned, all_k, cfg, pw=True)
     if fb or (not cfg.shard_known_tests and not cfg.shard_tests):
         return (), native, False
-    limit = _MAX_REGEX_BYTES * cfg.shard_total // 2
+    limit = _MAX_REGEX_BYTES - len(bg.encode()) - 64
     if sum(len(playwright_pattern(t).encode()) + 1 for t in ts) > limit:
         _log(f"playwright shard {native}: regex budget exceeded; falling back to --shard={native}")
         return (), native, False
@@ -413,7 +413,7 @@ def build_playwright_args(
     if disc is not None and not ents:
         _log("playwright-args received empty discovered list; failing open")
         return []
-    sh_names, native, empty_shard = _pw_shard(cfg, ents)
+    sh_names, native, empty_shard = _pw_shard(cfg, ents, bg)
     q = cfg.quarantine_tests if excl_q else ()
     if lane == "intellici-serial":
         if empty_shard:
@@ -435,10 +435,12 @@ def build_playwright_args(
         raise EmptySelectionError
     lane_sh = tuple(runnable) if ents and not native and sh_names else lane_sh
     out = _pw_emit(bg, bi, lane_sh, inv, native)
-    if cfg.shard_total > 1 and not native and any(len(a.encode()) > _MAX_REGEX_BYTES for a in out):
-        fb = f"{cfg.shard_index}/{cfg.shard_total}"
-        _log(f"playwright shard {fb}: --grep > {_MAX_REGEX_BYTES}B; falling back to --shard={fb}")
-        return _pw_emit(bg, bi, (), inv, fb)
+    if any(len(a.encode()) > _MAX_REGEX_BYTES for a in out):
+        _log(f"playwright args exceed {_MAX_REGEX_BYTES}B; failing open to unsharded suite")
+        fb = _pw_emit(bg, bi, (), inv)
+        if all(len(a.encode()) <= _MAX_REGEX_BYTES for a in fb):
+            return fb
+        return _pw_emit(bg, bi, (), ())
     return out
 
 

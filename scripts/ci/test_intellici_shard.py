@@ -407,24 +407,28 @@ class IntelliCIShardTests(unittest.TestCase):
             f"  [chromium] {_SEP} tests/features-gen/f_{i}.spec.js:4:3 {_SEP} S {_SEP} T {i} @stub"
             for i in range(20)
         )
-        for extra in ({}, {"SHARD_KNOWN_TESTS_B64": "malformed!payload"}):
+        for extra in (
+            {},
+            {"SHARD_KNOWN_TESTS_B64": "malformed!payload"},
+            {"SHARD_TESTS_B64": "malformed!slice", "SHARD_KNOWN_TESTS_B64": _b64(disc[:4])},
+        ):
             with self.subTest(extra=extra):
                 py_seen, bh_seen = [], []
                 for idx in range(1, 5):
-                    env = _senv(idx, 4, [disc[idx - 1], f"S::Scenario {idx - 1}"], **extra)
+                    env = {**_senv(idx, 4, [disc[idx - 1], f"S::Scenario {idx - 1}"]), **extra}
                     rc_p, out_p, err_p = _cli(
                         ["pytest-args", "--discovered=-"], env, "\n".join(disc)
                     )
                     self.assertEqual(rc_p, 0)
-                    self.assertIn("SHARD_KNOWN_TESTS_B64 absent", err_p)
+                    self.assertTrue("SHARD_KNOWN_TESTS_B64 absent" in err_p or "malformed" in err_p)
                     py_seen.extend(out_p.splitlines()[1:])
 
                     rc_b, out_b, err_b = _cli(["behave-args", "--discovered=-"], env, "\n".join(bh))
                     self.assertEqual(rc_b, 0)
-                    self.assertIn("SHARD_KNOWN_TESTS_B64 absent", err_b)
+                    self.assertTrue("SHARD_KNOWN_TESTS_B64 absent" in err_b or "malformed" in err_b)
                     bh_seen.extend(s for s in bh if re.search(out_b.splitlines()[1], s))
 
-                    pw_env = _senv(idx, 4, [f"S {_SEP} T {idx - 1}"], **extra)
+                    pw_env = {**_senv(idx, 4, [f"S {_SEP} T {idx - 1}"]), **extra}
                     pw_cmd = [
                         "playwright-args",
                         "--lane=parallel",
@@ -436,7 +440,7 @@ class IntelliCIShardTests(unittest.TestCase):
                         (rc_w, out_w.splitlines()),
                         (0, ["--grep", "@stub", f"--shard={idx}/4", "--pass-with-no-tests"]),
                     )
-                    self.assertIn("SHARD_KNOWN_TESTS_B64 absent", err_w)
+                    self.assertTrue("SHARD_KNOWN_TESTS_B64 absent" in err_w or "malformed" in err_w)
                 self.assertEqual((len(py_seen), set(py_seen)), (len(disc), set(disc)))
                 self.assertEqual((len(bh_seen), set(bh_seen)), (len(bh), set(bh)))
 
@@ -490,23 +494,67 @@ class IntelliCIShardTests(unittest.TestCase):
         )
 
     def test_oversized_regex_and_argv_guards(self) -> None:
+        # 1) Playwright N=4 total bytes in (64 KiB, 128 KiB]: all shards fall back symmetrically.
         pad = "x" * 180
         big_pw = "\n".join(
             f"  [chromium] {_SEP} s_{i}.spec.js:1:1 {_SEP} Suite {_SEP} {pad}_{i} @stub"
             for i in range(400)
         )
-        pw_env = _senv(
-            1, 2, [f"Suite {_SEP} {pad}_0"], [f"Suite {_SEP} {pad}_0", f"Suite {_SEP} {pad}_1"]
+        kn4 = [f"Suite {_SEP} {pad}_{i}" for i in range(4)]
+        for idx in range(1, 5):
+            rc, out, err = _cli(
+                ["playwright-args", "--lane=parallel", "--discovered=-", "--base-grep=@stub"],
+                _senv(idx, 4, [kn4[idx - 1]], kn4),
+                big_pw,
+            )
+            self.assertEqual(
+                (rc, out.splitlines()),
+                (0, ["--grep", "@stub", f"--shard={idx}/4", "--pass-with-no-tests"]),
+            )
+            self.assertIn("regex budget exceeded", err)
+
+        # 2) Playwright N=2 near 64 KiB (~65.3 KiB): fits with @stub, falls back with long bg.
+        near_pw = "\n".join(
+            f"  [chromium] {_SEP} n_{i}.spec.js:1:1 {_SEP} S {_SEP} {'a' * 170}_{i} @stub"
+            for i in range(318)
         )
-        rc, out, err = _cli(
+        near_k = [f"S {_SEP} {'a' * 170}_0", f"S {_SEP} {'a' * 170}_1"]
+        rc_ok, out_ok, _ = _cli(
             ["playwright-args", "--lane=parallel", "--discovered=-", "--base-grep=@stub"],
-            pw_env,
-            big_pw,
+            _senv(1, 2, [near_k[0]], near_k),
+            near_pw,
+        )
+        self.assertEqual(rc_ok, 0)
+        self.assertNotIn("--shard=1/2", out_ok)
+        long_bg = "@stub|" + "t" * 500
+        for idx in (1, 2):
+            rc_n, out_n, err_n = _cli(
+                ["playwright-args", "--lane=parallel", "--discovered=-", f"--base-grep={long_bg}"],
+                _senv(idx, 2, [near_k[idx - 1]], near_k),
+                near_pw,
+            )
+            self.assertEqual(
+                (rc_n, out_n.splitlines()),
+                (0, ["--grep", long_bg, f"--shard={idx}/2", "--pass-with-no-tests"]),
+            )
+            self.assertIn("regex budget exceeded", err_n)
+
+        # 3) Omitted --discovered overflowing --grep / --grep-invert: unsharded fail-open.
+        huge_slc = [f"Suite {_SEP} {pad}_{i}" for i in range(400)]
+        rc_u, out_u, err_u = _cli(
+            ["playwright-args", "--lane=parallel", "--base-grep=@stub"],
+            _senv(1, 2, huge_slc, huge_slc, INTELLICI_QUARANTINE_TESTS_B64=_b64(["Q1"])),
         )
         self.assertEqual(
-            (rc, out.splitlines()), (0, ["--grep", "@stub", "--shard=1/2", "--pass-with-no-tests"])
+            (rc_u, out_u.splitlines()),
+            (0, ["--grep", "@stub", "--grep-invert", r"(?:Q1(?:\s+@|\s*$))"]),
         )
-        self.assertIn("regex budget exceeded", err)
+        self.assertIn("failing open to unsharded suite", err_u)
+        rc_inv, out_inv, _ = _cli(
+            ["playwright-args", "--lane=parallel", "--base-grep=@stub"],
+            _senv(1, 2, huge_slc, huge_slc, INTELLICI_QUARANTINE_TESTS_B64=_b64(huge_slc)),
+        )
+        self.assertEqual((rc_inv, out_inv.splitlines()), (0, ["--grep", "@stub"]))
 
         big_bh = [f"Scenario_{i}_{'y' * 220}" for i in range(700)]
         rc_b, out_b, err_b = _cli(
