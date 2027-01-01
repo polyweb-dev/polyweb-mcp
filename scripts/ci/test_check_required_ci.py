@@ -236,6 +236,89 @@ class RequiredCiTests(unittest.TestCase):
         )
         self.assertEqual(rerun.state, "success")
 
+    def test_sharded_woodpecker_contexts(self) -> None:
+        def st(ctx: str, state: str, ts: str = "2027-01-01T10:00:00Z") -> dict[str, object]:
+            return {"context": ctx, "state": state, "updated_at": ts}
+
+        cases: list[tuple[str, list[dict[str, object]], str]] = [
+            (
+                "all-shards-pass",
+                [
+                    st("ci/woodpecker/manual/api-unit/1", "pending", "2027-01-01T10:00:00Z"),
+                    st("ci/woodpecker/manual/api-unit/1", "success", "2027-01-01T10:05:00Z"),
+                    st("ci/woodpecker/manual/api-unit/2", "success", "2027-01-01T10:04:00Z"),
+                ],
+                "success",
+            ),
+            (
+                "shard-pending",
+                [
+                    st("ci/woodpecker/manual/api-unit/1", "success"),
+                    st("ci/woodpecker/manual/api-unit/2", "pending"),
+                ],
+                "pending",
+            ),
+            (
+                "shard-failure-and-error",
+                [
+                    st("ci/woodpecker/manual/api-unit/1", "success"),
+                    st("ci/woodpecker/manual/api-unit/2", "failure"),
+                    st("ci/woodpecker/manual/api-unit/3", "error"),
+                    st("ci/woodpecker/manual/api-unit/4", "pending"),
+                ],
+                "failure",
+            ),
+            (
+                "invalid-suffixes-ignored",
+                [
+                    st("ci/woodpecker/manual/api-unit/foo", "success"),
+                    st("ci/woodpecker/manual/api-unit/0", "success"),
+                    st("ci/woodpecker/manual/api-unit/01", "success"),
+                    st("ci/woodpecker/manual/api-unit/1/2", "success"),
+                    st("ci/woodpecker/manual/api-unit/²", "success"),
+                ],
+                "pending",
+            ),
+            (
+                "newer-sharded-pending-beats-older-unsharded-success",
+                [
+                    st("ci/woodpecker/manual/api-unit", "success", "2027-01-01T10:00:00Z"),
+                    st("ci/woodpecker/manual/api-unit/1", "success", "2027-01-01T11:02:00Z"),
+                    st("ci/woodpecker/manual/api-unit/2", "pending", "2027-01-01T11:00:00Z"),
+                ],
+                "pending",
+            ),
+            (
+                "newer-unsharded-success-beats-older-sharded-failure",
+                [
+                    st("ci/woodpecker/manual/api-unit/1", "success", "2027-01-01T10:01:00Z"),
+                    st("ci/woodpecker/manual/api-unit/2", "failure", "2027-01-01T10:02:00Z"),
+                    st("ci/woodpecker/manual/api-unit", "success", "2027-01-01T11:00:00Z"),
+                ],
+                "success",
+            ),
+            (
+                "tie-timestamp-fails-closed",
+                [
+                    st("ci/woodpecker/manual/api-unit", "success", "2027-01-01T11:00:00Z"),
+                    st("ci/woodpecker/manual/api-unit/1", "failure", "2027-01-01T11:00:00Z"),
+                ],
+                "failure",
+            ),
+            (
+                "newer-sharded-manual-beats-older-sharded-push",
+                [
+                    st("ci/woodpecker/push/api-unit/1", "failure", "2027-01-01T10:00:00Z"),
+                    st("ci/woodpecker/manual/api-unit/1", "success", "2027-01-01T11:00:00Z"),
+                    st("ci/woodpecker/manual/api-unit/2", "success", "2027-01-01T11:01:00Z"),
+                ],
+                "success",
+            ),
+        ]
+        for name, statuses, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(gate.evaluate_gate(["api-unit"], statuses).state, expected)
+
     def test_status_event_filters_self_and_prs(self) -> None:
         sha = "a" * 40
         client = _FakeGitHubClient(
