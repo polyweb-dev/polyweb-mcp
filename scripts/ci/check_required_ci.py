@@ -59,6 +59,7 @@ def _load_formal_watched_paths(root: Path | None = None) -> frozenset[str]:
 
 _STATE_RANK: dict[str, int] = {"error": 1, "failure": 2, "pending": 3, "success": 4}
 _NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+_SHARD_NUM_RE = re.compile(r"^[1-9][0-9]*$")
 
 GateState = Literal["success", "pending", "failure"]
 
@@ -147,19 +148,41 @@ def _truncate(text: str, limit: int = MAX_DESCRIPTION_LEN) -> str:
     return text if len(text) <= limit else text[: limit - 3].rstrip(" ,;:") + "..."
 
 
+def _match_suite_group(suite: str, context: str) -> tuple[str, bool] | None:
+    """Return `(event, is_sharded)` if `context` matches a Woodpecker status for `suite`."""
+    for event in WOODPECKER_EVENTS:
+        base = f"ci/woodpecker/{event}/{suite}"
+        if context == base:
+            return (event, False)
+        if context.startswith(f"{base}/") and _SHARD_NUM_RE.fullmatch(context[len(base) + 1 :]):
+            return (event, True)
+    return None
+
+
 def _suite_state(suite: str, statuses: Sequence[dict[str, object]]) -> str | None:
-    contexts = {f"ci/woodpecker/{event}/{suite}" for event in WOODPECKER_EVENTS}
-    matches = [item for item in statuses if str(item.get("context") or "") in contexts]
-    if not matches:
+    groups: dict[tuple[str, bool], dict[str, tuple[str, str]]] = {}
+    for item in statuses:
+        ctx = str(item.get("context") or "")
+        if (group := _match_suite_group(suite, ctx)) is None:
+            continue
+        entry = (str(item.get("updated_at") or ""), str(item.get("state") or "pending"))
+        prev = groups.setdefault(group, {}).get(ctx)
+        if prev is None or (entry[0], -_STATE_RANK.get(entry[1], 0)) > (
+            prev[0],
+            -_STATE_RANK.get(prev[1], 0),
+        ):
+            groups[group][ctx] = entry
+    if not groups:
         return None
-    best = max(
-        matches,
-        key=lambda i: (
-            str(i.get("updated_at") or ""),
-            _STATE_RANK.get(str(i.get("state") or ""), 0),
-        ),
-    )
-    return str(best.get("state") or "pending")
+    candidates = [
+        (
+            max(ts for ts, _ in per_ctx.values()),
+            min((st for _, st in per_ctx.values()), key=lambda s: _STATE_RANK.get(s, 0)),
+        )
+        for per_ctx in groups.values()
+    ]
+    _, state = max(candidates, key=lambda c: (c[0], -_STATE_RANK.get(c[1], 0)))
+    return state
 
 
 def evaluate_gate(
