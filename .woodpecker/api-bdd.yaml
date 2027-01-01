@@ -34,13 +34,20 @@ steps:
           uv run polyweb-db upgrade
           uv run --no-sync python scripts/ci/intellici_shard.py status
           behave_args=()
-          if [ -n "$${SHARD_TESTS_B64:-}$${SHARD_TESTS:-}$${SHARD_INDEX:-}$${SHARD_TOTAL:-}$${INTELLICI_QUARANTINE_TESTS_B64:-}$${INTELLICI_QUARANTINE_TESTS:-}$${INTELLICI_PRIORITY_TESTS_B64:-}" ]; then
-            mapfile -t behave_args < <(
-              uv run --no-sync python -c "import sys; from behave.configuration import Configuration; from behave.runner_util import collect_feature_locations, parse_features; c = Configuration(command_args=sys.argv[1:]); print(chr(10).join(s.name for f in parse_features(collect_feature_locations([sys.argv[1]])) for s in f.walk_scenarios() if s.should_run_with_tags(c.tag_expression)))" tests/bdd/features "--tags=not @live and not @latency" \
-                | uv run --no-sync python scripts/ci/intellici_shard.py behave-args --discovered -
-            )
+          skip_behave=0
+          if [ -n "$${SHARD_TESTS_B64:-}$${SHARD_TESTS:-}$${SHARD_INDEX:-}$${SHARD_TOTAL:-}$${INTELLICI_QUARANTINE_TESTS_B64:-}$${INTELLICI_QUARANTINE_TESTS:-}$${QUARANTINE_TESTS:-}$${INTELLICI_PRIORITY_TESTS_B64:-}" ]; then
+            bdd_disc=$$(mktemp) bdd_args_file=$$(mktemp)
+            uv run --no-sync python -c "import sys; from behave.configuration import Configuration; from behave.runner_util import collect_feature_locations, parse_features; c = Configuration(command_args=sys.argv[1:]); print(chr(10).join(s.name for f in parse_features(collect_feature_locations([sys.argv[1]])) for s in f.walk_scenarios() if s.should_run_with_tags(c.tag_expression)))" tests/bdd/features "--tags=not @live and not @latency" > "$$bdd_disc"
+            bdd_rc=0
+            uv run --no-sync python scripts/ci/intellici_shard.py behave-args --discovered "$$bdd_disc" > "$$bdd_args_file" || bdd_rc=$$?
+            if [ "$$bdd_rc" -eq 3 ]; then skip_behave=1; echo "IntelliCI selected 0 runnable BDD scenarios; skipping behave."
+            elif [ "$$bdd_rc" -ne 0 ]; then rm -f "$$bdd_disc" "$$bdd_args_file"; exit "$$bdd_rc"
+            elif [ -s "$$bdd_args_file" ]; then mapfile -t behave_args < "$$bdd_args_file"; fi
+            rm -f "$$bdd_disc" "$$bdd_args_file"
           fi
-          uv run behave tests/bdd/features --tags="not @live and not @latency" $${behave_args[@]+"$${behave_args[@]}"} --junit --junit-directory test_reports/junit/api-bdd
+          if [ "$$skip_behave" -eq 0 ]; then
+            uv run behave tests/bdd/features --tags="not @live and not @latency" $${behave_args[@]+"$${behave_args[@]}"} --junit --junit-directory test_reports/junit/api-bdd
+          fi
         '
 
   upload-artifacts:

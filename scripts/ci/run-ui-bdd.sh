@@ -56,28 +56,35 @@ cores=$(nproc)
 default_workers=$(( cores < 12 ? cores : 12 ))
 export PLAYWRIGHT_WORKERS="${PLAYWRIGHT_WORKERS:-$default_workers}"
 echo "Playwright workers: ${PLAYWRIGHT_WORKERS} (nproc ${cores})"
-base_grep="${PLAYWRIGHT_GREP:-@stub}"
-base_grep_invert="${PLAYWRIGHT_GREP_INVERT:-}"
-grep_args=(--grep "$base_grep")
-if [[ -n "$base_grep_invert" ]]; then
-  grep_args+=(--grep-invert "$base_grep_invert")
+grep_args=(--grep "${PLAYWRIGHT_GREP:-@stub}")
+if [[ -n "${PLAYWRIGHT_GREP_INVERT:-}" ]]; then
+  grep_args+=(--grep-invert "$PLAYWRIGHT_GREP_INVERT")
 fi
 parallel_args=("${grep_args[@]}")
 serial_args=("${grep_args[@]}")
 intellici_serial_args=()
-if [[ -n "${SHARD_TESTS_B64:-}${SHARD_TESTS:-}${SHARD_INDEX:-}${SHARD_TOTAL:-}${INTELLICI_QUARANTINE_TESTS_B64:-}${INTELLICI_QUARANTINE_TESTS:-}${INTELLICI_SERIAL_TESTS_B64:-}" ]]; then
-  _pw_args() {
+skip_parallel=0
+skip_serial=0
+if [[ -n "${SHARD_TESTS_B64:-}${SHARD_TESTS:-}${SHARD_INDEX:-}${SHARD_TOTAL:-}${INTELLICI_QUARANTINE_TESTS_B64:-}${INTELLICI_QUARANTINE_TESTS:-}${QUARANTINE_TESTS:-}${INTELLICI_SERIAL_TESTS_B64:-}" ]]; then
+  pw_list_file="$TEMP_DIR/pw-list.txt"
+  pnpm exec playwright test --list --project chromium --project chromium-serial "${grep_args[@]}" > "$pw_list_file"
+  _pw_lane() {
+    local -n out_arr=$2 skip_var=$3
+    local out_file="$TEMP_DIR/pw-${1}.args" rc=0
     "$UV_BIN" run --no-sync python "$REPO_ROOT/scripts/ci/intellici_shard.py" playwright-args \
-      --lane "$1" --base-grep "$base_grep" --base-grep-invert "$base_grep_invert"
+      --lane="$1" --discovered="$pw_list_file" \
+      --base-grep="${PLAYWRIGHT_GREP:-@stub}" --base-grep-invert="${PLAYWRIGHT_GREP_INVERT:-}" > "$out_file" || rc=$?
+    if (( rc == 3 )); then skip_var=1
+    elif (( rc != 0 )); then exit "$rc"
+    elif [[ -s "$out_file" ]]; then mapfile -t out_arr < "$out_file"; fi
   }
-  mapfile -t override_parallel < <(_pw_args parallel)
-  if (( ${#override_parallel[@]} > 0 )); then parallel_args=("${override_parallel[@]}"); fi
-  mapfile -t override_serial < <(_pw_args serial)
-  if (( ${#override_serial[@]} > 0 )); then serial_args=("${override_serial[@]}"); fi
-  mapfile -t intellici_serial_args < <(_pw_args intellici-serial)
+  skip_is=0
+  _pw_lane parallel parallel_args skip_parallel
+  _pw_lane serial serial_args skip_serial
+  _pw_lane intellici-serial intellici_serial_args skip_is
 fi
-echo "Selected in chromium: $(pnpm exec playwright test --list --project chromium "${parallel_args[@]}" 2>/dev/null | tail -n 1)"
-echo "Selected in chromium-serial: $(pnpm exec playwright test --list --project chromium-serial "${serial_args[@]}" 2>/dev/null | tail -n 1)"
+(( skip_parallel == 0 )) && echo "Selected in chromium: $(pnpm exec playwright test --list --project chromium "${parallel_args[@]}" 2>/dev/null | tail -n 1)" || true
+(( skip_serial == 0 )) && echo "Selected in chromium-serial: $(pnpm exec playwright test --list --project chromium-serial "${serial_args[@]}" 2>/dev/null | tail -n 1)" || true
 
 # Pass 1: everything except `@serial`, in parallel. An empty selection fails.
 # Pass 2: the `@serial` scenarios on one worker, only after pass 1 has
@@ -88,14 +95,18 @@ echo "Selected in chromium-serial: $(pnpm exec playwright test --list --project 
 status=0
 junit_dir="$REPO_ROOT/test_reports/junit"
 mkdir -p "$junit_dir"
-PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report \
-PLAYWRIGHT_JUNIT_OUTPUT_FILE="$junit_dir/ui-bdd-chromium.xml" \
-  pnpm exec playwright test --project chromium "${parallel_args[@]}" \
-    --reporter=line --reporter=html --reporter=junit || status=$?
-PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report/serial \
-PLAYWRIGHT_JUNIT_OUTPUT_FILE="$junit_dir/ui-bdd-chromium-serial.xml" \
-  pnpm exec playwright test --project chromium-serial --workers 1 --pass-with-no-tests \
-    "${serial_args[@]}" --reporter=line --reporter=html --reporter=junit || status=$?
+if (( skip_parallel == 0 )); then
+  PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report \
+  PLAYWRIGHT_JUNIT_OUTPUT_FILE="$junit_dir/ui-bdd-chromium.xml" \
+    pnpm exec playwright test --project chromium "${parallel_args[@]}" \
+      --reporter=line --reporter=html --reporter=junit || status=$?
+fi
+if (( skip_serial == 0 )); then
+  PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report/serial \
+  PLAYWRIGHT_JUNIT_OUTPUT_FILE="$junit_dir/ui-bdd-chromium-serial.xml" \
+    pnpm exec playwright test --project chromium-serial --workers 1 --pass-with-no-tests \
+      "${serial_args[@]}" --reporter=line --reporter=html --reporter=junit || status=$?
+fi
 if (( ${#intellici_serial_args[@]} > 0 )); then
   PLAYWRIGHT_HTML_OUTPUT_DIR=playwright-report/intellici-serial \
   PLAYWRIGHT_JUNIT_OUTPUT_FILE="$junit_dir/ui-bdd-chromium-intellici-serial.xml" \

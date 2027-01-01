@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""IntelliCI Milestone 2 sharding, quarantine, serial-lane, and fail-fast ordering helper.
-
-Pure-stdlib CI helper: decodes IntelliCI env vars (fail-open on bad input) and emits
-shell-safe per-line arguments for Behave, pytest, and Playwright (no-op when unset).
-"""
+"""IntelliCI M2 sharding, quarantine, serial-lane & fail-fast helper (stdlib; exit 3 = empty)."""
 
 from __future__ import annotations
 
@@ -19,8 +15,16 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+EXIT_EMPTY_SELECTION = 3
+_PW_SEP = "\u203a"
 _B64_RE = re.compile(r"^[A-Za-z0-9_-]+=*$")
 _REGEX_META_RE = re.compile(r"([.^$*+?{}\[\]\\|()])")
+_PW_LOC_RE = re.compile(r":\d+:\d+$")
+_PW_PROJ_RE = re.compile(rf"^\[([^\]]+)\]\s*{_PW_SEP}\s*(.+)$")
+
+
+class EmptySelectionError(Exception):
+    """Raised when an active shard/quarantine filter leaves 0 runnable tests."""
 
 
 def _log(msg: str) -> None:
@@ -28,55 +32,45 @@ def _log(msg: str) -> None:
 
 
 def _dedupe(items: Sequence[str]) -> tuple[str, ...]:
-    return tuple(
-        dict.fromkeys(c for r in items if (c := r.replace("\r", " ").replace("\n", " ").strip()))
-    )
+    vals = (r.replace("\r", " ").replace("\n", " ").strip() for r in items)
+    return tuple(dict.fromkeys(v for v in vals if v))
 
 
 def decode_b64_list(raw: str, env_name: str) -> tuple[str, ...]:
     """Decode unpadded URL-safe base64 UTF-8 JSON string array; fail-open on bad input."""
-    text = raw.strip()
-    if not text:
-        return ()
-    if not _B64_RE.fullmatch(text):
-        _log(f"ignoring invalid base64url in {env_name}")
+    if not (text := raw.strip()):
         return ()
     try:
+        if not _B64_RE.fullmatch(text):
+            raise ValueError("invalid base64url")
         padded = text + "=" * (-len(text) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        if not isinstance(data, list) or any(not isinstance(x, str) for x in data):
+            raise ValueError("non-string-list")
     except (ValueError, binascii.Error, UnicodeDecodeError):
         _log(f"ignoring malformed payload in {env_name}")
         return ()
-    if not isinstance(payload, list) or any(not isinstance(x, str) for x in payload):
-        _log(f"ignoring non-string-list payload in {env_name}")
-        return ()
-    return _dedupe(payload)
+    return _dedupe(data)
 
 
 def _load_list(env: Mapping[str, str], b64_key: str, *csv_keys: str) -> tuple[str, ...]:
     if raw_b64 := env.get(b64_key, "").strip():
         return decode_b64_list(raw_b64, b64_key)
-    for key in csv_keys:
-        if raw := env.get(key, "").strip():
-            return _dedupe(raw.split(","))
-    return ()
+    return next((_dedupe(r.split(",")) for k in csv_keys if (r := env.get(k, "").strip())), ())
 
 
 def _parse_shard_bounds(env: Mapping[str, str]) -> tuple[int, int]:
-    raw_t, raw_i = env.get("SHARD_TOTAL", "").strip(), env.get("SHARD_INDEX", "").strip()
-    if not raw_t:
-        if raw_i and raw_i != "1":
-            _log(f"SHARD_INDEX={raw_i!r} ignored without SHARD_TOTAL")
+    rt, ri = env.get("SHARD_TOTAL", "").strip(), env.get("SHARD_INDEX", "").strip()
+    if not rt:
+        if ri not in ("", "1"):
+            _log(f"SHARD_INDEX={ri!r} ignored without SHARD_TOTAL")
         return 1, 1
-    total = int(raw_t) if raw_t.isdigit() and int(raw_t) >= 1 else None
-    if total is None or (total == 1 and raw_i and raw_i != "1"):
-        _log(f"ignoring invalid SHARD_TOTAL={raw_t!r} / SHARD_INDEX={raw_i!r}")
+    total = int(rt) if rt.isascii() and rt.isdigit() and int(rt) >= 1 else None
+    if total == 1 and ri in ("", "1"):
         return 1, 1
-    if total == 1:
-        return 1, 1
-    if raw_i.isdigit() and 1 <= int(raw_i) <= total:
-        return int(raw_i), total
-    _log(f"invalid SHARD_INDEX={raw_i!r} for SHARD_TOTAL={total}; disabling sharding")
+    if total and total > 1 and ri.isascii() and ri.isdigit() and 1 <= int(ri) <= total:
+        return int(ri), total
+    _log(f"ignoring invalid SHARD_TOTAL={rt!r} / SHARD_INDEX={ri!r}")
     return 1, 1
 
 
@@ -92,27 +86,17 @@ class IntelliCIConfig:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> IntelliCIConfig:
-        src = os.environ if env is None else env
-        idx, total = _parse_shard_bounds(src)
+        s = os.environ if env is None else env
+        idx, total = _parse_shard_bounds(s)
+        qk = ("INTELLICI_QUARANTINE_TESTS", "QUARANTINE_TESTS")
         return cls(
-            shard_index=idx,
-            shard_total=total,
-            shard_tests=_load_list(src, "SHARD_TESTS_B64", "SHARD_TESTS"),
-            quarantine_tests=_load_list(
-                src,
-                "INTELLICI_QUARANTINE_TESTS_B64",
-                "INTELLICI_QUARANTINE_TESTS",
-                "QUARANTINE_TESTS",
-            ),
-            priority_tests=_load_list(src, "INTELLICI_PRIORITY_TESTS_B64"),
-            serial_tests=_load_list(src, "INTELLICI_SERIAL_TESTS_B64"),
-            playwright_workers=src.get("PLAYWRIGHT_WORKERS", "").strip(),
-        )
-
-    @property
-    def has_overrides(self) -> bool:
-        return self.shard_total > 1 or bool(
-            self.shard_tests or self.quarantine_tests or self.priority_tests or self.serial_tests
+            idx,
+            total,
+            _load_list(s, "SHARD_TESTS_B64", "SHARD_TESTS"),
+            _load_list(s, "INTELLICI_QUARANTINE_TESTS_B64", *qk),
+            _load_list(s, "INTELLICI_PRIORITY_TESTS_B64"),
+            _load_list(s, "INTELLICI_SERIAL_TESTS_B64"),
+            s.get("PLAYWRIGHT_WORKERS", "").strip(),
         )
 
 
@@ -133,276 +117,293 @@ def escape_regex(text: str) -> str:
     return _REGEX_META_RE.sub(r"\\\1", text)
 
 
-def _filter_matching(items: Sequence[str], targets: Sequence[str]) -> list[str]:
-    if not targets:
-        return []
-    exact, leaf = set(targets), {t for t in targets if "::" not in t and "/" not in t}
-    return [n for n in items if n in exact or ("::" in n and n.rsplit("::", 1)[-1] in leaf)]
-
-
-def order_priority(items: Sequence[str], priority_tests: Sequence[str]) -> list[str]:
-    """Place priority tests first in exact priority order, preserving remaining order."""
-    if not priority_tests or not items:
-        return list(items)
-    exact = {n: i for i, n in enumerate(priority_tests)}
-    leaf = {n: i for i, n in enumerate(priority_tests) if "::" not in n and "/" not in n}
-    default = len(priority_tests)
-    return sorted(
-        items,
-        key=lambda n: (
-            exact[n]
-            if n in exact
-            else (leaf.get(n.rsplit("::", 1)[-1], default) if "::" in n else default)
-        ),
-    )
+def _match_ranks(items: Sequence[str], targets: Sequence[str]) -> dict[str, int]:
+    """Match discovered items against exact nodeids, JUnit `classname::name`, or bare leaves."""
+    if not targets or not items:
+        return {}
+    exact, leaf, suffix = {}, {}, {}
+    for i, t in enumerate(targets):
+        exact.setdefault(t, i)
+        if "::" in t:
+            suffix.setdefault(t.rsplit("::", 1)[-1].strip(), i)
+        elif "/" not in t.split("[", 1)[0]:
+            leaf.setdefault(t, i)
+    ranks: dict[str, int] = {}
+    for n in items:
+        if n in exact:
+            r: int | None = exact[n]
+        elif "::" in n:
+            parts = n.split("::")
+            mod = parts[0].removesuffix(".py").replace("/", ".")
+            jid = f"{'.'.join([mod, *parts[1:-1]])}::{parts[-1]}"
+            r = exact.get(jid, leaf.get(parts[-1]))
+        else:
+            r = suffix.get(n)
+        if r is not None:
+            ranks[n] = r
+    return ranks
 
 
 def select_tests(
-    discovered: Sequence[str], config: IntelliCIConfig, *, exclude_quarantine: bool = False
+    discovered: Sequence[str], cfg: IntelliCIConfig, *, exclude_quarantine: bool = False
 ) -> SelectionResult:
     """Apply deterministic sharding, quarantine filtering, and failure-first ordering."""
-    items, used_fallback = list(_dedupe(discovered)), False
-    if config.shard_total <= 1:
+    items, fallback = list(_dedupe(discovered)), False
+    if cfg.shard_total <= 1:
         chosen = items
-    elif not config.shard_tests:
-        chosen = [n for n in items if crc32_shard(n, config.shard_total) == config.shard_index]
+    elif not cfg.shard_tests:
+        chosen = [n for n in items if crc32_shard(n, cfg.shard_total) == cfg.shard_index]
     else:
-        matched = _filter_matching(items, config.shard_tests)
-        _log(
-            f"shard {config.shard_index}/{config.shard_total} matched "
-            f"{len(matched)}/{len(config.shard_tests)} assigned tests from {len(items)} discovered"
-        )
+        matched = list(_match_ranks(items, cfg.shard_tests))
+        st = f"{cfg.shard_index}/{cfg.shard_total}"
+        _log(f"shard {st} matched {len(matched)}/{len(cfg.shard_tests)} of {len(items)}")
         if matched or not items:
             chosen = matched
         else:
-            _log(
-                f"shard {config.shard_index}/{config.shard_total}: 0 matched; falling back to CRC32"
-            )
-            chosen = [n for n in items if crc32_shard(n, config.shard_total) == config.shard_index]
-            used_fallback = True
-    quarantined = _filter_matching(chosen, config.quarantine_tests)
+            _log(f"shard {st}: 0 matched; CRC32 fallback")
+            chosen = [n for n in items if crc32_shard(n, cfg.shard_total) == cfg.shard_index]
+            fallback = True
+    quarantined = list(_match_ranks(chosen, cfg.quarantine_tests))
     if exclude_quarantine and quarantined:
         q_set = set(quarantined)
         chosen = [n for n in chosen if n not in q_set]
         _log(f"excluded {len(quarantined)} quarantined test(s)")
-    return SelectionResult(
-        tuple(order_priority(chosen, config.priority_tests)), tuple(quarantined), used_fallback
-    )
+    if prio := _match_ranks(chosen, cfg.priority_tests):
+        chosen = sorted(chosen, key=lambda n: prio.get(n, len(cfg.priority_tests)))
+    return SelectionResult(tuple(chosen), tuple(quarantined), fallback)
 
 
-def format_status(config: IntelliCIConfig) -> str:
+def format_status(cfg: IntelliCIConfig) -> str:
     """Return a single-line summary of active IntelliCI overrides."""
-    if not config.has_overrides and not config.playwright_workers:
+    items = (cfg.shard_tests, cfg.quarantine_tests, cfg.priority_tests, cfg.serial_tests)
+    if cfg.shard_total <= 1 and not any(items) and not cfg.playwright_workers:
         return "IntelliCI overrides: none"
-    extra = f" playwright_workers={config.playwright_workers}" if config.playwright_workers else ""
+    extra = f" playwright_workers={cfg.playwright_workers}" if cfg.playwright_workers else ""
     return (
-        f"IntelliCI overrides: shard={config.shard_index}/{config.shard_total} "
-        f"assigned={len(config.shard_tests)} priority={len(config.priority_tests)} "
-        f"quarantine={len(config.quarantine_tests)} serial={len(config.serial_tests)}{extra}"
+        f"IntelliCI overrides: shard={cfg.shard_index}/{cfg.shard_total} "
+        f"assigned={len(cfg.shard_tests)} priority={len(cfg.priority_tests)} "
+        f"quarantine={len(cfg.quarantine_tests)} serial={len(cfg.serial_tests)}{extra}"
     )
-
-
-def _select_direct(config: IntelliCIConfig, *, exclude_quarantine: bool) -> tuple[str, ...]:
-    direct = IntelliCIConfig(
-        quarantine_tests=config.quarantine_tests, priority_tests=config.priority_tests
-    )
-    return select_tests(config.shard_tests, direct, exclude_quarantine=exclude_quarantine).selected
-
-
-def _behave_regex(names: Sequence[str], *, exclude: bool = False) -> list[str]:
-    if not names:
-        return [] if exclude else ["--name", r"^(?!)$"]
-    alt = "|".join(escape_regex(n) for n in names)
-    return ["--name", rf"^(?!(?:{alt})\s*$).*$" if exclude else rf"^(?:{alt})\s*$"]
 
 
 def build_behave_args(
-    config: IntelliCIConfig,
-    discovered: Sequence[str] | None = None,
-    *,
-    exclude_quarantine: bool = True,
+    cfg: IntelliCIConfig, discovered: Sequence[str] | None = None, exclude_quarantine: bool = True
 ) -> list[str]:
-    """Build safe Behave `--name` filter args; returns [] when no filter is active."""
-    active_q = exclude_quarantine and bool(config.quarantine_tests)
-    if config.shard_total <= 1 and not active_q:
+    """Build safe Behave `--name` filter args; raises EmptySelectionError on 0 remaining tests."""
+    active_q = exclude_quarantine and bool(cfg.quarantine_tests)
+    if cfg.shard_total <= 1 and not active_q:
         return []
-    if discovered is not None:
-        res = select_tests(discovered, config, exclude_quarantine=exclude_quarantine)
-        return (
-            _behave_regex(res.selected)
-            if config.shard_total > 1
-            else _behave_regex(res.quarantined, exclude=True)
-        )
-    if config.shard_total > 1 and config.shard_tests:
-        return _behave_regex(_select_direct(config, exclude_quarantine=exclude_quarantine))
-    if config.shard_total > 1:
-        _log("behave-args needs --discovered for hash sharding without SHARD_TESTS_B64")
-    return _behave_regex(config.quarantine_tests, exclude=True) if active_q else []
+    if discovered is None and cfg.shard_total > 1 and cfg.shard_tests:
+        discovered = cfg.shard_tests
+    if discovered is None:
+        if cfg.shard_total > 1:
+            _log("behave-args needs --discovered for hash sharding without SHARD_TESTS_B64")
+        names, excl = (cfg.quarantine_tests, True) if active_q else ((), True)
+    else:
+        if not (items := list(_dedupe(discovered))):
+            _log("behave-args received empty discovered list; failing open")
+            return []
+        res = select_tests(items, cfg, exclude_quarantine=exclude_quarantine)
+        if not res.selected:
+            raise EmptySelectionError
+        names, excl = (res.selected, False) if cfg.shard_total > 1 else (res.quarantined, True)
+    if not names:
+        return []
+    bare = _dedupe([n.rsplit("::", 1)[-1].strip() if "::" in n else n for n in names])
+    alt = "|".join(escape_regex(n) for n in bare)
+    return ["--name", rf"^(?!(?:{alt})\s*$).*$" if excl else rf"^(?:{alt})\s*$"]
+
+
+def _pytest_discovered(
+    cfg: IntelliCIConfig, disc: Sequence[str], *, exclude_q: bool, target: str
+) -> list[str]:
+    cleaned = [ln.strip() for ln in disc if ln.strip()]
+    nodeids = [ln for ln in cleaned if "::" in ln and not ln.startswith(("=", "-"))] or cleaned
+    if not nodeids:
+        _log("pytest-args received empty discovered list; failing open")
+        return []
+    res = select_tests(nodeids, cfg, exclude_quarantine=exclude_q)
+    _log(f"pytest selected {len(res.selected)}/{len(nodeids)} (q={len(res.quarantined)})")
+    if not res.selected:
+        raise EmptySelectionError
+    if cfg.shard_total <= 1 and not _match_ranks(res.selected, cfg.priority_tests):
+        if not (exclude_q and res.quarantined):
+            return []
+        if target:
+            return [*[x for q in res.quarantined for x in ("--deselect", q)], "--", target]
+    safe = [t for t in res.selected if not t.startswith("-")]
+    if len(safe) < len(res.selected):
+        _log(f"ignored {len(res.selected) - len(safe)} unsafe pytest token(s) starting with '-'")
+    return ["--", *safe] if safe else []
 
 
 def build_pytest_args(
-    config: IntelliCIConfig,
-    discovered: Sequence[str] | None = None,
-    *,
-    exclude_quarantine: bool = True,
+    cfg: IntelliCIConfig, disc: Sequence[str] | None = None, excl_q: bool = True, target: str = ""
 ) -> list[str]:
-    """Build safe pytest target/filter args; returns [] when no override is active."""
-    active_q = exclude_quarantine and bool(config.quarantine_tests)
-    if config.shard_total <= 1 and not config.priority_tests and not active_q:
+    """Build safe pytest args; raises EmptySelectionError on 0 remaining runnable tests."""
+    active_q = excl_q and bool(cfg.quarantine_tests)
+    if cfg.shard_total <= 1 and not cfg.priority_tests and not active_q:
         return []
-    if discovered is not None:
-        cleaned = [ln.strip() for ln in discovered if ln.strip()]
-        nodeids = [ln for ln in cleaned if "::" in ln and not ln.startswith(("=", "-"))] or cleaned
-        res = select_tests(nodeids, config, exclude_quarantine=exclude_quarantine)
-        prio_hit = bool(_filter_matching(res.selected, config.priority_tests))
-        _log(
-            f"pytest selected {len(res.selected)}/{len(nodeids)} tests "
-            f"(priority={len(config.priority_tests)}, quarantined={len(res.quarantined)})"
-        )
-        if (
-            config.shard_total <= 1
-            and not (exclude_quarantine and res.quarantined)
-            and not prio_hit
-        ):
-            return []
-        return list(res.selected)
-    if config.shard_total > 1 and config.shard_tests:
-        return list(_select_direct(config, exclude_quarantine=exclude_quarantine))
+    if disc is None and cfg.shard_total > 1 and cfg.shard_tests:
+        disc = cfg.shard_tests
+    if disc is not None:
+        return _pytest_discovered(cfg, disc, exclude_q=excl_q, target=target)
     if not active_q:
         return []
-    args = [tok for t in config.quarantine_tests if "::" in t for tok in ("--deselect", t)]
-    if bare := [t for t in config.quarantine_tests if "::" not in t]:
-        args.extend(["-k", "not (" + " or ".join(bare) + ")"])
-    return args
+    safe_q = [t for t in cfg.quarantine_tests if "::" in t and not t.startswith("-")]
+    if len(safe_q) < len(cfg.quarantine_tests):
+        _log("skipping non-nodeid/unsafe direct pytest quarantine token(s); pass --discovered")
+    return [tok for t in safe_q for tok in ("--deselect", t)]
 
 
-def _join_invert(base: str, names: Sequence[str]) -> str:
-    parts = ([f"(?:{base})"] if base else []) + (
-        ["(?:" + "|".join(escape_regex(n) for n in names) + ")"] if names else []
-    )
-    return "|".join(parts)
+def playwright_pattern(name: str) -> str:
+    """Normalize Playwright JUnit `classname::Suite > Test` to a JS/Python-safe grep regex."""
+    left, sep, right = name.partition("::")
+    body = right.strip() if sep and " " not in left and right.strip() else name
+    segs = [s.strip() for s in body.split(_PW_SEP) if s.strip()]
+    return r"\s+".join(escape_regex(s) for s in segs) if segs else escape_regex(body)
 
 
-def _join_include(base: str, names: Sequence[str]) -> str:
-    alt = "|".join(escape_regex(n) for n in names)
-    return f"(?=.*(?:{base}))(?=.*(?:{alt}))" if base else f"(?:{alt})"
+def parse_playwright_discovered(lines: Sequence[str]) -> list[tuple[str, str]]:
+    """Parse `playwright test --list` lines into `(project, space_joined_title)` pairs."""
+    out: list[tuple[str, str]] = []
+    for raw in lines:
+        ln = raw.strip()
+        if not ln or ln.startswith(("Listing tests:", "Total:", "No tests found")):
+            continue
+        m = _PW_PROJ_RE.match(ln)
+        proj, body = (m.group(1).strip(), m.group(2)) if m else ("", ln)
+        if segs := [s.strip() for s in body.split(_PW_SEP) if s.strip()]:
+            segs[0] = _PW_LOC_RE.sub("", segs[0])
+            out.append((proj, " ".join(segs)))
+    return out
 
 
-def _pw_intellici_serial(
-    config: IntelliCIConfig, base_grep: str, base_invert: str, exclude_q: bool
+def _pw_filter(
+    entries: Sequence[tuple[str, str]], proj: str, inc: Sequence[str], exc: Sequence[str]
 ) -> list[str]:
-    q_set = set(config.quarantine_tests) if exclude_q else set()
-    assigned = set(config.shard_tests) if config.shard_total > 1 and config.shard_tests else None
-    names = [
-        n for n in config.serial_tests if n not in q_set and (assigned is None or n in assigned)
-    ]
-    if not names:
-        return []
-    args = ["--grep", _join_include(base_grep, names)]
-    if inv := _join_invert(base_invert, config.quarantine_tests if exclude_q else ()):
-        args.extend(["--grep-invert", inv])
-    if config.shard_total > 1 and not config.shard_tests:
-        args.append(f"--shard={config.shard_index}/{config.shard_total}")
-    return args
+    titles: list[str] = [t for p, t in entries if p in ("", proj)]
+    for pats, keep in ((inc, True), (exc, False)):
+        if pats:
+            rx = re.compile("|".join(playwright_pattern(n) for n in pats))
+            titles = [t for t in titles if bool(rx.search(t)) is keep]
+    return titles
+
+
+def _pw_emit(bg: str, bi: str, inc: Sequence[str], inv: Sequence[str], sh: str = "") -> list[str]:
+    args: list[str] = []
+    if inc:
+        alt = "|".join(playwright_pattern(n) for n in inc)
+        args += ["--grep", f"(?=.*(?:{bg}))(?=.*(?:{alt}))" if bg else f"(?:{alt})"]
+    elif bg:
+        args += ["--grep", bg]
+    inv_p = [f"(?:{bi})"] if bi else []
+    if inv:
+        inv_p.append("(?:" + "|".join(playwright_pattern(n) for n in inv) + ")")
+    if inv_p:
+        args += ["--grep-invert", "|".join(inv_p)]
+    return [*args, f"--shard={sh}", "--pass-with-no-tests"] if sh else args
+
+
+def _pw_shard(cfg: IntelliCIConfig, ents: Sequence[tuple[str, str]]) -> tuple[tuple[str, ...], str]:
+    if cfg.shard_total <= 1:
+        return (), ""
+    native = f"{cfg.shard_index}/{cfg.shard_total}"
+    if not cfg.shard_tests or not ents:
+        return (cfg.shard_tests, "") if cfg.shard_tests else ((), native)
+    ts = [t for _, t in ents]
+    hit = tuple(n for n in cfg.shard_tests if any(re.search(playwright_pattern(n), t) for t in ts))
+    _log(f"playwright shard {native} matched {len(hit)}/{len(cfg.shard_tests)} of {len(ts)}")
+    if hit:
+        return hit, ""
+    _log(f"playwright shard {native}: 0 matched; falling back to --shard={native}")
+    return (), native
 
 
 def build_playwright_args(
-    config: IntelliCIConfig,
-    *,
+    cfg: IntelliCIConfig,
     lane: str = "parallel",
-    base_grep: str = "",
-    base_grep_invert: str = "",
-    exclude_quarantine: bool = True,
+    bg: str = "",
+    bi: str = "",
+    excl_q: bool = True,
+    disc: Sequence[str] | None = None,
 ) -> list[str]:
-    """Build safe Playwright `--grep` / `--grep-invert` / `--shard` args per lane."""
-    if config.has_overrides or config.playwright_workers:
-        _log(
-            f"playwright lane={lane} workers={config.playwright_workers or 'default'} "
-            f"shard={config.shard_index}/{config.shard_total} "
-            f"serial={len(config.serial_tests)} quarantine={len(config.quarantine_tests)}"
-        )
-    if lane == "intellici-serial":
-        return _pw_intellici_serial(config, base_grep, base_grep_invert, exclude_quarantine)
-    inv_names = list(config.quarantine_tests) if exclude_quarantine else []
-    if lane == "parallel":
-        inv_names.extend(config.serial_tests)
-    inv_names = list(dict.fromkeys(inv_names))
-    shard_active = config.shard_total > 1
-    if not shard_active and not inv_names:
+    """Build safe Playwright args per lane; falls back to `--shard` on empty LPT intersection."""
+    if cfg.playwright_workers or cfg.shard_total > 1 or cfg.serial_tests or cfg.quarantine_tests:
+        w = cfg.playwright_workers or "default"
+        _log(f"playwright lane={lane} workers={w} shard={cfg.shard_index}/{cfg.shard_total}")
+    ents = parse_playwright_discovered(disc) if disc is not None else []
+    if disc is not None and not ents:
+        _log("playwright-args received empty discovered list; failing open")
         return []
-    args: list[str] = []
-    if shard_active and config.shard_tests:
-        args.extend(["--grep", _join_include(base_grep, config.shard_tests)])
-    elif base_grep:
-        args.extend(["--grep", base_grep])
-    if inv := _join_invert(base_grep_invert, inv_names):
-        args.extend(["--grep-invert", inv])
-    if shard_active and not config.shard_tests:
-        args.append(f"--shard={config.shard_index}/{config.shard_total}")
-    if shard_active:
-        args.append("--pass-with-no-tests")
-    return args
+    sh_names, native = _pw_shard(cfg, ents)
+    q = cfg.quarantine_tests if excl_q else ()
+    if lane == "intellici-serial":
+        src = ents or parse_playwright_discovered(cfg.serial_tests)
+        pool = _pw_filter(src, "chromium", sh_names, q)
+        names = [
+            n for n in cfg.serial_tests if any(re.search(playwright_pattern(n), t) for t in pool)
+        ]
+        out = _pw_emit(bg, bi, names, q, native) if names else []
+        return out[:-1] if native and out else out
+    inv = list(dict.fromkeys([*q, *(cfg.serial_tests if lane == "parallel" else ())]))
+    if not native and not sh_names and not inv:
+        return []
+    proj = "chromium-serial" if lane == "serial" else "chromium"
+    if ents and not native and not _pw_filter(ents, proj, sh_names, inv):
+        _log(f"playwright lane={lane} has 0 runnable tests after filtering")
+        raise EmptySelectionError
+    return _pw_emit(bg, bi, sh_names, inv, native)
 
 
-def _read_discovered(source: str | None) -> list[str] | None:
-    if source is None:
-        return None
-    return (
-        str(sys.stdin.read()).splitlines()
-        if source == "-"
-        else Path(source).read_text("utf-8").splitlines()
-    )
-
-
-def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
+def _cli_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("status")
     sel = sub.add_parser("select")
     sel.add_argument("--discovered", required=True)
-    sel.add_argument("--exclude-quarantine", action="store_true")
-    sel.add_argument("--only-quarantine", action="store_true")
-    for name in ("behave-args", "pytest-args"):
-        cmd = sub.add_parser(name)
-        cmd.add_argument("--discovered")
-        cmd.add_argument(
-            "--exclude-quarantine", action=argparse.BooleanOptionalAction, default=True
-        )
-    pw = sub.add_parser("playwright-args")
-    pw.add_argument(
-        "--lane", choices=("parallel", "serial", "intellici-serial"), default="parallel"
-    )
-    pw.add_argument("--base-grep", default="")
-    pw.add_argument("--base-grep-invert", default="")
-    pw.add_argument("--exclude-quarantine", action=argparse.BooleanOptionalAction, default=True)
+    for flag in ("--exclude-quarantine", "--only-quarantine"):
+        sel.add_argument(flag, action="store_true")
+    for name in ("behave-args", "pytest-args", "playwright-args"):
+        c = sub.add_parser(name)
+        c.add_argument("--discovered")
+        c.add_argument("--exclude-quarantine", action=argparse.BooleanOptionalAction, default=True)
+        if name == "pytest-args":
+            c.add_argument("--target", default="")
+        elif name == "playwright-args":
+            c.add_argument(
+                "--lane", choices=("parallel", "serial", "intellici-serial"), default="parallel"
+            )
+            for opt in ("--base-grep", "--base-grep-invert"):
+                c.add_argument(opt, default="")
+    return p
 
-    args, config = parser.parse_args(argv), IntelliCIConfig.from_env(env)
-    if args.command == "status":
-        print(format_status(config))
+
+def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None) -> int:
+    a, cfg = _cli_parser().parse_args(argv), IntelliCIConfig.from_env(env)
+    if a.command == "status":
+        print(format_status(cfg))
         return 0
-    if args.command == "select":
-        res = select_tests(
-            _read_discovered(args.discovered) or [],
-            config,
-            exclude_quarantine=args.exclude_quarantine,
-        )
-        out = list(res.quarantined if args.only_quarantine else res.selected)
-    elif args.command == "behave-args":
-        out = build_behave_args(
-            config, _read_discovered(args.discovered), exclude_quarantine=args.exclude_quarantine
-        )
-    elif args.command == "pytest-args":
-        out = build_pytest_args(
-            config, _read_discovered(args.discovered), exclude_quarantine=args.exclude_quarantine
-        )
-    else:
-        out = build_playwright_args(
-            config,
-            lane=args.lane,
-            base_grep=args.base_grep,
-            base_grep_invert=args.base_grep_invert,
-            exclude_quarantine=args.exclude_quarantine,
-        )
+    src = a.discovered
+    disc = (
+        str(sys.stdin.read()).splitlines()
+        if src == "-"
+        else (Path(src).read_text("utf-8").splitlines() if src else None)
+    )
+    try:
+        if a.command == "select":
+            res = select_tests(disc or [], cfg, exclude_quarantine=a.exclude_quarantine)
+            out = list(res.quarantined if a.only_quarantine else res.selected)
+        elif a.command == "behave-args":
+            out = build_behave_args(cfg, disc, a.exclude_quarantine)
+        elif a.command == "pytest-args":
+            out = build_pytest_args(cfg, disc, a.exclude_quarantine, a.target)
+        else:
+            out = build_playwright_args(
+                cfg, a.lane, a.base_grep, a.base_grep_invert, a.exclude_quarantine, disc
+            )
+    except EmptySelectionError:
+        return EXIT_EMPTY_SELECTION
     if out:
         print("\n".join(out))
     return 0
