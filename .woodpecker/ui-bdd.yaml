@@ -7,7 +7,7 @@ when:
   - event: push
     branch: main
     path:
-      include: ["polyweb-ui/**", ".woodpecker/ui-bdd.yaml"]
+      include: ["polyweb-ui/**", "scripts/ci/run-ui-bdd.sh", "scripts/ci/intellici_shard.py", ".woodpecker/ui-bdd.yaml"]
       exclude: ["**/*.md"]
 
 steps:
@@ -35,6 +35,7 @@ steps:
           [ -d /root/.local/share/pnpm/store ] && export pnpm_config_store_dir=/root/.local/share/pnpm/store
           uv sync --frozen
           export PLAYWRIGHT_GREP_INVERT="@live|@mobile"
+          : "$${SHARD_TESTS_B64:-}$${SHARD_INDEX:-}$${SHARD_TOTAL:-}$${INTELLICI_QUARANTINE_TESTS_B64:-}$${INTELLICI_SERIAL_TESTS_B64:-}$${PLAYWRIGHT_WORKERS:-}"
           bash scripts/ci/run-ui-bdd.sh
         '
 
