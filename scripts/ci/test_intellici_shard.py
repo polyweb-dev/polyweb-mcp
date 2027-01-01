@@ -8,6 +8,7 @@ import io
 import json
 import re
 import unittest
+from collections.abc import Sequence
 from unittest import mock
 
 from scripts.ci import intellici_shard as mod
@@ -18,6 +19,20 @@ _SEP = "\u203a"
 def _b64(items: object) -> str:
     raw = json.dumps(items, separators=(",", ":")).encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _senv(
+    idx: int, total: int, slc: Sequence[str], kn: Sequence[str] | None = None, **kw: str
+) -> dict[str, str]:
+    env = {
+        "SHARD_INDEX": str(idx),
+        "SHARD_TOTAL": str(total),
+        "SHARD_TESTS_B64": _b64(list(slc)),
+        **kw,
+    }
+    if kn is not None:
+        env["SHARD_KNOWN_TESTS_B64"] = _b64(list(kn))
+    return env
 
 
 def _cli(
@@ -53,6 +68,7 @@ class IntelliCIShardTests(unittest.TestCase):
         env = {
             "SHARD_TESTS_B64": _b64([*names, names[0], "  "]),
             "SHARD_TESTS": "ignored",
+            "SHARD_KNOWN_TESTS_B64": _b64([*names, "other_known"]),
             "QUARANTINE_TESTS": "flake_a, flake_b, flake_a",
             "INTELLICI_PRIORITY_TESTS_B64": _b64(["prio 1"]),
             "INTELLICI_SERIAL_TESTS_B64": _b64(["serial 1"]),
@@ -64,10 +80,12 @@ class IntelliCIShardTests(unittest.TestCase):
         with contextlib.redirect_stderr(err):
             cfg = mod.IntelliCIConfig.from_env(env)
         self.assertEqual(
-            (err.getvalue(), cfg.shard_tests, cfg.quarantine_tests),
-            ("", tuple(names), ("flake_a", "flake_b")),
+            (err.getvalue(), cfg.shard_tests, cfg.shard_known_tests, cfg.quarantine_tests),
+            ("", tuple(names), (*names, "other_known"), ("flake_a", "flake_b")),
         )
-        self.assertIn("shard=1/2 assigned=3 priority=1 quarantine=2", mod.format_status(cfg))
+        self.assertIn(
+            "shard=1/2 assigned=3 known=4 priority=1 quarantine=2", mod.format_status(cfg)
+        )
         self.assertEqual(
             mod.IntelliCIConfig.from_env({"SHARD_TESTS": "a, b, a"}).shard_tests, ("a", "b")
         )
@@ -76,6 +94,8 @@ class IntelliCIShardTests(unittest.TestCase):
             {"SHARD_TESTS_B64": base64.urlsafe_b64encode(b"{bad").decode().rstrip("=")},
             {"SHARD_TESTS_B64": _b64({"k": "v"})},
             {"SHARD_TESTS_B64": _b64([123, "ok"])},
+            {"SHARD_KNOWN_TESTS_B64": "not!valid@base64"},
+            {"SHARD_KNOWN_TESTS_B64": _b64([123])},
             {"SHARD_TOTAL": "0", "SHARD_INDEX": "1"},
             {"SHARD_TOTAL": "2", "SHARD_INDEX": "3"},
             {"SHARD_TOTAL": "2"},
@@ -86,7 +106,10 @@ class IntelliCIShardTests(unittest.TestCase):
                 buf = io.StringIO()
                 with contextlib.redirect_stderr(buf):
                     c = mod.IntelliCIConfig.from_env(bad)
-                self.assertEqual((c.shard_index, c.shard_total, c.shard_tests), (1, 1, ()))
+                self.assertEqual(
+                    (c.shard_index, c.shard_total, c.shard_tests, c.shard_known_tests),
+                    (1, 1, (), ()),
+                )
                 self.assertTrue(buf.getvalue().strip())
 
     def test_sharding_partition_lpt_intersection_and_fallback(self) -> None:
@@ -94,17 +117,23 @@ class IntelliCIShardTests(unittest.TestCase):
         seen: list[str] = []
         for idx in range(1, 5):
             cfg = mod.IntelliCIConfig.from_env({"SHARD_INDEX": str(idx), "SHARD_TOTAL": "4"})
-            res = mod.select_tests(discovered, cfg)
+            with contextlib.redirect_stderr(io.StringIO()):
+                res = mod.select_tests(discovered, cfg)
             self.assertGreater(len(res.selected), 0)
             seen.extend(res.selected)
         self.assertEqual((len(seen), set(seen)), (len(discovered), set(discovered)))
 
         small = ["alpha", "beta", "gamma", "delta"]
         c_hit = mod.IntelliCIConfig.from_env(
-            {"SHARD_INDEX": "1", "SHARD_TOTAL": "2", "SHARD_TESTS_B64": _b64(["beta", "x"])}
+            {
+                "SHARD_INDEX": "1",
+                "SHARD_TOTAL": "2",
+                "SHARD_TESTS_B64": _b64(["beta", "x"]),
+                "SHARD_KNOWN_TESTS_B64": _b64(small),
+            }
         )
         c_fb = mod.IntelliCIConfig.from_env(
-            {"SHARD_INDEX": "1", "SHARD_TOTAL": "2", "SHARD_TESTS_B64": _b64(["stale"])}
+            {"SHARD_INDEX": "1", "SHARD_TOTAL": "2", "SHARD_TESTS_B64": _b64(["beta", "x"])}
         )
         with contextlib.redirect_stderr(io.StringIO()):
             hit, fb = mod.select_tests(small, c_hit), mod.select_tests(small, c_fb)
@@ -138,10 +167,12 @@ class IntelliCIShardTests(unittest.TestCase):
     def test_behave_args_junit_classname_empty_discovery_and_exit_3(self) -> None:
         special, other, flaky = "Quota (USD) + [v1.2] -- @1.1", "Invoiced ok", "Flaky $5.00"
         stdin = "\n".join([special, other, flaky])
+        all_k = _b64([f"quota.Quota::{special}", f"other.O::{other}", f"flaky.F::{flaky}"])
         env = {
             "SHARD_INDEX": "1",
             "SHARD_TOTAL": "2",
             "SHARD_TESTS_B64": _b64([f"quota.Quota::{special}", f"flaky.F::{flaky}"]),
+            "SHARD_KNOWN_TESTS_B64": all_k,
             "INTELLICI_QUARANTINE_TESTS_B64": _b64([f"flaky.F::{flaky}"]),
         }
         rc, out, _ = _cli(["behave-args", "--discovered=-"], env, stdin)
@@ -156,7 +187,12 @@ class IntelliCIShardTests(unittest.TestCase):
         self.assertEqual((rc_e, out_e), (0, ""))
         self.assertIn("empty discovered list", err_e)
         fq = _b64([flaky])
-        e_s = {**s12, "SHARD_TESTS_B64": fq, "INTELLICI_QUARANTINE_TESTS_B64": fq}
+        e_s = {
+            **s12,
+            "SHARD_TESTS_B64": fq,
+            "SHARD_KNOWN_TESTS_B64": all_k,
+            "INTELLICI_QUARANTINE_TESTS_B64": fq,
+        }
         self.assertEqual(_cli(["behave-args", "--discovered=-"], e_s, stdin)[:2], (3, ""))
 
     def test_pytest_args_safety_target_deselect_and_exit_3(self) -> None:
@@ -196,7 +232,12 @@ class IntelliCIShardTests(unittest.TestCase):
         self.assertEqual(
             _cli(
                 ["pytest-args", "--discovered=-"],
-                {**s12, "SHARD_TESTS_B64": fc, "INTELLICI_QUARANTINE_TESTS_B64": fc},
+                {
+                    **s12,
+                    "SHARD_TESTS_B64": fc,
+                    "SHARD_KNOWN_TESTS_B64": _b64([a, b, c]),
+                    "INTELLICI_QUARANTINE_TESTS_B64": fc,
+                },
                 coll,
             )[:2],
             (3, ""),
@@ -214,11 +255,18 @@ class IntelliCIShardTests(unittest.TestCase):
             ]
         )
         t_iso = f"Timers {_SEP} Needs isolation + timer"
+        k_all = [
+            f"keys.spec.js::Account keys {_SEP} Adds key",
+            f"modal.spec.js::Modals {_SEP} Flaky (modal) [1]",
+            t_iso,
+            f"delay.spec.js::Delays {_SEP} Fixed delay",
+        ]
         env = {
             "PLAYWRIGHT_WORKERS": "4",
             "SHARD_INDEX": "1",
             "SHARD_TOTAL": "2",
-            "SHARD_TESTS_B64": _b64([f"keys.spec.js::Account keys {_SEP} Adds key", t_iso]),
+            "SHARD_TESTS_B64": _b64([k_all[0], t_iso]),
+            "SHARD_KNOWN_TESTS_B64": _b64(k_all),
             "INTELLICI_QUARANTINE_TESTS_B64": _b64([f"Modals {_SEP} Flaky (modal) [1]"]),
             "INTELLICI_SERIAL_TESTS_B64": _b64([t_iso]),
         }
@@ -266,6 +314,219 @@ class IntelliCIShardTests(unittest.TestCase):
             (0, ["--grep", "@stub", "--shard=1/2", "--pass-with-no-tests"]),
         )
         self.assertIn("falling back to --shard=1/2", err_fb)
+
+    def test_known_remainder_100pct_coverage_across_all_runners(self) -> None:
+        # 10 profiled slow tests + 35 fast unprofiled + 5 brand-new PR tests across 4 shards.
+        n = 4
+        # 1) Pytest: JUnit classname::name in K, priority-first ordering, quarantine exclusion.
+        py_disc = [
+            *(f"tests/unit/slow_{i}.py::test_slow_{i}" for i in range(10)),
+            *(f"tests/unit/fast_{i}.py::test_fast_{i}" for i in range(35)),
+            *(f"tests/unit/new_pr_{i}.py::test_brand_new_{i}" for i in range(5)),
+        ]
+        py_k = [f"tests.unit.slow_{i}::test_slow_{i}" for i in range(10)]
+        py_seen: list[str] = []
+        for idx in range(1, n + 1):
+            slc = py_k[idx - 1 :: n]
+            env = _senv(
+                idx,
+                n,
+                slc,
+                py_k,
+                INTELLICI_PRIORITY_TESTS_B64=_b64(["tests.unit.new_pr_0::test_brand_new_0"]),
+                INTELLICI_QUARANTINE_TESTS_B64=_b64(["tests.unit.fast_0::test_fast_0"]),
+            )
+            rc, out, err = _cli(["pytest-args", "--discovered=-"], env, "\n".join(py_disc))
+            chosen = out.splitlines()[1:]
+            self.assertEqual(rc, 0)
+            self.assertIn(f"matched_known={len(slc)} remainder_unknown=", err)
+            self.assertIn("/50", err)
+            for k in slc:
+                self.assertTrue(any(c.endswith(f"::{k.rsplit('::', 1)[-1]}") for c in chosen))
+            if "tests/unit/new_pr_0.py::test_brand_new_0" in chosen:
+                self.assertEqual(chosen[0], "tests/unit/new_pr_0.py::test_brand_new_0")
+            py_seen.extend(chosen)
+        exp_py = set(py_disc) - {"tests/unit/fast_0.py::test_fast_0"}
+        self.assertEqual((len(py_seen), set(py_seen)), (len(exp_py), exp_py))
+
+        # 2) Behave: JUnit classname::scenario in K.
+        bh_disc = [
+            *(f"Slow scenario {i}" for i in range(10)),
+            *(f"Fast scenario {i}" for i in range(35)),
+            *(f"New PR scenario {i}" for i in range(5)),
+        ]
+        bh_k = [f"slow.Slow::Slow scenario {i}" for i in range(10)]
+        bh_seen: list[str] = []
+        for idx in range(1, n + 1):
+            slc = bh_k[idx - 1 :: n]
+            rc, out, err = _cli(
+                ["behave-args", "--discovered=-"], _senv(idx, n, slc, bh_k), "\n".join(bh_disc)
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn(f"matched_known={len(slc)} remainder_unknown=", err)
+            pat = re.compile(out.splitlines()[1])
+            bh_seen.extend(s for s in bh_disc if pat.search(s))
+        self.assertEqual((len(bh_seen), set(bh_seen)), (len(bh_disc), set(bh_disc)))
+
+        # 3) Playwright: features-gen paths, trailing @tags, Example #1 vs #10, parallel + serial.
+        pw_rows = [
+            *(
+                ("chromium", f"s_{i}", "Suite", f"Example #{i + 1}", "@stub @slow")
+                for i in range(10)
+            ),
+            *(("chromium", f"f_{i}", "Fast", f"Case {i}", "@stub") for i in range(34)),
+            ("chromium-serial", "ser", "Serial", "Timer flow", "@serial @stub"),
+            *(("chromium", f"new_{i}", "NewPR", f"Added {i}", "@stub") for i in range(5)),
+        ]
+        pw_list = "\n".join(
+            f"  [{p}] {_SEP} tests/features-gen/{f}.feature.spec.js:9:3 {_SEP} {d} {_SEP} {t} {g}"
+            for p, f, d, t, g in pw_rows
+        )
+        pw_rt = [(p, f"{p} {f}.feature.spec.js {d} {t} {g}") for p, f, d, t, g in pw_rows]
+        pw_k = [f"s_{i}.feature.spec.js::Suite {_SEP} Example #{i + 1}" for i in range(10)]
+        pw_seen: list[str] = []
+        for idx in range(1, n + 1):
+            slc = pw_k[idx - 1 :: n]
+            env = _senv(idx, n, slc, pw_k)
+            for lane, proj in (("parallel", "chromium"), ("serial", "chromium-serial")):
+                cmd = ["playwright-args", f"--lane={lane}", "--discovered=-", "--base-grep=@stub"]
+                rc, out, err = _cli(cmd, env, pw_list)
+                self.assertIn(f"matched_known={len(slc)} remainder_unknown=", err)
+                if rc == 0:
+                    gp = re.compile(out.splitlines()[1])
+                    pw_seen.extend(rt for p, rt in pw_rt if p == proj and gp.search(rt))
+                else:
+                    self.assertEqual(rc, 3)
+        all_rt = [rt for _, rt in pw_rt]
+        self.assertEqual((len(pw_seen), set(pw_seen)), (len(all_rt), set(all_rt)))
+
+    def test_failsafe_crc32_and_native_shard_when_known_absent_or_malformed(self) -> None:
+        disc = [f"tests/unit/m_{i}.py::test_{i}" for i in range(40)]
+        bh = [f"Scenario {i}" for i in range(40)]
+        pw_list = "\n".join(
+            f"  [chromium] {_SEP} tests/features-gen/f_{i}.spec.js:4:3 {_SEP} S {_SEP} T {i} @stub"
+            for i in range(20)
+        )
+        for extra in ({}, {"SHARD_KNOWN_TESTS_B64": "malformed!payload"}):
+            with self.subTest(extra=extra):
+                py_seen, bh_seen = [], []
+                for idx in range(1, 5):
+                    env = _senv(idx, 4, [disc[idx - 1], f"S::Scenario {idx - 1}"], **extra)
+                    rc_p, out_p, err_p = _cli(
+                        ["pytest-args", "--discovered=-"], env, "\n".join(disc)
+                    )
+                    self.assertEqual(rc_p, 0)
+                    self.assertIn("SHARD_KNOWN_TESTS_B64 absent", err_p)
+                    py_seen.extend(out_p.splitlines()[1:])
+
+                    rc_b, out_b, err_b = _cli(["behave-args", "--discovered=-"], env, "\n".join(bh))
+                    self.assertEqual(rc_b, 0)
+                    self.assertIn("SHARD_KNOWN_TESTS_B64 absent", err_b)
+                    bh_seen.extend(s for s in bh if re.search(out_b.splitlines()[1], s))
+
+                    pw_env = _senv(idx, 4, [f"S {_SEP} T {idx - 1}"], **extra)
+                    pw_cmd = [
+                        "playwright-args",
+                        "--lane=parallel",
+                        "--discovered=-",
+                        "--base-grep=@stub",
+                    ]
+                    rc_w, out_w, err_w = _cli(pw_cmd, pw_env, pw_list)
+                    self.assertEqual(
+                        (rc_w, out_w.splitlines()),
+                        (0, ["--grep", "@stub", f"--shard={idx}/4", "--pass-with-no-tests"]),
+                    )
+                    self.assertIn("SHARD_KNOWN_TESTS_B64 absent", err_w)
+                self.assertEqual((len(py_seen), set(py_seen)), (len(disc), set(disc)))
+                self.assertEqual((len(bh_seen), set(bh_seen)), (len(bh), set(bh)))
+
+    def test_zero_lpt_matches_on_one_shard_preserves_full_coverage(self) -> None:
+        disc = [
+            "tests/unit/a.py::test_slow",
+            *(f"tests/unit/n_{i}.py::test_new_{i}" for i in range(15)),
+        ]
+        kn = ["tests.unit.a::test_slow", "tests.unit.gone::test_deleted"]
+        for s2_slice in (["tests.unit.gone::test_deleted"], []):
+            with self.subTest(s2_slice=s2_slice):
+                rc1, out1, err1 = _cli(
+                    ["pytest-args", "--discovered=-"], _senv(1, 2, [kn[0]], kn), "\n".join(disc)
+                )
+                rc2, out2, err2 = _cli(
+                    ["pytest-args", "--discovered=-"], _senv(2, 2, s2_slice, kn), "\n".join(disc)
+                )
+                self.assertEqual((rc1, rc2), (0, 0))
+                self.assertIn("matched_known=1 remainder_unknown=", err1)
+                self.assertIn("matched_known=0 remainder_unknown=", err2)
+                s1, s2 = out1.splitlines()[1:], out2.splitlines()[1:]
+                self.assertGreater(len(s2), 0)
+                self.assertEqual((len(s1) + len(s2), set(s1) | set(s2)), (len(disc), set(disc)))
+
+        # When every discovered test belongs to another shard's K_j, empty shard cleanly exits 3.
+        self.assertEqual(
+            _cli(["pytest-args", "--discovered=-"], _senv(2, 2, [kn[1]], kn), disc[0])[:2], (3, "")
+        )
+        pw_one = f"  [chromium] {_SEP} a.spec.js:1:1 {_SEP} A {_SEP} Slow @stub"
+        pw_e = _senv(2, 2, [f"Gone {_SEP} Deleted"], [f"A {_SEP} Slow", f"Gone {_SEP} Deleted"])
+        self.assertEqual(
+            _cli(
+                ["playwright-args", "--lane=parallel", "--discovered=-", "--base-grep=@stub"],
+                pw_e,
+                pw_one,
+            )[:2],
+            (3, ""),
+        )
+        self.assertEqual(
+            _cli(
+                [
+                    "playwright-args",
+                    "--lane=intellici-serial",
+                    "--discovered=-",
+                    "--base-grep=@stub",
+                ],
+                {**pw_e, "INTELLICI_SERIAL_TESTS_B64": _b64([f"A {_SEP} Slow"])},
+                pw_one,
+            )[:2],
+            (0, ""),
+        )
+
+    def test_oversized_regex_and_argv_guards(self) -> None:
+        pad = "x" * 180
+        big_pw = "\n".join(
+            f"  [chromium] {_SEP} s_{i}.spec.js:1:1 {_SEP} Suite {_SEP} {pad}_{i} @stub"
+            for i in range(400)
+        )
+        pw_env = _senv(
+            1, 2, [f"Suite {_SEP} {pad}_0"], [f"Suite {_SEP} {pad}_0", f"Suite {_SEP} {pad}_1"]
+        )
+        rc, out, err = _cli(
+            ["playwright-args", "--lane=parallel", "--discovered=-", "--base-grep=@stub"],
+            pw_env,
+            big_pw,
+        )
+        self.assertEqual(
+            (rc, out.splitlines()), (0, ["--grep", "@stub", "--shard=1/2", "--pass-with-no-tests"])
+        )
+        self.assertIn("regex budget exceeded", err)
+
+        big_bh = [f"Scenario_{i}_{'y' * 220}" for i in range(700)]
+        rc_b, out_b, err_b = _cli(
+            ["behave-args", "--discovered=-"],
+            {"SHARD_INDEX": "1", "SHARD_TOTAL": "2"},
+            "\n".join(big_bh),
+        )
+        self.assertEqual((rc_b, out_b), (0, ""))
+        self.assertIn("behave --name regex exceeds", err_b)
+
+        big_py = [f"tests/unit/long_{'z' * 140}_{i}.py::test_case_{i}" for i in range(3600)]
+        rc_p, out_p, _ = _cli(
+            ["pytest-args", "--discovered=-", "--target=tests/unit"],
+            _senv(1, 2, big_py[:3550], big_py),
+            "\n".join(big_py),
+        )
+        lines = out_p.splitlines()
+        self.assertEqual(
+            (rc_p, lines[:2], lines[-2:]), (0, ["--deselect", big_py[3550]], ["--", "tests/unit"])
+        )
 
 
 if __name__ == "__main__":

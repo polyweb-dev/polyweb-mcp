@@ -16,11 +16,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 EXIT_EMPTY_SELECTION = 3
+_MAX_REGEX_BYTES = 65_536
+_PYTEST_COMPLEMENT_BYTES = 524_288
+_MAX_ARGV_BYTES = 1_048_576
 _PW_SEP = "\u203a"
 _B64_RE = re.compile(r"^[A-Za-z0-9_-]+=*$")
 _REGEX_META_RE = re.compile(r"([.^$*+?{}\[\]\\|()])")
 _PW_LOC_RE = re.compile(r":\d+:\d+$")
 _PW_PROJ_RE = re.compile(rf"^\[([^\]]+)\]\s*{_PW_SEP}\s*(.+)$")
+_PW_TRAIL_TAGS_RE = re.compile(r"(?:\s+@[^\s]+)+$")
 
 
 class EmptySelectionError(Exception):
@@ -79,6 +83,7 @@ class IntelliCIConfig:
     shard_index: int = 1
     shard_total: int = 1
     shard_tests: tuple[str, ...] = ()
+    shard_known_tests: tuple[str, ...] = ()
     quarantine_tests: tuple[str, ...] = ()
     priority_tests: tuple[str, ...] = ()
     serial_tests: tuple[str, ...] = ()
@@ -93,6 +98,7 @@ class IntelliCIConfig:
             idx,
             total,
             _load_list(s, "SHARD_TESTS_B64", "SHARD_TESTS"),
+            _load_list(s, "SHARD_KNOWN_TESTS_B64"),
             _load_list(s, "INTELLICI_QUARANTINE_TESTS_B64", *qk),
             _load_list(s, "INTELLICI_PRIORITY_TESTS_B64"),
             _load_list(s, "INTELLICI_SERIAL_TESTS_B64"),
@@ -105,6 +111,8 @@ class SelectionResult:
     selected: tuple[str, ...]
     quarantined: tuple[str, ...]
     used_hash_fallback: bool = False
+    matched_known: int = 0
+    remainder_unknown: int = 0
 
 
 def crc32_shard(name: str, shard_total: int) -> int:
@@ -144,25 +152,44 @@ def _match_ranks(items: Sequence[str], targets: Sequence[str]) -> dict[str, int]
     return ranks
 
 
+def _shard_partition(
+    xs: Sequence[str], own: Sequence[str], k: Sequence[str], cfg: IntelliCIConfig, pw: bool = False
+) -> tuple[list[str], bool, int, int]:
+    """Partition `xs` with 100% union coverage; returns `(chosen, fallback, mk, ru)`."""
+    i, n = cfg.shard_index, cfg.shard_total
+    st, pfx, n_tot = f"{i}/{n}", "playwright " if pw else "", len(xs)
+    if cfg.shard_known_tests:
+        skip = set(own) | set(k)
+        rem = [x for x in xs if x not in skip and crc32_shard(x, n) == i]
+        chosen, fb, mk, ru = [*own, *rem], False, len(own), len(rem)
+    elif cfg.shard_tests and (not xs or len(own) == n_tot):
+        chosen, fb, mk, ru = list(own), False, len(own), 0
+    else:
+        if cfg.shard_tests:
+            m = f"--shard={st}" if pw else "deterministic CRC32 sharding"
+            _log(
+                f"{pfx}shard {st}: SHARD_KNOWN_TESTS_B64 absent; "
+                f"falling back to {m} to preserve 100% coverage"
+            )
+        chosen = list(xs) if pw else [x for x in xs if crc32_shard(x, n) == i]
+        fb, mk, ru = bool(cfg.shard_tests), 0, len(chosen)
+    _log(f"{pfx}shard {st} matched_known={mk} remainder_unknown={ru} total={len(chosen)}/{n_tot}")
+    return chosen, fb, mk, ru
+
+
 def select_tests(
     discovered: Sequence[str], cfg: IntelliCIConfig, *, exclude_quarantine: bool = False
 ) -> SelectionResult:
     """Apply deterministic sharding, quarantine filtering, and failure-first ordering."""
-    items, fallback = list(_dedupe(discovered)), False
+    items, fb, mk, ru = list(_dedupe(discovered)), False, 0, 0
     if cfg.shard_total <= 1:
         chosen = items
-    elif not cfg.shard_tests:
-        chosen = [n for n in items if crc32_shard(n, cfg.shard_total) == cfg.shard_index]
     else:
-        matched = list(_match_ranks(items, cfg.shard_tests))
-        st = f"{cfg.shard_index}/{cfg.shard_total}"
-        _log(f"shard {st} matched {len(matched)}/{len(cfg.shard_tests)} of {len(items)}")
-        if matched or not items:
-            chosen = matched
-        else:
-            _log(f"shard {st}: 0 matched; CRC32 fallback")
-            chosen = [n for n in items if crc32_shard(n, cfg.shard_total) == cfg.shard_index]
-            fallback = True
+        own, kn = (
+            list(_match_ranks(items, cfg.shard_tests)),
+            list(_match_ranks(items, cfg.shard_known_tests)),
+        )
+        chosen, fb, mk, ru = _shard_partition(items, own, kn, cfg)
     quarantined = list(_match_ranks(chosen, cfg.quarantine_tests))
     if exclude_quarantine and quarantined:
         q_set = set(quarantined)
@@ -170,20 +197,38 @@ def select_tests(
         _log(f"excluded {len(quarantined)} quarantined test(s)")
     if prio := _match_ranks(chosen, cfg.priority_tests):
         chosen = sorted(chosen, key=lambda n: prio.get(n, len(cfg.priority_tests)))
-    return SelectionResult(tuple(chosen), tuple(quarantined), fallback)
+    return SelectionResult(tuple(chosen), tuple(quarantined), fb, mk, ru)
 
 
 def format_status(cfg: IntelliCIConfig) -> str:
     """Return a single-line summary of active IntelliCI overrides."""
-    items = (cfg.shard_tests, cfg.quarantine_tests, cfg.priority_tests, cfg.serial_tests)
-    if cfg.shard_total <= 1 and not any(items) and not cfg.playwright_workers:
+    if cfg == IntelliCIConfig():
         return "IntelliCI overrides: none"
     extra = f" playwright_workers={cfg.playwright_workers}" if cfg.playwright_workers else ""
     return (
         f"IntelliCI overrides: shard={cfg.shard_index}/{cfg.shard_total} "
-        f"assigned={len(cfg.shard_tests)} priority={len(cfg.priority_tests)} "
-        f"quarantine={len(cfg.quarantine_tests)} serial={len(cfg.serial_tests)}{extra}"
+        f"assigned={len(cfg.shard_tests)} known={len(cfg.shard_known_tests)} "
+        f"priority={len(cfg.priority_tests)} quarantine={len(cfg.quarantine_tests)} "
+        f"serial={len(cfg.serial_tests)}{extra}"
     )
+
+
+def _behave_emit(names: Sequence[str], items: Sequence[str], excl: bool) -> list[str]:
+    def _rx(xs: Sequence[str], neg: bool) -> str:
+        bare = _dedupe([n.rsplit("::", 1)[-1].strip() if "::" in n else n for n in xs])
+        alt = "|".join(escape_regex(n) for n in bare)
+        return rf"^(?!(?:{alt})\s*$).*$" if neg else rf"^(?:{alt})\s*$"
+
+    expr = _rx(names, excl)
+    if len(expr.encode("utf-8")) <= _MAX_REGEX_BYTES:
+        return ["--name", expr]
+    if not excl and items:
+        if not (excluded := [n for n in items if n not in set(names)]):
+            return []
+        if len((alt_e := _rx(excluded, True)).encode("utf-8")) <= _MAX_REGEX_BYTES:
+            return ["--name", alt_e]
+    _log(f"behave --name regex exceeds {_MAX_REGEX_BYTES} bytes; failing open to full suite")
+    return []
 
 
 def build_behave_args(
@@ -195,6 +240,7 @@ def build_behave_args(
         return []
     if discovered is None and cfg.shard_total > 1 and cfg.shard_tests:
         discovered = cfg.shard_tests
+    items: list[str] = []
     if discovered is None:
         if cfg.shard_total > 1:
             _log("behave-args needs --discovered for hash sharding without SHARD_TESTS_B64")
@@ -207,11 +253,24 @@ def build_behave_args(
         if not res.selected:
             raise EmptySelectionError
         names, excl = (res.selected, False) if cfg.shard_total > 1 else (res.quarantined, True)
-    if not names:
+    return _behave_emit(names, items, excl) if names else []
+
+
+def _pytest_bound(
+    safe: Sequence[str], nodeids: Sequence[str], selected: Sequence[str], target: str, prio: bool
+) -> list[str]:
+    args = ["--", *safe]
+    if target and not prio and sum(len(a.encode()) + 1 for a in args) > _PYTEST_COMPLEMENT_BYTES:
+        if not (excl := [t for t in _dedupe(nodeids) if t not in set(selected)]):
+            return ["--", target]
+        if all(not t.startswith("-") for t in excl):
+            desel = [*[x for t in excl for x in ("--deselect", t)], "--", target]
+            if sum(len(a.encode()) + 1 for a in desel) < sum(len(a.encode()) + 1 for a in args):
+                args = desel
+    if sum(len(a.encode()) + 1 for a in args) > _MAX_ARGV_BYTES:
+        _log(f"pytest argv exceeds {_MAX_ARGV_BYTES} bytes; failing open to full suite")
         return []
-    bare = _dedupe([n.rsplit("::", 1)[-1].strip() if "::" in n else n for n in names])
-    alt = "|".join(escape_regex(n) for n in bare)
-    return ["--name", rf"^(?!(?:{alt})\s*$).*$" if excl else rf"^(?:{alt})\s*$"]
+    return args
 
 
 def _pytest_discovered(
@@ -226,7 +285,8 @@ def _pytest_discovered(
     _log(f"pytest selected {len(res.selected)}/{len(nodeids)} (q={len(res.quarantined)})")
     if not res.selected:
         raise EmptySelectionError
-    if cfg.shard_total <= 1 and not _match_ranks(res.selected, cfg.priority_tests):
+    has_prio = bool(_match_ranks(res.selected, cfg.priority_tests))
+    if cfg.shard_total <= 1 and not has_prio:
         if not (exclude_q and res.quarantined):
             return []
         if target:
@@ -234,7 +294,7 @@ def _pytest_discovered(
     safe = [t for t in res.selected if not t.startswith("-")]
     if len(safe) < len(res.selected):
         _log(f"ignored {len(res.selected) - len(safe)} unsafe pytest token(s) starting with '-'")
-    return ["--", *safe] if safe else []
+    return _pytest_bound(safe, nodeids, res.selected, target, has_prio) if safe else []
 
 
 def build_pytest_args(
@@ -260,8 +320,9 @@ def playwright_pattern(name: str) -> str:
     """Normalize Playwright JUnit `classname::Suite > Test` to a JS/Python-safe grep regex."""
     left, sep, right = name.partition("::")
     body = right.strip() if sep and " " not in left and right.strip() else name
-    segs = [s.strip() for s in body.split(_PW_SEP) if s.strip()]
-    return r"\s+".join(escape_regex(s) for s in segs) if segs else escape_regex(body)
+    segs = [s.strip() for s in body.split(_PW_SEP) if s.strip()] or [body]
+    segs[-1] = _PW_TRAIL_TAGS_RE.sub("", segs[-1]).strip() or segs[-1]
+    return rf"{r'\s+'.join(escape_regex(s) for s in segs)}(?:\s+@|\s*$)"
 
 
 def parse_playwright_discovered(lines: Sequence[str]) -> list[tuple[str, str]]:
@@ -274,9 +335,15 @@ def parse_playwright_discovered(lines: Sequence[str]) -> list[tuple[str, str]]:
         m = _PW_PROJ_RE.match(ln)
         proj, body = (m.group(1).strip(), m.group(2)) if m else ("", ln)
         if segs := [s.strip() for s in body.split(_PW_SEP) if s.strip()]:
-            segs[0] = _PW_LOC_RE.sub("", segs[0])
+            if _PW_LOC_RE.search(segs[0]):
+                segs[0] = _PW_LOC_RE.sub("", segs[0]).rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+            segs[-1] = _PW_TRAIL_TAGS_RE.sub("", segs[-1]).strip() or segs[-1]
             out.append((proj, " ".join(segs)))
     return out
+
+
+def _pw_compile(pats: Sequence[str]) -> re.Pattern[str] | None:
+    return re.compile("|".join(playwright_pattern(n) for n in pats)) if pats else None
 
 
 def _pw_filter(
@@ -284,8 +351,7 @@ def _pw_filter(
 ) -> list[str]:
     titles: list[str] = [t for p, t in entries if p in ("", proj)]
     for pats, keep in ((inc, True), (exc, False)):
-        if pats:
-            rx = re.compile("|".join(playwright_pattern(n) for n in pats))
+        if rx := _pw_compile(pats):
             titles = [t for t in titles if bool(rx.search(t)) is keep]
     return titles
 
@@ -297,27 +363,38 @@ def _pw_emit(bg: str, bi: str, inc: Sequence[str], inv: Sequence[str], sh: str =
         args += ["--grep", f"(?=.*(?:{bg}))(?=.*(?:{alt}))" if bg else f"(?:{alt})"]
     elif bg:
         args += ["--grep", bg]
-    inv_p = [f"(?:{bi})"] if bi else []
-    if inv:
-        inv_p.append("(?:" + "|".join(playwright_pattern(n) for n in inv) + ")")
+    inv_p = ([f"(?:{bi})"] if bi else []) + (
+        ["(?:" + "|".join(playwright_pattern(n) for n in inv) + ")"] if inv else []
+    )
     if inv_p:
         args += ["--grep-invert", "|".join(inv_p)]
     return [*args, f"--shard={sh}", "--pass-with-no-tests"] if sh else args
 
 
-def _pw_shard(cfg: IntelliCIConfig, ents: Sequence[tuple[str, str]]) -> tuple[tuple[str, ...], str]:
+def _pw_shard(
+    cfg: IntelliCIConfig, ents: Sequence[tuple[str, str]]
+) -> tuple[tuple[str, ...], str, bool]:
     if cfg.shard_total <= 1:
-        return (), ""
+        return (), "", False
     native = f"{cfg.shard_index}/{cfg.shard_total}"
-    if not cfg.shard_tests or not ents:
-        return (cfg.shard_tests, "") if cfg.shard_tests else ((), native)
-    ts = [t for _, t in ents]
-    hit = tuple(n for n in cfg.shard_tests if any(re.search(playwright_pattern(n), t) for t in ts))
-    _log(f"playwright shard {native} matched {len(hit)}/{len(cfg.shard_tests)} of {len(ts)}")
-    if hit:
-        return hit, ""
-    _log(f"playwright shard {native}: 0 matched; falling back to --shard={native}")
-    return (), native
+    if not ents:
+        if cfg.shard_tests and cfg.shard_known_tests:
+            return cfg.shard_tests, "", False
+        if cfg.shard_tests:
+            _log(f"playwright shard {native}: SHARD_KNOWN_TESTS_B64 absent; --shard={native}")
+        return (), native, False
+    ts = list(_dedupe([t for _, t in ents]))
+    o_rx, k_rx = _pw_compile(cfg.shard_tests), _pw_compile(cfg.shard_known_tests)
+    owned = [t for t in ts if o_rx and o_rx.search(t)]
+    all_k = [t for t in ts if k_rx and k_rx.search(t)]
+    chosen, fb, _, _ = _shard_partition(ts, owned, all_k, cfg, pw=True)
+    if fb or (not cfg.shard_known_tests and not cfg.shard_tests):
+        return (), native, False
+    limit = _MAX_REGEX_BYTES * cfg.shard_total // 2
+    if sum(len(playwright_pattern(t).encode()) + 1 for t in ts) > limit:
+        _log(f"playwright shard {native}: regex budget exceeded; falling back to --shard={native}")
+        return (), native, False
+    return tuple(chosen), "", not chosen
 
 
 def build_playwright_args(
@@ -328,7 +405,7 @@ def build_playwright_args(
     excl_q: bool = True,
     disc: Sequence[str] | None = None,
 ) -> list[str]:
-    """Build safe Playwright args per lane; falls back to `--shard` on empty LPT intersection."""
+    """Build safe Playwright args per lane; falls back to `--shard` on empty/oversized selection."""
     if cfg.playwright_workers or cfg.shard_total > 1 or cfg.serial_tests or cfg.quarantine_tests:
         w = cfg.playwright_workers or "default"
         _log(f"playwright lane={lane} workers={w} shard={cfg.shard_index}/{cfg.shard_total}")
@@ -336,9 +413,11 @@ def build_playwright_args(
     if disc is not None and not ents:
         _log("playwright-args received empty discovered list; failing open")
         return []
-    sh_names, native = _pw_shard(cfg, ents)
+    sh_names, native, empty_shard = _pw_shard(cfg, ents)
     q = cfg.quarantine_tests if excl_q else ()
     if lane == "intellici-serial":
+        if empty_shard:
+            return []
         src = ents or parse_playwright_discovered(cfg.serial_tests)
         pool = _pw_filter(src, "chromium", sh_names, q)
         names = [
@@ -347,13 +426,20 @@ def build_playwright_args(
         out = _pw_emit(bg, bi, names, q, native) if names else []
         return out[:-1] if native and out else out
     inv = list(dict.fromkeys([*q, *(cfg.serial_tests if lane == "parallel" else ())]))
-    if not native and not sh_names and not inv:
+    if not empty_shard and not native and not sh_names and not inv:
         return []
-    proj = "chromium-serial" if lane == "serial" else "chromium"
-    if ents and not native and not _pw_filter(ents, proj, sh_names, inv):
+    proj, lane_sh = ("chromium-serial" if lane == "serial" else "chromium"), sh_names
+    runnable = [] if empty_shard or native else _pw_filter(ents, proj, sh_names, inv)
+    if empty_shard or (ents and not native and not runnable):
         _log(f"playwright lane={lane} has 0 runnable tests after filtering")
         raise EmptySelectionError
-    return _pw_emit(bg, bi, sh_names, inv, native)
+    lane_sh = tuple(runnable) if ents and not native and sh_names else lane_sh
+    out = _pw_emit(bg, bi, lane_sh, inv, native)
+    if cfg.shard_total > 1 and not native and any(len(a.encode()) > _MAX_REGEX_BYTES for a in out):
+        fb = f"{cfg.shard_index}/{cfg.shard_total}"
+        _log(f"playwright shard {fb}: --grep > {_MAX_REGEX_BYTES}B; falling back to --shard={fb}")
+        return _pw_emit(bg, bi, (), inv, fb)
+    return out
 
 
 def _cli_parser() -> argparse.ArgumentParser:
@@ -384,11 +470,10 @@ def main(argv: Sequence[str] | None = None, *, env: Mapping[str, str] | None = N
     if a.command == "status":
         print(format_status(cfg))
         return 0
-    src = a.discovered
     disc = (
         str(sys.stdin.read()).splitlines()
-        if src == "-"
-        else (Path(src).read_text("utf-8").splitlines() if src else None)
+        if a.discovered == "-"
+        else (Path(a.discovered).read_text("utf-8").splitlines() if a.discovered else None)
     )
     try:
         if a.command == "select":
