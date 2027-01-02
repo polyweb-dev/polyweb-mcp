@@ -10,7 +10,6 @@ count, partial flag, and the tagged output payload the trace read API serves
 back. Child spans keep their own low-cardinality attributes.
 """
 
-import re
 from collections.abc import Sequence
 from contextlib import suppress
 from contextvars import ContextVar
@@ -28,6 +27,7 @@ from polyweb.infrastructure.observability import (
     error_type_of,
     scrubbed_json_dumps,
 )
+from polyweb.infrastructure.trace_request import masked_options_json, masked_request_json
 from polyweb.models.cache import CacheMode, ResponseCacheInfo
 from polyweb.models.contracts import (
     FetchRequest,
@@ -44,10 +44,6 @@ from polyweb.models.observability import (
 )
 
 type _Billing = tuple[bool | None, str | None]
-_INLINE_SECRET_RE = re.compile(
-    r"(?i)(\b(?:api[_-]?key|authorization|password|secret|token)[=:])[^\s,;\"'\\]+"
-    r"|Bearer\s+[^\s\"\\]+|pw_[\w-]{8,}|sk-[\w-]{12,}"
-)
 _PRE_CONNECT_HTTPX = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 _U = {"all_providers_failed", "execution_failed", "fetch_failed", "http_error", "timeout_error"}
 _UNCERTAIN_BILLING = _U | {"invalid_response", "network_error", "provider_error", "scrape_timeout"}
@@ -77,10 +73,10 @@ def _routing_attributes(request: SearchRequest | FetchRequest) -> dict[str, obje
 def _opt_attrs(req: SearchRequest | FetchRequest) -> dict[str, object]:
     ex = {"project_id", "query", "url", "routing", "zero_data_retention"}
     raw = req.model_dump(mode="json", exclude_none=True, exclude_defaults=True, exclude=ex)
-    if not (c := _obs.trace_content_attributes(raw)):
-        return {}
-    s = _INLINE_SECRET_RE.sub(lambda m: f"{m.group(1) or ''}[REDACTED]", scrubbed_json_dumps(c))
-    return {TraceAttribute.REQUEST_OPTIONS: s}
+    out: dict[str, object] = {TraceAttribute.REQUEST_BODY: masked_request_json(req)}
+    if c := _obs.trace_content_attributes(raw):
+        out[TraceAttribute.REQUEST_OPTIONS] = masked_options_json(c)
+    return out
 
 
 def _parse_detail_cost(raw: object) -> Decimal | None:

@@ -409,6 +409,11 @@ def test_annotate_root_error_populates_provider_reason_billing_routing_and_sanit
         opts["limit"] == 8
         and "headers" not in opts["provider_options"]["firecrawl"]["scrape_options"]
     )
+    body = json.loads(a[ta.REQUEST_BODY])
+    assert body["query"] == "replay probe" and body["routing"]["providers"] == ["firecrawl"]
+    fc = body["provider_options"]["firecrawl"]
+    assert fc["location"] == "token [REDACTED]"
+    assert fc["scrape_options"]["headers"] == "[REDACTED]"
 
     fetch_req = FetchRequest(
         url="https://example.com/probe-402",
@@ -629,12 +634,21 @@ def test_annotate_root_error_populates_provider_reason_billing_routing_and_sanit
             assert _request_is_zdr(zreq) is True
             _annotate_root_error(rt, quota_err, request=zreq)
             err_a = rt.annotations[-1]
-            assert not ({ta.REQUEST_URL, ta.REQUEST_QUERY, ta.REQUEST_OPTIONS} & err_a.keys())
+            assert not (
+                {ta.REQUEST_URL, ta.REQUEST_QUERY, ta.REQUEST_OPTIONS, ta.REQUEST_BODY}
+                & err_a.keys()
+            )
             resp_obj = f_resp if isinstance(zreq, FetchRequest) else s_resp
             _annotate_root(rt, zreq, resp_obj)
             ok_a = rt.annotations[-1]
             assert not (
-                {ta.REQUEST_URL, ta.REQUEST_QUERY, ta.REQUEST_OPTIONS, ta.RESPONSE_OUTPUT_JSON}
+                {
+                    ta.REQUEST_URL,
+                    ta.REQUEST_QUERY,
+                    ta.REQUEST_OPTIONS,
+                    ta.REQUEST_BODY,
+                    ta.RESPONSE_OUTPUT_JSON,
+                }
                 & ok_a.keys()
             )
             ev = _provider_request_event_for_span(zreq)

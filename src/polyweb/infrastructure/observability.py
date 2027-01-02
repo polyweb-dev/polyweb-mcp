@@ -135,6 +135,12 @@ class _ScrubbedJson(str):
     """Sentinel ``str`` produced by :func:`scrubbed_json_dumps`, already redacted."""
 
 
+def mark_scrubbed_json(text: str) -> str:
+    """Mark JSON text the caller has already redacted, so capture keeps it as is."""
+
+    return _ScrubbedJson(text)
+
+
 def scrubbed_json_dumps(payload: object) -> str:
     """Redact ``payload`` once and return compact JSON that skips re-parsing."""
 
