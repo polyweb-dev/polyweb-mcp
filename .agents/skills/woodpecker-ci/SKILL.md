@@ -14,9 +14,10 @@ description: Use when triggering, monitoring, debugging, or cancelling Woodpecke
   tools.woodpecker.org.agent.trigger_pipeline({ repo_id: 1, branch: "<branch>", workflow: "<name>" })
   ```
   `<name>` is a `.woodpecker/*.yaml` basename (e.g. `api-unit`, `api-latency`, `ui-quality`). **Omitting `workflow` runs ALL manual workflows**, including `api-live` (spends real provider credits) `api-mutation` and `ui-mutation` (long heavy runs).
-- **Two-wave rule for `code-quality-crap` (mandatory on PRs):** never trigger `code-quality-crap` in parallel with coverage-producing suites (`api-unit`, `api-integration`, `ui-quality`, `provider-mock`) on the same commit — starting it early causes a cache miss and forces CRAP to re-run all suites serially (~13 min instead of ~1.5 min).
-  - **Wave 1 (parallel):** trigger every required suite from `check_required_ci.py --list` *except* `code-quality-crap`.
-  - **Wave 2 (after Wave 1 uploads coverage):** once the coverage-producing Wave 1 suites finish, trigger `code-quality-crap` with `variables: { CRAP_SCOPE: "<scope>" }` from `uv run python scripts/ci/check_required_ci.py --crap-scope --base origin/main` (e.g. `backend`, `ui`, or `backend,ui`).
+- **Wave-1-first ordering (`code-quality-crap`, `formal-tla`):** both Wave-2 workflows declare top-level `optional: true` `depends_on` on their Wave-1 producers (`api-unit`, `api-integration`, `ui-quality`, `provider-mock` for `code-quality-crap`; `api-unit` for `formal-tla`), and IntelliCI enforces cross-pipeline holding and fail-fast cancellation on the same `(repo, sha)`. Still trigger PR suites in two waves so CRAP hits Gitea coverage caches (~1.5 min vs ~13 min) and unchanged `formal-tla` takes the `$0` skip lane:
+  - **Wave 1 (parallel):** trigger every required suite from `check_required_ci.py --list` *except* `code-quality-crap` and `formal-tla`.
+  - **Wave 2 (after Wave 1 passes):** trigger `code-quality-crap` with `variables: { CRAP_SCOPE: "<scope>" }` from `uv run python scripts/ci/check_required_ci.py --crap-scope --base origin/main` (e.g. `backend`, `ui`, or `backend,ui`) and, if required, `formal-tla`.
+- **Same-SHA job deconfliction:** do not re-trigger an identical in-flight `(branch, sha, workflow)` — IntelliCI auto-deduplicates redundant pipelines. Pass `variables: { INTELLICI_FORCE_CI: "true" }` only when an explicit forced rerun is needed.
 - Monitor with `get_pipeline`, inspect logs with `get_step_logs`, and stop with `cancel_pipeline`.
 
 ## Workflow behaviors and quirks
@@ -34,7 +35,7 @@ description: Use when triggering, monitoring, debugging, or cancelling Woodpecke
 | `ui-quality` | `depcruise`, `knip`, `eslint`, `tsc`, Vitest coverage, and production build in `polyweb-ui/`, plus `pnpm lint` and `pnpm typecheck` in `polyweb-landing/`. Keeps running after a lint failure and fails at the end (`test_reports/lint/ui-summary.txt`). |
 | `ui-bdd` | Critical desktop `@smoke` Playwright-BDD scenarios (skips `@live` and `@mobile`). Runs parallel scenarios first, then `@serial` on 1 worker. Select other tags via manual variable: `variables: { PLAYWRIGHT_GREP: "@stub" }`. |
 | `ui-bombadil` | Antithesis Bombadil UI property-based testing against the mock stack. |
-| `formal-tla` | TLC model checks + mutant kills for `formal/tla/*/*.tla`. |
+| `formal-tla` | TLC model checks + mutant kills for `formal/tla/*/*.tla`. Declares `# intellici: skip-if-upstream-passed=api-unit scope=formal/**,.woodpecker/formal-tla.yaml` and `optional: true` `depends_on: api-unit`: once `api-unit` (`check_formal_drift.py`) passes on a commit whose `formal/**` and `.woodpecker/formal-tla.yaml` are unchanged since the last passing run, triggering `formal-tla` resolves in ~1s at `$0` via IntelliCI's `noop` lane while posting the normal green GitHub commit status required by `check_required_ci.py`. |
 | `api-live` | Real-provider `@live` suite (CI has no provider secrets, so `@live` skips in CI unless configured; run sparingly locally per `backend-bdd-test-skill`). |
 
 - **Time limit**: every CI job has a hard 60-minute cap (`exit 124` + `CI_TIME_LIMIT_EXCEEDED` banner).

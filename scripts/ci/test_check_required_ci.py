@@ -236,6 +236,36 @@ class RequiredCiTests(unittest.TestCase):
         )
         self.assertEqual(rerun.state, "success")
 
+    def test_formal_tla_noop_skip_status_satisfies_gate(self) -> None:
+        for event in gate.WOODPECKER_EVENTS:
+            with self.subTest(event=event):
+                statuses: list[dict[str, object]] = [
+                    {
+                        "context": "ci/woodpecker/manual/api-unit/1",
+                        "state": "success",
+                        "updated_at": "2027-01-02T06:00:00Z",
+                    },
+                    {
+                        "context": "ci/woodpecker/manual/api-unit/2",
+                        "state": "success",
+                        "updated_at": "2027-01-02T06:01:00Z",
+                    },
+                    {
+                        "context": "ci/woodpecker/push/formal-tla",
+                        "state": "failure",
+                        "updated_at": "2027-01-02T05:55:00Z",
+                    },
+                    {
+                        "context": f"ci/woodpecker/{event}/formal-tla",
+                        "state": "success",
+                        "description": "Pipeline succeeded",
+                        "updated_at": "2027-01-02T06:02:00Z",
+                    },
+                ]
+                decision = gate.evaluate_gate(["api-unit", "formal-tla"], statuses)
+                self.assertEqual(decision.state, "success")
+                self.assertEqual(decision.required_suites, ("api-unit", "formal-tla"))
+
     def test_sharded_woodpecker_contexts(self) -> None:
         def st(ctx: str, state: str, ts: str = "2027-01-01T10:00:00Z") -> dict[str, object]:
             return {"context": ctx, "state": state, "updated_at": ts}

@@ -160,6 +160,29 @@ class FormalDriftTests(unittest.TestCase):
             self.assertIn("runner-parity", rules2)
             self.assertIn("ci-trigger-drift", rules2)
 
+    def test_accepts_intellici_directive_and_optional_depends_on(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _write_minimal_repo(repo)
+            header = (
+                "# intellici: skip-if-upstream-passed=api-unit "
+                "scope=formal/**,.woodpecker/formal-tla.yaml\n"
+                "depends_on:\n"
+                "  - name: api-unit\n"
+                "    optional: true\n\n"
+            )
+            wf = repo / ".woodpecker" / "formal-tla.yaml"
+            wf.write_text(header + wf.read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertEqual(drift.check(repo).violations, ())
+
+            wf.write_text(
+                header
+                + "when:\n  - event: push\n    path:\n      include:\n"
+                + '        - "formal/**"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual([v.rule for v in drift.check(repo).violations], ["ci-trigger-drift"])
+
     def test_detects_commented_runner_entries_and_unregistered_tla_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
