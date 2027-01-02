@@ -1,6 +1,6 @@
 ---
 title: Provider reference
-description: For each of the nine providers, what it is good for, how to get a key, and the options Polyweb accepts for search and fetch.
+description: For each of the ten providers, what it is good for, how to get a key, and the options Polyweb accepts for search and fetch.
 ---
 
 Each section covers one provider in the same order: what it is good for, how to get a key, then the options and quirks. Pass options under `providerOptions.<provider>` as described in [Request options](/providers/request-options/). Common fields (`query`, `limit`, `url`, `max_chars`) are not repeated below.
@@ -16,6 +16,7 @@ The free allowances come from vendor research in October 2026. Vendors change pl
 | `firecrawl` | yes | yes | Required | 1,000 credits per month |
 | `keenable` | yes | yes | Optional | Keyless has separate per-IP search and fetch rate pools; a key adds 100,000 requests per month |
 | `parallel` | yes | yes | Required | $5 of credits each month (card required) |
+| `scrapecreators` | yes | yes | Required | 100 one-time starter credits (prepaid non-expiring packs; staged disabled by default) |
 | `serper` | yes | yes | Required | 2,500 one-time free signup credits |
 | `tavily` | yes | yes | Optional | 1,000 credits per month with a key |
 | `tinyfish` | yes | yes | Required | `search` and `fetch` are free, with rate limits |
@@ -149,6 +150,35 @@ Good when you can describe the goal in words. You give an `objective` and keywor
   "routing": {"mode": "prefer", "providers": ["parallel"], "allow_fallback": true},
   "providerOptions": {
     "parallel": {"objective": "Find recent efficiency records", "mode": "fast"}
+  }
+}
+```
+
+## ScrapeCreators
+
+Good for structured social, creator, video, audio, commerce, and ad-library discovery (`search`, 40 primary routes across 15 platforms) and deterministic single-URL social/creator retrieval (`fetch`, 164 primary routes across 30 platforms, including native-caption transcripts). Ships **disabled by default** (`enable_mask=6`) for staged rollout. See the full [ScrapeCreators guide](/providers/scrapecreators/) for the complete 214-operation inventory, rollout playbook, and rollback procedure.
+
+**Get a key.** Create an account at [scrapecreators.com](https://scrapecreators.com/). New accounts include 100 one-time starter credits; prepaid credit packs never expire (Freelance $47 / 25,000 credits = `$0.00188/cr` default; Business $497 / 500,000 credits = `$0.000994/cr`). Polyweb authenticates requests with `x-api-key` and syncs authoritative balances from `GET /v1/account/credit-balance`.
+
+**Search options.** `platform` (default `google`, plus 14 social/ad/commerce platforms), `resource`, `cursor`, `page` (Google `1..11`), locale/geo filters (`country`, `region`, `countries`, `language`, `location`, `lat`, `lng`, `radius_km`), date/sort/ad filters (`date_posted`, `upload_date`, `timeframe`, `sort_by`, `ad_type`, `ad_status`, `ad_platform`, `ad_reach`, `get_ad_details`), and platform selectors (`subreddit`, `handle`, `domain`, `advertiser_id`, `advertiser_name`, `company`, `page_id`).
+
+**Fetch options.** `platform`, `resource` (`profile`, `basic_profile`, `posts`, `videos`, `reels`, `comments`, `comment_replies`, `transcript`, `audience`, and more), `cursor`, `page`, `cache_max_age` (`1d`, `3d`, `7d`, `14d`, `30d` — active only with admin opt-in `scrapecreators_upstream_cache_enabled`), media/transcript flags (`download_media`, `get_transcript`, `include_replies`, `use_ai_as_fallback`, `allow_long_transcription`), and route-specific selectors/filters.
+
+**Quirks.**
+
+- **Default-off & cost ceilings:** Installation enablement starts OFF (`enable_mask=6`). Projects default to `scrapecreators_max_credits_per_call=1`, `scrapecreators_multi_credit_enabled=false`, and `scrapecreators_paid_transcript_enabled=false`. Multi-credit routes (`download_media` 10 cr, Instagram `include_replies` 15 cr, Google company `get_ad_details` 25 cr, TikTok `audience` 26 cr) fail closed until a project admin raises limits and the caller passes the option explicitly. `allow_long_transcription=true` is rejected without an enforceable upstream duration cap (`422 budget_price_unknown`).
+- **Exclusions:** 4 internal `/v1/account/*` routes and 3 deferred enrichment routes (`/v1/find-social-profiles`, `/v1/find-creator-emails`, `/v1/detect-age-gender`) are never publicly routable.
+- **Explicit team pools:** Shared ScrapeCreators credentials require an explicit account-scoped team pool (`UpstreamScope.ACCOUNT`) covering both `search` and `fetch`. Per-key `402` (`api_key_credit_limit_exceeded`) isolates only that key without zeroing the shared team pool.
+- **Capture-time trace privacy & project-only cache:** ScrapeCreators calls force metadata-only trace capture (never storing raw queries, URLs, cursors, bodies, keys, or balances in traces or `get_result` replay) and keep cache entries strictly project-scoped.
+
+```json
+{
+  "query": "developer infrastructure",
+  "country_code": "US",
+  "limit": 10,
+  "routing": {"mode": "require", "providers": ["scrapecreators"], "allow_fallback": false},
+  "providerOptions": {
+    "scrapecreators": {"platform": "linkedin", "resource": "jobs", "date_posted": "last-week"}
   }
 }
 ```

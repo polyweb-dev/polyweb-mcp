@@ -19,7 +19,7 @@ import type { KeyBalance } from "./keyBalances"
  * Tinyfish has no manual pool.
  */
 export const MANUAL_ENTRY_PROVIDERS = ["brave", "exa", "serper", "keenable"]
-const NO_MANUAL_POOL = new Set(["tinyfish"])
+const NO_MANUAL_POOL = new Set(["tinyfish", "scrapecreators"])
 
 export function isManualQuotaEligible(providerId: string, budgetNotConfigured: boolean): boolean {
   if (!MANUAL_ENTRY_PROVIDERS.includes(providerId)) return false

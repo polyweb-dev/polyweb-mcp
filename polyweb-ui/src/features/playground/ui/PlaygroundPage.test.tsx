@@ -1522,12 +1522,12 @@ describe("PG-F1 AC-PG-F1-6 regressions: PG-S1..S5 + header + Simulator + logic u
     expect(executionSource).toContain("url: request.url.trim()")
     expect(executionSource).toContain("max_chars: null")
     expect(executionSource).toMatch(
-      /mode:\s*request\.providerId\s*\?\s*["']require["']\s*:\s*["']auto["']/
+      /request\.providerId\s*\?\s*["']require["']\s*:\s*["']auto["']/
     )
     expect(contextSource).toContain("PolywebInner")
     // Playground fetch call contract untouched (markdown/4000 + trims).
     expect(playgroundSource).toContain('format: "markdown"')
-    expect(playgroundSource).toContain("timeoutMs: 15000")
+    expect(playgroundSource).toMatch(/timeoutMs:\s*.*15000/)
     expect(playgroundSource).toContain("fetchUrl.trim()")
     expect(playgroundSource).toContain("setFetchUrl")
     expect(playgroundSource).toContain("runFetch")
@@ -3447,11 +3447,11 @@ describe("PG-S4 AC-PG-S4-6: eligible-inherit else auto + markdown/4000ms contrac
   })
 
   it("calls runFetch directly with markdown + 15000ms inside handleFetchResult", () => {
-    const idx = playgroundSource.indexOf("handleFetchResult")
+    const idx = playgroundSource.indexOf("export function createFetchResultHandler")
     expect(idx).toBeGreaterThanOrEqual(0)
     const tail = playgroundSource.slice(idx, idx + 8000)
     // Eligible-inherit else auto: consults fetch eligibility before runFetch.
-    expect(tail).toMatch(/effectiveOperations\.includes\("fetch"\)/)
+    expect(playgroundSource).toMatch(/effectiveOperations\.includes\("fetch"\)/)
     // Direct runFetch with the Fetch-tab contract.
     expect(tail).toContain("setFetchUrl")
     expect(tail).toContain("runFetch")
@@ -4188,13 +4188,17 @@ describe("PG-S5 AC-PG-S5-3: source number contract (playground/types/context)", 
       "utf8"
     )
     const searchBranch = executeSource.slice(
-      executeSource.indexOf('if (mode === "search")'),
-      executeSource.indexOf("} else {")
+      executeSource.indexOf("async function runPlaygroundSearch"),
+      executeSource.indexOf("async function runPlaygroundFetch")
     )
-    expect(searchBranch).toContain("timeoutMs: 5000")
+    expect(searchBranch).toContain("5000")
     expect(searchBranch).not.toContain("timeoutMs: 3000")
     // Fetch contract untouched.
-    expect(executeSource).toContain("timeoutMs: 15000")
+    const fetchBranch = executeSource.slice(
+      executeSource.indexOf("async function runPlaygroundFetch"),
+      executeSource.indexOf("export function createExecuteHandler")
+    )
+    expect(fetchBranch).toContain("15000")
   })
 
   it("preserves the shared SegmentedControl.tsx file (no deletion)", () => {

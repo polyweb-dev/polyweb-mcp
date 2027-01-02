@@ -15,6 +15,8 @@ import type { TraceProviderAttempt, TraceStage } from "./types"
 const USER_STAGE_ORDER: ReadonlyMap<string, number> = new Map([
   ["POST /search", 0],
   ["POST /fetch", 0],
+  ["mcp search", 0],
+  ["mcp fetch", 0],
   ["polyweb.cache.lookup", 1],
   ["polyweb.route", 2],
   ["polyweb.backend", 3],

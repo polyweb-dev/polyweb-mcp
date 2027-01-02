@@ -1,9 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest"
 import { err, installFetchStub, ok } from "@/test/fetchMock"
 import {
-  assignKeyPool, copyKeyPool, createKeyPool, createVaultKey, deleteKeyPool, deleteVaultKey,
-  disconnectVaultOAuth, getKeyPool, getVaultOAuth, listKeyPools, listVaultKeys, listVaultProjects,
-  pollVaultOAuth, rotateVaultKey, startVaultOAuth, unassignKeyPool, updateKeyPool, updateVaultKey,
+  assignKeyPool, copyKeyPool, createKeyPool, createVaultKey, createVaultTeam, deleteKeyPool, deleteVaultKey,
+  disconnectVaultOAuth, getKeyPool, getVaultOAuth, linkVaultKeyTeam, listKeyPools, listVaultKeys, listVaultProjects,
+  listVaultTeams, pollVaultOAuth, rotateVaultKey, startVaultOAuth, unassignKeyPool, unlinkVaultKeyTeam, updateKeyPool, updateVaultKey,
 } from "../index"
 
 const key = {
@@ -107,4 +107,30 @@ it("allows backend defaults in pool creation", async () => {
   const stub = installFetchStub(() => ok(pool))
   await createKeyPool("k1", { label: "Search", budget: { limit: 1.25 } })
   expect(stub.requests[0]?.body).toEqual({ label: "Search", budget: { limit: 1.25 } })
+})
+
+it("lists, creates, links, and unlinks ScrapeCreators vault teams", async () => {
+  const team = {
+    id: "team-1",
+    provider_type: "scrapecreators",
+    pool_key: "sc-team-alpha",
+    label: "Team Alpha",
+    credential_ids: ["k1"],
+  }
+  const mappedKey = { ...key, provider_type: "scrapecreators", team_pool_id: "team-1", team_pool_label: "Team Alpha" }
+  const stub = installFetchStub((request) => {
+    if (request.url.startsWith("/api/v1/account/vault/teams") && request.method === "GET") return ok([team])
+    if (request.url === "/api/v1/account/vault/teams" && request.method === "POST") return ok(team)
+    return ok(mappedKey)
+  })
+  expect(await listVaultTeams("scrapecreators")).toEqual([team])
+  expect(await createVaultTeam("Team Alpha", "scrapecreators")).toEqual(team)
+  expect(await linkVaultKeyTeam("k1", "team-1")).toEqual(mappedKey)
+  expect(await unlinkVaultKeyTeam("k1")).toEqual(mappedKey)
+  expect(stub.requests.map(({ method, url }) => `${method} ${url}`)).toEqual([
+    "GET /api/v1/account/vault/teams?provider_type=scrapecreators",
+    "POST /api/v1/account/vault/teams",
+    "PUT /api/v1/account/vault/keys/k1/team",
+    "DELETE /api/v1/account/vault/keys/k1/team",
+  ])
 })

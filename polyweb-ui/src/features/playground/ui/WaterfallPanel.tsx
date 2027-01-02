@@ -66,9 +66,13 @@ function cacheLookupRow(waterfall: readonly ProviderWaterfallItem[]): LatencyWat
 
 /** Waterfall latency diagnostics for the executed provider fan-out. */
 export function WaterfallPanel({ waterfall, cache }: { waterfall: ProviderWaterfallItem[]; cache?: ResponseCacheInfo }) {
-  const isCacheHit = cache?.cached === true && cache.liveItemCount === 0
-  const hasDetailedTrace = !isCacheHit && waterfall.length > 1
-  const rows = isCacheHit ? [cacheLookupRow(waterfall)] : waterfall.map(toRow)
+  const isLocalCacheHit =
+    cache?.cached === true &&
+    cache.liveItemCount === 0 &&
+    cache.tier !== "upstream" &&
+    cache.origin !== "upstream"
+  const hasDetailedTrace = !isLocalCacheHit && waterfall.length > 1
+  const rows = isLocalCacheHit ? [cacheLookupRow(waterfall)] : waterfall.map(toRow)
   // Each new answer replays once; Replay re-mounts the bars to play it again.
   const [replays, setReplays] = useState(0)
 

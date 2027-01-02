@@ -22,21 +22,29 @@ import { VISIBLE_SECTIONS } from "../model/visibleSections"
 import { CopySettingsDialog } from "./CopySettingsDialog"
 import { ProjectModelsSection } from "./ProjectModelsSection"
 import { ProjectCachePolicySection } from "./ProjectCachePolicySection"
+import { ProjectScrapeCreatorsSection } from "./ProjectScrapeCreatorsSection"
 import { SettingsSaveBar } from "@/shared/ui/SettingsSaveBar"
 import { SettingsSection } from "./SettingsSection"
 
 const READ_ONLY_NOTE = "Ask a project admin to change this"
 const NOTE_CLASS = "text-[13px] text-[var(--muted)]"
 
-const SETTINGS_TABS = [
+const BASE_SETTINGS_TABS = [
   { value: "trace", label: "Trace policy" },
   { value: "caching", label: "Caching" },
 ] as const
 
-type SettingsTab = (typeof SETTINGS_TABS)[number]["value"]
+const ADMIN_SETTINGS_TABS = [
+  ...BASE_SETTINGS_TABS,
+  { value: "scrapecreators", label: "ScrapeCreators" },
+] as const
 
-function resolveTab(raw: string | null): SettingsTab {
-  return raw === "caching" ? "caching" : "trace"
+type SettingsTab = (typeof ADMIN_SETTINGS_TABS)[number]["value"]
+
+function resolveTab(raw: string | null, canWrite: boolean): SettingsTab {
+  if (raw === "caching") return "caching"
+  if (raw === "scrapecreators" && canWrite) return "scrapecreators"
+  return "trace"
 }
 
 type Access = Parameters<typeof hasPermission>[0]
@@ -73,6 +81,11 @@ function settingsBody(controller: ProjectSettingsController, access: PageAccess,
           />
         </div>
       )}
+      {settings.status === "ready" && tab === "scrapecreators" && canWrite && (
+        <div className="space-y-8 pb-24">
+          <ProjectScrapeCreatorsSection fields={settings.data.fields} controller={controller} />
+        </div>
+      )}
       {settings.status === "ready" && tab === "trace" && (
         <div className="space-y-8 pb-20">
           {VISIBLE_SECTIONS.map((section) => (
@@ -90,6 +103,33 @@ function settingsBody(controller: ProjectSettingsController, access: PageAccess,
   )
 }
 
+function settingsAlerts(controller: ProjectSettingsController) {
+  return (
+    <>
+      {controller.conflict && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--status-danger)]/30 bg-[var(--elevated)] px-4 py-3 text-[13px] text-[var(--status-danger)]">
+          <span>{SETTINGS_CONFLICT}</span>
+          <Button size="form" variant="outline" onClick={controller.reload}>Reload settings</Button>
+        </div>
+      )}
+      {controller.message !== null && <p role="alert" className="text-[13px] text-[var(--status-danger)]">{controller.message}</p>}
+      {controller.notice !== null && <p role="status" className="text-[13px] text-[var(--text)]">{controller.notice}</p>}
+    </>
+  )
+}
+
+function copyButtonProps(canCopy: boolean, onCopy: () => void) {
+  return canCopy
+    ? {
+        actions: (
+          <Button size="sm" variant="outline" onClick={onCopy}>
+            Copy from another project
+          </Button>
+        ),
+      }
+    : {}
+}
+
 /**
  * Settings of one project (`settings.read`, gated by the shell).
  *
@@ -102,8 +142,9 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
   const { projectId, accessState } = useProjectScope()
   const { projects, systemAccess } = useProjects()
   const [searchParams, setSearchParams] = useSearchParams()
-  const activeTab = resolveTab(searchParams.get("tab"))
   const { canWrite, canCopy, canManageKeys, canReadPresets } = resolvePermissions(accessState.status === "ready" ? accessState.data : null, systemAccess)
+  const activeTab = resolveTab(searchParams.get("tab"), canWrite)
+  const tabs = canWrite ? ADMIN_SETTINGS_TABS : BASE_SETTINGS_TABS
   const pageAccess: PageAccess = { accountId, projectId, canWrite, canManageKeys, canReadPresets }
   const controller = useProjectSettingsController({ accountId, projectId })
   const [copying, setCopying] = useState(false)
@@ -111,7 +152,7 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
   const copyTarget = useMemo(() => ({ projectId, onApplied: controller.replace }), [projectId, controller.replace])
 
   const handleTabChange = (next: string) => {
-    const resolved = resolveTab(next)
+    const resolved = resolveTab(next, canWrite)
     setSearchParams((previous) => {
       const params = new URLSearchParams(previous)
       if (resolved === "trace") params.delete("tab")
@@ -125,30 +166,18 @@ export function ProjectSettingsPage({ accountId }: { accountId: string }) {
       <PageHeader
         title="General"
         description={<>Trace capture and caching policy for this project{!canWrite && <span className="block">{READ_ONLY_NOTE}</span>}</>}
-        {...(canCopy
-          ? {
-              actions: (
-                <Button size="sm" variant="outline" onClick={() => setCopying(true)}>
-                  Copy from another project
-                </Button>
-              ),
-            }
-          : {})}
+        {...copyButtonProps(canCopy, () => setCopying(true))}
       />
 
-      {controller.conflict && (
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--status-danger)]/30 bg-[var(--elevated)] px-4 py-3 text-[13px] text-[var(--status-danger)]">
-          <span>{SETTINGS_CONFLICT}</span>
-          <Button size="form" variant="outline" onClick={controller.reload}>Reload settings</Button>
-        </div>
-      )}
-      {controller.message !== null && <p role="alert" className="text-[13px] text-[var(--status-danger)]">{controller.message}</p>}
-      {controller.notice !== null && <p role="status" className="text-[13px] text-[var(--text)]">{controller.notice}</p>}
+      {settingsAlerts(controller)}
 
-      <PillTabs options={SETTINGS_TABS} ariaLabel="Project settings sections" idPrefix="project-settings" value={activeTab} onValueChange={handleTabChange} className="gap-6">
+      <PillTabs options={tabs} ariaLabel="Project settings sections" idPrefix="project-settings" value={activeTab} onValueChange={handleTabChange} className="gap-6">
         <PillTabsList />
         <PillTabsPanel value="trace">{settingsBody(controller, pageAccess, "trace")}</PillTabsPanel>
         <PillTabsPanel value="caching">{settingsBody(controller, pageAccess, "caching")}</PillTabsPanel>
+        {canWrite && (
+          <PillTabsPanel value="scrapecreators">{settingsBody(controller, pageAccess, "scrapecreators")}</PillTabsPanel>
+        )}
       </PillTabs>
 
       {canWrite && (

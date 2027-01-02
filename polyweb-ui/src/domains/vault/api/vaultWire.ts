@@ -1,5 +1,5 @@
 import { ApiError } from "@/shared/api/http"
-import type { KeyPool, PoolOperation, RateLimit, VaultKey, VaultKeyDeleteResult, VaultOAuthDevice, VaultOAuthStatus, VaultProject } from "../model/types"
+import type { KeyPool, PoolOperation, RateLimit, VaultKey, VaultKeyDeleteResult, VaultOAuthDevice, VaultOAuthStatus, VaultProject, VaultTeam } from "../model/types"
 
 function record(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -82,12 +82,28 @@ export function decodeVaultKey(value: unknown): VaultKey {
   if (!hasVaultKeyText(item) || !hasVaultKeyState(item)) {
     throw new ApiError(0, "The server returned an unexpected vault response.", value)
   }
+  const teamPoolId = typeof item.team_pool_id === "string" ? item.team_pool_id : null
+  const teamPoolLabel = typeof item.team_pool_label === "string" ? item.team_pool_label : null
   return {
     id: item.id, provider_type: item.provider_type, label: item.label, auth_mode: item.auth_mode,
     status: item.status, generation: item.generation, created_at: item.created_at,
     capacity: item.capacity === null ? null : decodeRate(item.capacity), overcommit: item.overcommit,
     contention_mode: item.contention_mode, pool_count: item.pool_count,
+    ...(teamPoolId !== null ? { team_pool_id: teamPoolId } : {}),
+    ...(teamPoolLabel !== null ? { team_pool_label: teamPoolLabel } : {}),
   }
+}
+
+export function decodeVaultTeam(value: unknown): VaultTeam {
+  const item = required(value, ["id", "provider_type", "pool_key", "label"])
+  if (typeof item.id !== "string" || typeof item.provider_type !== "string" ||
+      typeof item.pool_key !== "string" || typeof item.label !== "string") {
+    throw new ApiError(0, "The server returned an unexpected vault response.", value)
+  }
+  const creds = Array.isArray(item.credential_ids)
+    ? item.credential_ids.filter((id): id is string => typeof id === "string")
+    : []
+  return { id: item.id, provider_type: item.provider_type, pool_key: item.pool_key, label: item.label, credential_ids: creds }
 }
 
 export function decodeKeyPool(value: unknown): KeyPool {

@@ -19,7 +19,7 @@ describe("projectProvidersApi", () => {
 
     expect(stub.requests[0]?.url).toBe(`/api/v1/projects/${PROJECT_ALPHA_ID}/providers`)
     expect(stub.requests[0]?.signal).toBe(controller.signal)
-    expect(view.providers).toHaveLength(9)
+    expect(view.providers).toHaveLength(10)
   })
 
   it("maps wire ids to UI ids and catalog names and keeps only known operations", () => {

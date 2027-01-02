@@ -1,6 +1,6 @@
 # Polyweb MCP
 
-**Decoupled search grounding for AI agents and apps.** One **REST API**, **CLI**, and **MCP server** for web search and page fetch across 9 providers—with rule-based routing, failover, rate limits, budgets, and full call traces.
+**Decoupled search grounding for AI agents and apps.** One **REST API**, **CLI**, and **MCP server** for web search and page fetch across 10 providers—with rule-based routing, failover, rate limits, budgets, and full call traces.
 
 > **Self-hosted today (Apache-2.0, BYOK)** · **Smart routing & Cloud hosted coming soon**
 
@@ -119,12 +119,13 @@ encrypted vault (never in `.env`), so usage runs directly on your accounts under
 each provider's terms:
 
 **Brave** (search only), **Exa**, **Firecrawl**, **Keenable** (keyless tier or
-key), **Parallel**, **Serper.dev**, **Tavily** (keyless tier or key),
-**Tinyfish**, and **You.com**.
+key), **Parallel**, **ScrapeCreators** (staged disabled by default, `enable_mask=6`),
+**Serper.dev**, **Tavily** (keyless tier or key), **Tinyfish**, and **You.com**.
 
 Details: [Provider overview](polyweb-docs/src/content/docs/providers/overview.mdx),
 [Provider reference](polyweb-docs/src/content/docs/providers/reference.md),
-[Request options](polyweb-docs/src/content/docs/providers/request-options.md).
+[Request options](polyweb-docs/src/content/docs/providers/request-options.md),
+[ScrapeCreators guide & 214-operation catalog](polyweb-docs/src/content/docs/providers/scrapecreators.md).
 
 ## Self-host in 5 minutes (Cloud hosted coming soon)
 

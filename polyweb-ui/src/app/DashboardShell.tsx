@@ -16,7 +16,7 @@ import { AccountPage } from "@/features/auth"
 import { KeysPoolsPage } from "@/features/vault"
 import { ToastContainer } from "@/components/common/ToastContainer"
 import { useAuth } from "@/domains/auth"
-import { ProjectScopeProvider } from "@/domains/projects"
+import { ProjectScopeProvider, SYSTEM_PERMISSIONS, hasPermission, useProjectsOptional } from "@/domains/projects"
 import {
   LEGACY_GLOBAL_REDIRECTS,
   LEGACY_SECTION_PATHS,
@@ -30,7 +30,7 @@ import { WorkspaceAccessGate } from "./WorkspaceAccessGate"
 import { WorkspaceLanding } from "./WorkspaceLanding"
 import { WorkspaceRouteGate } from "./WorkspaceRouteGate"
 
-function routeElements(accountId: string): Record<TabId, ReactNode> {
+function routeElements(accountId: string, canManageTeams: boolean): Record<TabId, ReactNode> {
   return {
     quotas: <QuotaAnalytics />,
     settings: <SettingsView />,
@@ -43,7 +43,7 @@ function routeElements(accountId: string): Record<TabId, ReactNode> {
       </WorkspaceAccessGate>
     ),
     account: <AccountPage />,
-    accountKeys: <KeysPoolsPage key={accountId} />,
+    accountKeys: <KeysPoolsPage key={accountId} canManageTeams={canManageTeams} />,
   }
 }
 
@@ -60,10 +60,12 @@ function routeElements(accountId: string): Record<TabId, ReactNode> {
  */
 export function DashboardShell() {
   const { account } = useAuth()
+  const { systemAccess } = useProjectsOptional()
   const { pathname, search } = useLocation()
   const keysDestination = legacyKeysDestination(pathname, search)
   const accountId = account?.id ?? ""
-  const elements = useMemo(() => routeElements(accountId), [accountId])
+  const canManageTeams = hasPermission(systemAccess, SYSTEM_PERMISSIONS.poolsManage)
+  const elements = useMemo(() => routeElements(accountId, canManageTeams), [accountId, canManageTeams])
 
   return (
     <div

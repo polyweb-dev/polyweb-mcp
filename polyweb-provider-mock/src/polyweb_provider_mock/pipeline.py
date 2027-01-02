@@ -285,9 +285,9 @@ def _fault_response(
 
     params = rule.params
     kind, status = _fault_kind(rule)
-    retry_after = None
-    if kind is ErrorKind.RATE_LIMITED:
-        retry_after = params.retry_after if params.retry_after is not None else _DEFAULT_RETRY_AFTER
+    retry_after = params.retry_after
+    if kind is ErrorKind.RATE_LIMITED and retry_after is None:
+        retry_after = _DEFAULT_RETRY_AFTER
     context = ErrorContext(
         operation=operation.name,
         status=status,
@@ -384,12 +384,11 @@ class _Pipeline:
             await asyncio.sleep(plan.delay_seconds)
         action = plan.action
         log = _LogWriter(self, request, raw_body, credentials, auth.label, started, plan.label)
+        if action is not None and _drops(action):
+            return await self._drop(action, request, raw_body, auth, credentials, log)
         if action is not None and action.kind is FaultKind.TIMEOUT:
             seconds = action.params.seconds
             await asyncio.sleep(DEFAULT_TIMEOUT_SECONDS if seconds is None else seconds)
-        if action is not None and _drops(action):
-            log(None, None)
-            return _DroppedResponse(request.scope.get("state", {}).get(TRANSPORT_STATE_KEY))
         match_key: str | None = None
         if action is not None and action.kind is not FaultKind.MALFORMED:
             keyless = auth.principal.keyless or (credentials.key is None and credentials.keyless)
@@ -417,6 +416,24 @@ class _Pipeline:
             headers=headers,
             media_type=result.media_type,
         )
+
+    async def _drop(
+        self,
+        action: FaultRule,
+        request: Request,
+        raw_body: bytes,
+        auth: _Auth,
+        credentials: Credentials,
+        log: "_LogWriter",
+    ) -> Response:
+        match_key: str | None = None
+        if action.params.scope == "post_send" and auth.error is None:
+            _, match_key = await self._handle(request, raw_body, auth.principal, credentials)
+        if action.kind is FaultKind.TIMEOUT:
+            seconds = action.params.seconds
+            await asyncio.sleep(DEFAULT_TIMEOUT_SECONDS if seconds is None else seconds)
+        log(match_key, None)
+        return _DroppedResponse(request.scope.get("state", {}).get(TRANSPORT_STATE_KEY))
 
     async def _handle(
         self, request: Request, raw_body: bytes, principal: Principal, credentials: Credentials

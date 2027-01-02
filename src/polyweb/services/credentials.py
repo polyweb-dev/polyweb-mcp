@@ -29,7 +29,7 @@ performs the live actor permission check.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Final, TypeVar
@@ -514,7 +514,11 @@ class CredentialService:
         )
 
     async def system_materials(
-        self, provider_type: str, *, credential_id: UUID | None = None
+        self,
+        provider_type: str,
+        *,
+        credential_id: UUID | None = None,
+        credential_ids: Collection[UUID] | None = None,
     ) -> list[ResolvedCredential]:
         """Load active vault credentials of one provider for internal usage polling.
 
@@ -536,6 +540,8 @@ class CredentialService:
                 for entry in credentials:
                     credential = entry.credential
                     if credential_id is not None and credential.id != credential_id:
+                        continue
+                    if credential_ids is not None and credential.id not in credential_ids:
                         continue
                     if self._oauth_refresher is not None and await self._oauth_refresh_due(
                         session, credential

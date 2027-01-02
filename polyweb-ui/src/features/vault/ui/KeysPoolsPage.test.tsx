@@ -719,3 +719,33 @@ describe("Follow-up repro: Provider keys plain language and delete toast (UX red
     expect(message).not.toMatch(/\bpools?\b/i)
   })
 })
+
+describe("ScrapeCreators team mapping in KeysPoolsPage", () => {
+  const scKey = {
+    ...key,
+    id: "sc-1",
+    provider_type: "scrapecreators",
+    label: "SC Primary",
+    team_pool_id: "team-a",
+    team_pool_label: "Team Alpha",
+  }
+
+  it("displays the mapped team tag and shows Team mapping only when canManageTeams is true", async () => {
+    api.listVaultKeys.mockResolvedValue([scKey])
+    const user = userEvent.setup()
+
+    const { rerender } = renderPage(<KeysPoolsPage canManageTeams={false} />)
+    expect(await screen.findByText("Team: Team Alpha")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Actions for SC Primary" }))
+    expect(screen.queryByRole("button", { name: "Team mapping" })).toBeNull()
+    await user.keyboard("{Escape}")
+
+    rerender(
+      <MemoryRouter initialEntries={["/account/keys"]}>
+        <KeysPoolsPage canManageTeams />
+      </MemoryRouter>,
+    )
+    await user.click(screen.getByRole("button", { name: "Actions for SC Primary" }))
+    expect(await screen.findByRole("button", { name: "Team mapping" })).toBeInTheDocument()
+  })
+})

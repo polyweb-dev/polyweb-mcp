@@ -147,7 +147,7 @@ def test_request_pacing_respects_short_vendor_windows() -> None:
 
 def test_canonical_providers_match_the_adapter_registry() -> None:
     assert sorted(provider.value for provider in _ADAPTERS) == list(CANONICAL_PROVIDERS)
-    assert len(CANONICAL_PROVIDERS) == 9
+    assert len(CANONICAL_PROVIDERS) == 10
 
 
 def test_fake_adapters_mirror_real_capability_flags_and_rails() -> None:

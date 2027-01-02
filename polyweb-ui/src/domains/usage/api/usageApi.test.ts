@@ -132,9 +132,45 @@ describe("usageApi", () => {
       ],
     })
 
-    expect(usage.summary).toEqual({ calls: 9, costUsd: 0.0125, credits: 38, costEstimated: true, unpricedCalls: 3 })
-    expect(usage.byProvider).toEqual([{ provider: "exa", calls: 6, costUsd: 0.0125, credits: 0 }])
-    expect(usage.byOperation).toEqual([{ operation: "search", calls: 9, costUsd: 0.0125, credits: 38 }])
+    expect(usage.summary).toEqual({
+      calls: 9,
+      costUsd: 0.0125,
+      credits: 38,
+      costEstimated: true,
+      unpricedCalls: 3,
+      zeroCreditCalls: 0,
+      unknownCreditCalls: 0,
+      retryCount: 0,
+      pendingMetering: { count: 0, reservedCredits: 0, reservedCostUsd: 0 },
+    })
+    expect(usage.byProvider).toEqual([
+      {
+        provider: "exa",
+        calls: 6,
+        costUsd: 0.0125,
+        credits: 0,
+        costEstimated: false,
+        unpricedCalls: 0,
+        zeroCreditCalls: 0,
+        unknownCreditCalls: 0,
+        retryCount: 0,
+        pendingMetering: { count: 0, reservedCredits: 0, reservedCostUsd: 0 },
+      },
+    ])
+    expect(usage.byOperation).toEqual([
+      {
+        operation: "search",
+        calls: 9,
+        costUsd: 0.0125,
+        credits: 38,
+        costEstimated: false,
+        unpricedCalls: 0,
+        zeroCreditCalls: 0,
+        unknownCreditCalls: 0,
+        retryCount: 0,
+        pendingMetering: { count: 0, reservedCredits: 0, reservedCostUsd: 0 },
+      },
+    ])
     expect(usage.buckets).toEqual([{ bucketStart: "2026-12-13T00:00:00Z", calls: 4, costUsd: 0, credits: 12 }])
   })
 
@@ -142,7 +178,17 @@ describe("usageApi", () => {
     expect(() => decodeProjectUsage(null)).toThrow()
     const legacy = decodeProjectUsage({})
     expect(legacy.totals).toEqual([])
-    expect(legacy.summary).toEqual({ calls: 0, costUsd: 0, credits: 0, costEstimated: false, unpricedCalls: 0 })
+    expect(legacy.summary).toEqual({
+      calls: 0,
+      costUsd: 0,
+      credits: 0,
+      costEstimated: false,
+      unpricedCalls: 0,
+      zeroCreditCalls: 0,
+      unknownCreditCalls: 0,
+      retryCount: 0,
+      pendingMetering: { count: 0, reservedCredits: 0, reservedCostUsd: 0 },
+    })
     expect([legacy.byProvider, legacy.byOperation, legacy.buckets]).toEqual([[], [], []])
   })
 

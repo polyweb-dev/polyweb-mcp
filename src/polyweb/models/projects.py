@@ -36,6 +36,97 @@ from polyweb.models.observability import ActorType
 from polyweb.models.project_permissions import DEVELOPER_BITS, STANDARD, validate_permission_bits
 from polyweb.models.users import normalize_email
 
+SCRAPECREATORS_MAX_CREDITS_LOWER: Final[int] = 1
+SCRAPECREATORS_MAX_CREDITS_UPPER: Final[int] = 100
+SCRAPECREATORS_MULTI_CREDIT_MIN_CAP: Final[int] = 2
+SCRAPECREATORS_PAID_TRANSCRIPT_MIN_CAP: Final[int] = 10
+SCRAPECREATORS_FETCH_TTL_LOWER: Final[int] = 0
+SCRAPECREATORS_FETCH_TTL_UPPER: Final[int] = 2_592_000
+SCRAPECREATORS_FETCH_TTL_DEFAULT: Final[int] = 604_800
+
+
+def _validate_strict_int_range(value: object, *, field_name: str, lower: int, upper: int) -> object:
+    """Reject booleans, non-integers, and out-of-range integers."""
+
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{field_name} must be an integer between {lower} and {upper}")
+    if value < lower or value > upper:
+        raise ValueError(f"{field_name} must be between {lower} and {upper}")
+    return value
+
+
+def validate_strict_scrapecreators_fetch_ttl(value: object) -> object:
+    """Reject booleans and non-integer values for ``scrapecreators_fetch_cache_ttl_seconds``."""
+
+    return _validate_strict_int_range(
+        value,
+        field_name="scrapecreators_fetch_cache_ttl_seconds",
+        lower=SCRAPECREATORS_FETCH_TTL_LOWER,
+        upper=SCRAPECREATORS_FETCH_TTL_UPPER,
+    )
+
+
+def validate_strict_positive_credit_cap(value: object) -> object:
+    """Reject booleans and non-integer values for ``scrapecreators_max_credits_per_call``."""
+
+    return _validate_strict_int_range(
+        value,
+        field_name="scrapecreators_max_credits_per_call",
+        lower=SCRAPECREATORS_MAX_CREDITS_LOWER,
+        upper=SCRAPECREATORS_MAX_CREDITS_UPPER,
+    )
+
+
+def validate_strict_optional_bool(value: object, field_name: str) -> object:
+    """Reject non-boolean values (such as strings or ints) for explicit policy toggles."""
+
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ValueError(f"{field_name} must be a boolean")
+    return value
+
+
+def validate_scrapecreators_execution_controls(
+    max_credits_per_call: int | None,
+    multi_credit_enabled: bool | None,
+    paid_transcript_enabled: bool | None,
+    *,
+    require_complete: bool = False,
+) -> None:
+    """Validate cross-field invariants for ScrapeCreators project cost controls."""
+
+    if max_credits_per_call is not None:
+        validate_strict_positive_credit_cap(max_credits_per_call)
+    validate_strict_optional_bool(multi_credit_enabled, "scrapecreators_multi_credit_enabled")
+    validate_strict_optional_bool(paid_transcript_enabled, "scrapecreators_paid_transcript_enabled")
+
+    if (
+        multi_credit_enabled is True
+        and max_credits_per_call is not None
+        and max_credits_per_call < SCRAPECREATORS_MULTI_CREDIT_MIN_CAP
+    ):
+        raise ValueError(
+            "scrapecreators_multi_credit_enabled requires scrapecreators_max_credits_per_call >= 2"
+        )
+    if paid_transcript_enabled is True:
+        if multi_credit_enabled is False or (require_complete and not multi_credit_enabled):
+            raise ValueError(
+                "scrapecreators_paid_transcript_enabled requires "
+                "scrapecreators_multi_credit_enabled=true"
+            )
+        if (
+            max_credits_per_call is not None
+            and max_credits_per_call < SCRAPECREATORS_PAID_TRANSCRIPT_MIN_CAP
+        ):
+            raise ValueError(
+                "scrapecreators_paid_transcript_enabled requires "
+                "scrapecreators_max_credits_per_call >= 10"
+            )
+
+
 #: Lifetime of a project API key whose create request omits ``expires_at``.
 DEFAULT_API_KEY_LIFETIME_DAYS: Final[int] = 90
 
@@ -1049,10 +1140,45 @@ class ExecutionSettings(ContractModel):
     cache_rerank_threshold: float | None = Field(default=None, ge=0.5, le=0.99)
     cache_ttl_dynamic_seconds: int | None = Field(default=None, ge=0, le=86400)
     cache_ttl_evergreen_seconds: int | None = Field(default=None, ge=0, le=2592000)
+    scrapecreators_max_credits_per_call: int | None = Field(default=None, ge=1, le=100)
+    scrapecreators_multi_credit_enabled: bool | None = None
+    scrapecreators_paid_transcript_enabled: bool | None = None
+    scrapecreators_upstream_cache_enabled: bool | None = None
+    scrapecreators_fetch_cache_ttl_seconds: int | None = Field(default=None, ge=0, le=2_592_000)
+
+    @field_validator("scrapecreators_max_credits_per_call", mode="before")
+    @classmethod
+    def _validate_sc_max_credits(cls, value: object) -> object:
+        return validate_strict_positive_credit_cap(value)
+
+    @field_validator("scrapecreators_multi_credit_enabled", mode="before")
+    @classmethod
+    def _validate_sc_multi_credit(cls, value: object) -> object:
+        return validate_strict_optional_bool(value, "scrapecreators_multi_credit_enabled")
+
+    @field_validator("scrapecreators_paid_transcript_enabled", mode="before")
+    @classmethod
+    def _validate_sc_paid_transcript(cls, value: object) -> object:
+        return validate_strict_optional_bool(value, "scrapecreators_paid_transcript_enabled")
+
+    @field_validator("scrapecreators_upstream_cache_enabled", mode="before")
+    @classmethod
+    def _validate_sc_upstream_cache(cls, value: object) -> object:
+        return validate_strict_optional_bool(value, "scrapecreators_upstream_cache_enabled")
+
+    @field_validator("scrapecreators_fetch_cache_ttl_seconds", mode="before")
+    @classmethod
+    def _validate_sc_fetch_ttl(cls, value: object) -> object:
+        return validate_strict_scrapecreators_fetch_ttl(value)
 
     @model_validator(mode="after")
     def _validate_threshold_order(self) -> "ExecutionSettings":
         validate_threshold_order(self.cache_similarity_threshold, self.cache_fast_accept_threshold)
+        validate_scrapecreators_execution_controls(
+            self.scrapecreators_max_credits_per_call,
+            self.scrapecreators_multi_credit_enabled,
+            self.scrapecreators_paid_transcript_enabled,
+        )
         return self
 
 

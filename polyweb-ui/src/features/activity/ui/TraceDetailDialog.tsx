@@ -63,13 +63,18 @@ function inputValue(trace: TraceDetail) {
   if (trace.input === null) {
     const noun = trace.operation === "fetch" ? "URL" : "Query"
     const optionsOmitted = trace.requestOptions === null && trace.providerOptions === null
+    const isScrapeCreators = trace.provider === "scrapecreators"
     return (
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="inline-flex flex-wrap items-center gap-2">
           <span className="text-[12px] text-[var(--muted)]">{noun} not stored</span>
           <Tag title="Only timing and metadata were stored for this trace">Metadata only</Tag>
         </span>
-        {optionsOmitted && (
+        {isScrapeCreators ? (
+          <span className="text-[11px] text-[var(--muted)]">
+            ScrapeCreators queries, full URLs, cursors, response payloads, and vendor diagnostics are suppressed at capture time
+          </span>
+        ) : optionsOmitted && (
           <span className="text-[11px] text-[var(--muted)]">
             Request options not stored under metadata-only or zero-data-retention policy
           </span>

@@ -158,12 +158,28 @@ class USDNativePool(_VendorConfirmed):
     tier_split_known: bool = True
 
 
+class USDVaultKeyAllocation(USDContract):
+    project_id: UUID
+    project_name: str
+    pool_label: str
+    budget_limit_usd: ledger.OptionalExactDecimal = None
+    budget_used_usd: ledger.ExactDecimal = Decimal("0")
+    budget_remaining_usd: ledger.OptionalExactDecimal = None
+    budget_period: BudgetPeriod | None = None
+    rate_limit: int | None = None
+    rate_window_seconds: int = 60
+
+
 class USDVaultKeyUsage(USDContract):
     key_id: UUID
     label: str
     auth_mode: CredentialAuthMode = CredentialAuthMode.API_KEY
     oauth_connected: bool | None = None
     balance: USDNativePool | None = None
+    team_pool_id: UUID | None = None
+    team_pool_label: str | None = None
+    key_status: ledger.VaultKeyStatus = "active"
+    allocations: list[USDVaultKeyAllocation] = Field(default_factory=list)
 
 
 class USDLimitRecord(USDContract):

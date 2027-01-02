@@ -2,7 +2,7 @@ import type { ReactNode } from "react"
 import { Pin, PinOff, Search, Trash2 } from "lucide-react"
 import { formatBytes, formatEntryKindLabel, type CacheEntryRecord, type CacheScope } from "@/domains/cache"
 import { errorMessage } from "@/shared/api/http"
-import { formatVolatilityLabel } from "@/shared/lib/cacheProvenance"
+import { formatCacheOriginLabel, formatVolatilityLabel } from "@/shared/lib/cacheProvenance"
 import { Button } from "@/shared/ui/button"
 import { EmptyState } from "@/shared/ui/EmptyState"
 import { LinkButton } from "@/shared/ui/LinkButton"
@@ -20,8 +20,36 @@ type EntriesCtrl = ReturnType<typeof useCacheEntries>
 const BASE_COLS: readonly UsageColumn[] = [{ label: "Entry" }, { label: "Source" }, { label: "Category" }, { label: "Hits", numeric: true }, { label: "TTL", numeric: true }]
 const ADMIN_COLS: readonly UsageColumn[] = [...BASE_COLS, { label: "Actions", actions: true }]
 
+function entrySourceCell(entry: CacheEntryRecord): ReactNode {
+  return (
+    <td className="whitespace-nowrap">
+      <UsageProviderCell provider={entry.provider} />
+      <div className="flex items-center gap-1.5 text-[12px] text-[var(--muted)]">
+        <span>{formatEntryKindLabel(entry.kind)}</span>
+        {entry.origin !== undefined && (
+          <Tag tone={entry.origin === "upstream" ? "seafoam" : "neutral"}>{formatCacheOriginLabel(entry.origin)}</Tag>
+        )}
+      </div>
+    </td>
+  )
+}
+
+function entryActionsCell(entry: CacheEntryRecord, target: string, ctrl: EntriesCtrl, onDeleteEntry: (entry: CacheEntryRecord) => void): ReactNode {
+  const busy = ctrl.busyKey !== null
+  return (
+    <td className="fs-cell-actions">
+      <div className="inline-flex items-center justify-end gap-1">
+        <Button type="button" variant="ghost" size="sm" disabled={busy} aria-label={`${entry.pinned ? "Unpin" : "Pin"} ${target}`} onClick={() => ctrl.togglePin(entry)}>
+          {entry.pinned ? <PinOff className="size-3.5" aria-hidden="true" /> : <Pin className="size-3.5" aria-hidden="true" />}{entry.pinned ? "Unpin" : "Pin"}
+        </Button>
+        <Button type="button" variant="ghost" size="sm" disabled={busy} aria-label={`Delete ${target}`} onClick={() => onDeleteEntry(entry)}><Trash2 className="size-3.5" aria-hidden="true" />Delete</Button>
+      </div>
+    </td>
+  )
+}
+
 function renderEntryRow(entry: CacheEntryRecord, meta: EntryRowDisplay, opts: { canWrite: boolean; ctrl: EntriesCtrl; onDeleteEntry: (entry: CacheEntryRecord) => void }): ReactNode {
-  const { ttl, age } = formatEntryFreshness(entry), busy = opts.ctrl.busyKey !== null
+  const { ttl, age } = formatEntryFreshness(entry)
   return (
     <tr key={`${entry.kind}:${entry.entryId}`}>
       <td className="min-w-[200px] max-w-[340px]">
@@ -33,20 +61,11 @@ function renderEntryRow(entry: CacheEntryRecord, meta: EntryRowDisplay, opts: { 
           </div>
         )}
       </td>
-      <td className="whitespace-nowrap"><UsageProviderCell provider={entry.provider} /><div className="text-[12px] text-[var(--muted)]">{formatEntryKindLabel(entry.kind)}</div></td>
+      {entrySourceCell(entry)}
       <td className="whitespace-nowrap"><div className="text-[var(--text-strong)]">{formatVolatilityLabel(entry.category)}</div><div className="tnum text-[12px] text-[var(--muted)]">{formatBytes(entry.payloadBytes)}</div></td>
       <td className="tnum text-right text-[var(--text-strong)]">{entry.hitCount.toLocaleString("en-US")}</td>
       <td className="tnum whitespace-nowrap text-right"><div className="text-[var(--text-strong)]">{ttl}</div><div className="text-[12px] text-[var(--muted)]">{age}</div></td>
-      {opts.canWrite && (
-        <td className="fs-cell-actions">
-          <div className="inline-flex items-center justify-end gap-1">
-            <Button type="button" variant="ghost" size="sm" disabled={busy} aria-label={`${entry.pinned ? "Unpin" : "Pin"} ${meta.target}`} onClick={() => opts.ctrl.togglePin(entry)}>
-              {entry.pinned ? <PinOff className="size-3.5" aria-hidden="true" /> : <Pin className="size-3.5" aria-hidden="true" />}{entry.pinned ? "Unpin" : "Pin"}
-            </Button>
-            <Button type="button" variant="ghost" size="sm" disabled={busy} aria-label={`Delete ${meta.target}`} onClick={() => opts.onDeleteEntry(entry)}><Trash2 className="size-3.5" aria-hidden="true" />Delete</Button>
-          </div>
-        </td>
-      )}
+      {opts.canWrite && entryActionsCell(entry, meta.target, opts.ctrl, opts.onDeleteEntry)}
     </tr>
   )
 }

@@ -1,10 +1,11 @@
 # Provider Search and Fetch API options
 
 This document is the source of truth for provider-native Search and Fetch
-options exposed by the Polyweb MCP REST API and MCP tools. It covers the
-providers registered by Polyweb MCP on **2026-10-15**. The vendor links below
-are their current official API references; update this document and the typed
-request models together when those references change.
+options exposed by the Polyweb MCP REST API and MCP tools. It covers the ten
+providers registered by Polyweb MCP (with ScrapeCreators pinned to the
+**2026-12-20** OpenAPI snapshot and staged disabled by default, `enable_mask=6`).
+The vendor links below are their current official API references; update this
+document and the typed request models together when those references change.
 
 ## Polyweb MCP request shape
 
@@ -158,6 +159,37 @@ through the device flow routes described in the README section "Provider
 credentials, bindings, pools and allocations". Its grant is scoped to account
 balance reads (`balance:read`), so an OAuth credential serves no Search or
 Fetch operation and a binding of it cannot enable one.
+
+### ScrapeCreators (`scrapecreators`)
+
+Official references: [ScrapeCreators Docs](https://docs.scrapecreators.com/),
+[Pinned OpenAPI (`2026-12-20`, SHA-256 `15a3d0c99b0573b8dcf04fa7c2b149f7fdf1a6fb5491902643192d3302469e53`)](https://docs.scrapecreators.com/openapi.json).
+
+**Staged default-off release.** ScrapeCreators ships registered with `enable_mask=6`
+(`SEARCH_BIT | FETCH_BIT`, global routing OFF) so existing installations see zero
+behavioral change until an administrator enables it and configures vault credentials,
+explicit team pool mappings, and project cost ceilings. See
+[polyweb-docs/src/content/docs/providers/scrapecreators.md](polyweb-docs/src/content/docs/providers/scrapecreators.md)
+for the complete 214-operation inventory, staged rollout playbook, and rollback
+procedure.
+
+| Operation | Polyweb MCP provider options | Notes |
+| --- | --- | --- |
+| Search (40 primary routes across 15 platforms + 2 automatic `POST` overflow fallbacks) | `platform` (default `google`; also `apple_music`, `cosmos`, `facebook`, `flickr`, `instagram`, `linkedin`, `pinterest`, `reddit`, `rumble`, `spotify`, `threads`, `tiktok`, `twitter`, `youtube`), `resource`, `cursor`, `page`, `country`, `region`, `countries`, `language`, `location`, `subreddit`, `handle`, `domain`, `advertiser_id`, `advertiser_name`, `adv_biz_ids`, `company`, `company_id`, `company_name`, `page_id`, `category_id`, `topic`, `date_posted`, `upload_date`, `timeframe`, `date_listed`, `start_date`, `end_date`, `start_time`, `end_time`, `sort_by`, `filter`, `duration`, `search_type`, `result_type`, `ad_type`, `ad_status`, `ad_platform`, `ad_reach`, `media_type`, `format`, `status`, `condition`, `availability`, `delivery_method`, `gender`, `ages`, `lat`, `lng`, `radius_km`, `min_price`, `max_price`, `trim`, `get_ad_details`, `keyword_only`, `include_extras` | Default route is `GET /v1/google/search` (pages `1..11`; page `12` fails validation locally before I/O). Normalizes all vendor pagination tokens behind `cursor` input and `provider_metadata.next_cursor` output (omitted at terminal page). Automatically switches `GET` to JSON `POST` when the cursor/query exceeds 8,192 bytes on `/v1/facebook/adLibrary/search/ads` and `/v1/facebook/adLibrary/company/ads` only. Explicit non-Google platforms, resources, cursors, or filters lock routing to `scrapecreators` and never fall back across unrelated providers or mix cursors. |
+| Fetch (164 primary routes across 30 platforms + 1 automatic `POST` overflow fallback) | `platform`, `resource`, `cursor`, `page`, `cache_max_age` (`1d`, `3d`, `7d`, `14d`, `30d`), `handle`, `user_id`, `channel_id`, `page_id`, `group_id`, `room_id`, `item_id`, `product_id`, `comment_id`, `feedback_id`, `subreddit`, `expansion_token`, `language`, `spoken_language_code`, `region`, `sort_by`, `filter_by`, `timeframe`, `time_window`, `direction`, `feed`, `repo_type`, `since`, `until`, `year`, `count`, `trim`, `download_media`, `get_transcript`, `original_audio`, `use_ai_as_fallback`, `allow_long_transcription`, `include_extras`, `include_replies`, `include_pinned`, `require_play_counts`, `include_play_count`, `allow_estimated`, `get_business_hours`, `include_gated_profile` | Strictly 1 upstream HTTP call per Fetch request (no hidden multi-call fanout or ID chaining). Routes supported URLs deterministically across 30 platforms and selects URL-anchored sub-views via `resource` (`profile`, `basic_profile`, `posts`, `videos`, `reels`, `comments`, `comment_replies`, `transcript`, `audience`, etc.). Automatically switches `GET` to JSON `POST` when cursor/query exceeds 8,192 bytes on `/v1/reddit/post/comments`. Returns LLM-readable Markdown in `document.content` and bounded approved fields in `document.metadata` (never raw billing/contact/diagnostic fields). |
+
+**Exclusions & cost guardrails:**
+
+* **4 internal account operations** (`GET /v1/account/credit-balance`, `/v1/account/get-api-usage`, `/v1/account/get-daily-usage-count`, `/v1/account/get-most-used-routes`) are excluded from public Search/Fetch routing; `/v1/account/credit-balance` is used internally for 0-credit authoritative balance sync.
+* **3 deferred enrichment operations** (`GET /v1/find-social-profiles`, `/v1/find-creator-emails`, `/v1/detect-age-gender`) are rejected before I/O and deferred to future multi-hop Answers workflows.
+* **`allow_long_transcription=true`** (paid AI transcription at `10 * ceil(duration_seconds / 60)` credits) is fail-closed: it requires `scrapecreators_paid_transcript_enabled=true` (and `multi_credit_enabled=true`, `max_credits_per_call >= 10`) **and** an enforceable upstream duration cap; caller-supplied duration is never trusted, so unbounded paid AI calls are rejected with `422 budget_price_unknown` before vendor I/O.
+* **Project cost ceilings:** Default `scrapecreators_max_credits_per_call=1`, `scrapecreators_multi_credit_enabled=false`, `scrapecreators_paid_transcript_enabled=false`. Multi-credit routes (`download_media` 10 cr, Instagram `include_replies` 15 cr, Google company `get_ad_details` 25 cr, TikTok `audience` 26 cr) require both project-admin opt-in and explicit request flags (`auto` routing never auto-selects paid multipliers). URL query smuggling of multiplier flags is rejected (`403 policy_denied`).
+
+**Caching, privacy & reliability:**
+
+* **Dual-tier caching:** Always project-scoped (`project:<account_id>:<project_id>`). L2 semantic matching is disabled for paginated, geo-targeted, or non-Google/filtered ScrapeCreators searches. On the 34 enabled cacheable Fetch routes (of 36 `cache_max_age` routes in OpenAPI, 2 are deferred), Polyweb auto-selects the largest `cache_max_age` bucket (`1d`, `3d`, `7d`, `14d`, `30d`) `<= min(effective_ttl, caller_max_age)` **only** when `cache_mode="auto"`, `download_media=false`, and project admin enabled `scrapecreators_upstream_cache_enabled=true` (default `false`). Confirmed 0-credit upstream hits (`cached: true` + `credits_charged: 0`) refund 100% of reserved credits/micros, stamp `cache.tier="upstream"`, and anchor local expiry strictly to `cached_at`. `cache_mode="cached"` is strictly local and never invokes vendor I/O or quota probes.
+* **Capture-time trace privacy:** Whenever a request targets or can route to ScrapeCreators, Polyweb forces metadata-only trace capture at capture and export time—never persisting raw queries, full URLs, cursors, response payloads, API keys, balances, or vendor diagnostics in `trace_spans`, trace APIs, or the in-memory `get_result` replay store, and redacting ScrapeCreators cache entry labels.
+* **Failure, retry & settlement:** Authority-wide concurrency defaults to `16` (`POLYWEB_SCRAPECREATORS_MAX_CONCURRENCY`, ceiling `499`) shared across requests, probes, balance syncs, and retries. Retries confirmed `500`/`503` at most once honoring `Retry-After` within deadline (`35s` provider / `45s` outer budget; `90s` / `100s` for approved transcript routes). Disambiguates per-key `402` (`api_key_credit_limit_exceeded`, disables only that key generation) from team-wide `402` (`insufficient_credits`). Proven pre-send/4xx/5xx failures release at 0 credits; uncertain post-send disconnects/timeouts persist as `pending` in `dispatch_settlements` until reconciled with trustworthy evidence.
 
 ### Serper.dev (`serper`)
 

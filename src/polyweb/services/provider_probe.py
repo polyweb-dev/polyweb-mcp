@@ -24,7 +24,12 @@ from polyweb.configuration.provider_config import ProviderConfigError
 from polyweb.infrastructure.logging import redact_secrets
 from polyweb.infrastructure.secrets import KEYLESS_PROVIDER_TYPES, ProviderName
 from polyweb.models.contracts import HealthStatus, ProviderHealth, ProviderTestResponse
-from polyweb.models.execution_failures import ExecutionAuthorityUnavailable, ExecutionError
+from polyweb.models.execution_failures import (
+    ExecutionAuthorityUnavailable,
+    ExecutionError,
+    ExecutionQueueExpired,
+    ExecutionQueueSaturated,
+)
 from polyweb.models.projects import CredentialInstanceRead
 from polyweb.persistence.credentials import CredentialRepository
 from polyweb.persistence.key_pools import KeyPoolRepository
@@ -233,6 +238,28 @@ async def _run_health_probe(
     )
 
 
+async def _run_probe_with_slot(
+    provider: ProviderName,
+    adapter: ProviderAdapter,
+    *,
+    execution: ExecutionService | None,
+    secrets: tuple[str, ...] = (),
+) -> ProviderTestResponse:
+    """Execute ``adapter.health()`` under the provider-wide concurrency slot when applicable."""
+
+    if execution is None or provider is not ProviderName.SCRAPECREATORS:
+        return await _run_health_probe(provider, adapter, secrets=secrets)
+    try:
+        async with execution.provider_concurrency_slot(provider.value):
+            return await _run_health_probe(provider, adapter, secrets=secrets)
+    except (
+        ExecutionAuthorityUnavailable,
+        ExecutionQueueExpired,
+        ExecutionQueueSaturated,
+    ) as error:
+        raise ProviderProbeUnavailable(error.detail) from None
+
+
 async def probe_provider_connection(
     provider: ProviderName,
     *,
@@ -248,7 +275,7 @@ async def probe_provider_connection(
     if credential_id is None and pool_id is None:
         injected = next((route for route in routes if route.name == provider.value), None)
         if injected is not None:
-            return await _run_health_probe(provider, injected)
+            return await _run_probe_with_slot(provider, injected, execution=execution)
     if execution is None:
         if credential_id is not None or pool_id is not None:
             raise ProviderProbeScopeError("no credential store is available")
@@ -272,6 +299,8 @@ async def probe_provider_connection(
         raise ProviderProbeUnavailable(detail) from None
 
     try:
-        return await _run_health_probe(provider, lease.adapter, secrets=secrets)
+        return await _run_probe_with_slot(
+            provider, lease.adapter, execution=execution, secrets=secrets
+        )
     finally:
         lease.release()

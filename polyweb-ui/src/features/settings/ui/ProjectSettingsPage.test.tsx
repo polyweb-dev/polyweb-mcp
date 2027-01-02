@@ -420,3 +420,107 @@ describe("ProjectSettingsPage caching tab", () => {
     expect(errorSpy).not.toHaveBeenCalled()
   })
 })
+
+const SCRAPECREATORS_ROUTE = `/p/${PROJECT_ALPHA_ID}/settings?tab=scrapecreators`
+
+describe("ProjectSettingsPage ScrapeCreators admin controls", () => {
+  it("exposes admin-only cost and cache controls, blocks invalid/unbounded settings, and persists valid writes", async () => {
+    const stub = installSettingsStub()
+    const user = userEvent.setup()
+    renderInProject(<ProjectSettingsPage accountId="acc" />, PROJECT_ALPHA_ID, SCRAPECREATORS_ROUTE)
+
+    expect(await screen.findByRole("tab", { name: "ScrapeCreators" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByRole("heading", { level: 3, name: "ScrapeCreators cost controls" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { level: 3, name: "ScrapeCreators cache controls" })).toBeInTheDocument()
+    expect(screen.getByText(/provider-wide concurrency is installation-owned/i)).toBeInTheDocument()
+    expect(screen.queryByLabelText(/concurrency/i)).toBeNull()
+
+    // Paid AI transcription stays disabled while multi-credit is off (never unbounded)
+    const paidSwitch = screen.getByRole("switch", { name: "Paid AI transcription" })
+    expect(paidSwitch).toBeDisabled()
+
+    // Enabling multi-credit with max_credits_per_call=1 shows inline validation and blocks PUT
+    const multiSwitch = screen.getByRole("switch", { name: "Multi-credit operations" })
+    await user.click(multiSwitch)
+    expect(screen.getByText(/require at least 2 max credits per call/i)).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(stub.requests.filter((req) => req.method === "PUT")).toHaveLength(0)
+
+    // Raising cap to 5 still keeps Paid AI transcription disabled (requires >= 10)
+    const capInput = screen.getByRole("spinbutton", { name: "Max credits per call" })
+    await user.clear(capInput)
+    await user.type(capInput, "5")
+    expect(paidSwitch).toBeDisabled()
+
+    // Raising cap to 15 enables Paid AI transcription; dropping back to 5 blocks save
+    await user.clear(capInput)
+    await user.type(capInput, "15")
+    expect(paidSwitch).toBeEnabled()
+    await user.click(paidSwitch)
+    await user.clear(capInput)
+    await user.type(capInput, "5")
+    expect(screen.getByText(/requires at least 10 max credits per call/i)).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(stub.requests.filter((req) => req.method === "PUT")).toHaveLength(0)
+
+    // Restoring cap to 15 and adjusting cache controls succeeds with exact payload
+    await user.clear(capInput)
+    await user.type(capInput, "15")
+    // Turning multi-credit off automatically clears paid transcription (never unbounded)
+    await user.click(multiSwitch)
+    expect(paidSwitch).not.toBeChecked()
+    await user.click(multiSwitch)
+    await user.click(paidSwitch)
+    await user.click(screen.getByRole("switch", { name: "ScrapeCreators upstream cache reads" }))
+    const ttlInput = screen.getByRole("spinbutton", { name: "ScrapeCreators fetch cache lifetime (seconds)" })
+    await user.clear(ttlInput)
+    await user.type(ttlInput, "3600")
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+
+    expect(await screen.findByText("Settings saved")).toBeInTheDocument()
+    expect(stub.requests.find((req) => req.method === "PUT")?.body).toEqual({
+      expected_revision: 4,
+      execution: {
+        scrapecreators_max_credits_per_call: 15,
+        scrapecreators_multi_credit_enabled: true,
+        scrapecreators_paid_transcript_enabled: true,
+        scrapecreators_upstream_cache_enabled: false,
+        scrapecreators_fetch_cache_ttl_seconds: 3600,
+      },
+    })
+  })
+
+  it("keeps invalid ScrapeCreators drafts blocked when switching to Trace policy or Caching", async () => {
+    const stub = installSettingsStub()
+    const user = userEvent.setup()
+    renderInProject(<ProjectSettingsPage accountId="acc" />, PROJECT_ALPHA_ID, SCRAPECREATORS_ROUTE)
+
+    const multiSwitch = await screen.findByRole("switch", { name: "Multi-credit operations" })
+    await user.click(multiSwitch)
+    expect(screen.getByText("1 field to fix")).toBeInTheDocument()
+
+    await user.click(screen.getByRole("tab", { name: "Trace policy" }))
+    expect(await screen.findByRole("heading", { level: 3, name: "Trace policy" })).toBeInTheDocument()
+    expect(screen.getByText("1 field to fix")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(screen.getByRole("alert")).toHaveTextContent(/fix the highlighted fields/i)
+    expect(stub.requests.filter((req) => req.method === "PUT")).toHaveLength(0)
+
+    await user.click(screen.getByRole("tab", { name: "Caching" }))
+    expect(screen.getByText("1 field to fix")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Save changes" }))
+    expect(stub.requests.filter((req) => req.method === "PUT")).toHaveLength(0)
+  })
+
+  it("hides the ScrapeCreators tab and controls from non-admin members even on direct ?tab=scrapecreators", async () => {
+    installSettingsStub({ permissions: PROJECT_MEMBER_PERMISSIONS })
+    renderInProject(<ProjectSettingsPage accountId="acc" />, PROJECT_ALPHA_ID, SCRAPECREATORS_ROUTE)
+
+    expect(await screen.findByRole("heading", { level: 3, name: "Trace policy" })).toBeInTheDocument()
+    expect(screen.queryByRole("tab", { name: "ScrapeCreators" })).toBeNull()
+    expect(screen.queryByRole("heading", { level: 3, name: "ScrapeCreators cost controls" })).toBeNull()
+    expect(screen.queryByTestId("settings-field-execution.scrapecreators_max_credits_per_call")).toBeNull()
+    expect(screen.queryByTestId("settings-field-execution.scrapecreators_paid_transcript_enabled")).toBeNull()
+    expect(screen.queryByTestId("settings-field-execution.scrapecreators_upstream_cache_enabled")).toBeNull()
+  })
+})

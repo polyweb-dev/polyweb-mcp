@@ -1,5 +1,6 @@
 import type { TraceError, TraceOutcome, TraceRouting } from "@/domains/activity"
 import { formatCostTotal, providerIdentity } from "@/domains/providers"
+import type { UnitKind } from "@/shared/api/units"
 import { traceErrorCopy } from "./traceErrorCopy"
 
 const RAW_EXCEPTION = /^[A-Z][A-Za-z0-9]*(?:Error|Exception)$/
@@ -27,6 +28,13 @@ export interface TraceBillingDisplay {
   srLabel: string | null
   tooltip: string
   muted: boolean
+}
+
+export interface TraceBillingMeta {
+  nativeUnits?: number | null
+  unitKind?: UnitKind | null
+  costEstimated?: boolean
+  pendingMetering?: boolean
 }
 
 export interface TraceRoutingDisplay {
@@ -61,22 +69,73 @@ function formatRequestCost(costUsd: string): string {
   return match ? `${match[1]}.${match[2]!.padEnd(4, "0")}` : total
 }
 
-/** Format billing status and USD charge for the Activity list and Trace Detail. */
+function creditLabels(meta?: TraceBillingMeta): { short: string; long: string } | null {
+  if (meta?.unitKind !== "CREDIT" || meta.nativeUnits === null || meta.nativeUnits === undefined) {
+    return null
+  }
+  const n = meta.nativeUnits.toLocaleString("en-US", { maximumFractionDigits: 4 })
+  return { short: `${n} cr`, long: `${n} ${meta.nativeUnits === 1 ? "credit" : "credits"}` }
+}
+
+function formatBilled(costUsd: string | null, meta?: TraceBillingMeta): TraceBillingDisplay {
+  const credits = creditLabels(meta)
+  if (costUsd !== null) {
+    const rawCost = formatRequestCost(costUsd)
+    const cost = meta?.costEstimated && Number(costUsd) > 0 ? `~${rawCost}` : rawCost
+    return {
+      primary: cost,
+      secondary: credits?.short ?? null,
+      detailText: credits ? `${cost} · ${credits.long}` : `${cost} Billed`,
+      srLabel: null,
+      tooltip: credits ? `Billed ${cost} (${credits.long})` : `Billed ${cost}`,
+      muted: false,
+    }
+  }
+  if (credits) {
+    return {
+      primary: credits.short,
+      secondary: null,
+      detailText: `${credits.long} (USD unknown)`,
+      srLabel: null,
+      tooltip: `Billed ${credits.long}; USD rate unavailable`,
+      muted: false,
+    }
+  }
+  return { primary: "Billed", secondary: null, detailText: "Billed", srLabel: null, tooltip: "Billed (exact cost unavailable)", muted: false }
+}
+
+/** Format billing status, native credits, and USD charge for the Activity list and Trace Detail. */
 export function formatTraceBilling(
   billed: boolean | null,
   costUsd: string | null,
-  outcome: TraceOutcome
+  outcome: TraceOutcome,
+  meta?: TraceBillingMeta,
 ): TraceBillingDisplay {
+  if (meta?.pendingMetering) {
+    return {
+      primary: "Pending",
+      secondary: "metering",
+      detailText: "Pending metering",
+      srLabel: null,
+      tooltip: "Credit charge pending settlement confirmation",
+      muted: false,
+    }
+  }
+  const credits = creditLabels(meta)
   if (billed === false) {
+    if (credits) {
+      return {
+        primary: "$0.00",
+        secondary: credits.short,
+        detailText: `$0.00 · ${credits.long}`,
+        srLabel: null,
+        tooltip: `Confirmed ${credits.long} ($0.00)`,
+        muted: false,
+      }
+    }
     return { primary: "$0", secondary: "Unbilled", detailText: "$0 Unbilled", srLabel: null, tooltip: "Confirmed unbilled ($0)", muted: false }
   }
-  if (billed === true) {
-    const cost = costUsd !== null ? formatRequestCost(costUsd) : "—"
-    if (cost !== "—") {
-      return { primary: cost, secondary: null, detailText: `${cost} Billed`, srLabel: null, tooltip: `Billed ${cost}`, muted: false }
-    }
-    return { primary: "Billed", secondary: null, detailText: "Billed", srLabel: null, tooltip: "Billed (exact cost unavailable)", muted: false }
-  }
+  if (billed === true) return formatBilled(costUsd, meta)
   const uncertain = outcome === "error"
   return {
     primary: "—",

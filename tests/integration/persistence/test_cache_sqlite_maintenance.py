@@ -283,7 +283,10 @@ async def test_sweeper_chunks_over_500_exact_rows_and_sidecars(tmp_path: Path) -
         await store.put_exact(t.entry("exact", "k-pinned", pinned=True))
         _vec(db_path, "k-pinned", t.scope, pinned=1)
         ex_pre, ex_mid = (t.scope, p, a, "search", "exa"), ("ctx", 5, b"{}", 12, "semi_static")
-        ex_tail, v_mid = (None, 0, 1), (t.scope, "ctx", "fp", "q", "q", "semi_static", 0, 1)
+        ex_tail, v_mid = (
+            (None, "local", 0, 1),
+            (t.scope, "ctx", "fp", "q", "q", "semi_static", 0, 1),
+        )
         ex_rows, fts_rows, vec_rows = [], [], []
         for i in range(1600):
             k, ts, exp = f"k-{i:04d}", ep - 2000 + i, ep - 10 if i < 1050 else ep + 600
@@ -291,7 +294,7 @@ async def test_sweeper_chunks_over_500_exact_rows_and_sidecars(tmp_path: Path) -
             fts_rows.append((k, t.scope, "ctx", k))
             vec_rows.append((f"v-{i:04d}", k, *v_mid, ts, exp, 2, b"\x00" * 8))
         with closing(sqlite3.connect(db_path)) as conn:
-            ex_q = f"INSERT INTO exact_search_cache VALUES ({','.join('?' * 21)})"
+            ex_q = f"INSERT INTO exact_search_cache VALUES ({','.join('?' * 22)})"
             vec_q = f"INSERT INTO semantic_vectors VALUES ({','.join('?' * 14)})"
             conn.executemany(ex_q, ex_rows)
             conn.executemany("INSERT INTO exact_search_fts VALUES (?, ?, ?, ?)", fts_rows)

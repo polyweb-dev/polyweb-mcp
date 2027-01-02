@@ -1,7 +1,9 @@
 export type {
+  ExecutionRoutingMode,
   SearchRequest,
   SearchResult,
   SearchResponse,
+  ProviderPublicMetadata,
   ProviderWaterfallItem,
   FetchRequest,
   FetchedDocument,
@@ -9,6 +11,8 @@ export type {
 } from "./model/types";
 export type {
   BackendUsageStatus,
+  BackendSearchProviderOptions,
+  BackendFetchProviderOptions,
   BackendSearchRequest,
   BackendSearchResult,
   BackendUsageEvent,

@@ -36,7 +36,8 @@ def _upsert_sql(table: str, cls: type[_CacheModel], allow: str, returning: str =
     return (
         f"INSERT INTO {table} ({','.join(cols)}) VALUES ({vals}) "
         f"ON CONFLICT(cache_key) DO UPDATE SET {','.join(sets)} "
-        f"WHERE pinned=0 AND (:replace=1 OR expires_at<=excluded.created_at OR {allow}){returning}"
+        f"WHERE pinned=0 AND (:replace=1 OR expires_at<=MAX(excluded.created_at,"
+        f"excluded.last_accessed_at) OR {allow}){returning}"
     )
 
 
@@ -142,6 +143,13 @@ def _category(raw: str | None) -> cm.CacheVolatilityTier:
         return cm.CacheVolatilityTier.SEMI_STATIC
 
 
+def _origin(raw: str | None) -> cm.CacheOrigin:
+    try:
+        return cm.CacheOrigin(raw or "")
+    except ValueError:
+        return cm.CacheOrigin.LOCAL
+
+
 def _decode_row[ModelT: (cm.ExactCacheEntry, cm.DocumentCacheEntry)](
     raw_row: Mapping[str, Any], model_cls: type[ModelT]
 ) -> ModelT | None:
@@ -149,6 +157,7 @@ def _decode_row[ModelT: (cm.ExactCacheEntry, cm.DocumentCacheEntry)](
         data = dict(raw_row)
         data["payload_json"] = decompress_payload(bytes(data.pop("payload_blob")))
         data["category"], data["pinned"] = _category(data["category"]), bool(data["pinned"])
+        data["origin"] = _origin(data.get("origin"))
         if data["estimated_unit_cost_usd"] == cm.UNAVAILABLE_COST_TEXT:
             data["estimated_unit_cost_usd"] = None
         else:
@@ -176,6 +185,7 @@ def _put_params(entry: _CacheModel, *, replace: bool) -> dict[str, Any]:
     c = entry.estimated_unit_cost_usd
     data["estimated_unit_cost_usd"] = cm.UNAVAILABLE_COST_TEXT if c is None else str(c)
     data["replace"] = repl
+    data["origin"] = entry.origin.value
     data.update({col: _epoch_seconds(data[col]) for col in _TS_COLS})
     return data
 

@@ -2377,9 +2377,10 @@ const SECRET_PRESENCE: Record<string, SecretPresence> = {
   parallel: "missing",
   tinyfish: "configured",
   serper: "configured",
+  scrapecreators: "configured",
 }
 
-const PROVIDER_ORDER = ["brave", "keenable", "tavily", "exa", "firecrawl", "you", "parallel", "tinyfish", "serper"]
+const PROVIDER_ORDER = ["brave", "keenable", "tavily", "exa", "firecrawl", "you", "parallel", "tinyfish", "serper", "scrapecreators"]
 
 /** Global registry row as the project provider view needs it. */
 export interface StubRegistryRow {
@@ -2407,12 +2408,13 @@ const SUPPORT_MASKS: Record<string, number> = {
   parallel: 7,
   tinyfish: 7,
   serper: 7,
+  scrapecreators: 7,
 }
 
 function initialProviders(): StubProvider[] {
   return PROVIDER_ORDER.map((id, index) => {
     const supportMask = SUPPORT_MASKS[id] ?? 7
-    const enableMask = 7
+    const enableMask = id === "scrapecreators" ? 6 : 7
     return {
       provider_id: id,
       enabled: (enableMask & supportMask & 1) !== 0,
@@ -2636,6 +2638,13 @@ export async function installBackendStub(page: Page): Promise<void> {
         free: false,
         keyless: false,
         call_cost_usd: { search: "0.001", fetch: "0.002" },
+        keyless_call_cost_usd: {},
+      },
+      {
+        provider_id: "scrapecreators",
+        free: false,
+        keyless: false,
+        call_cost_usd: { search: "0.00188", fetch: "0.00188" },
         keyless_call_cost_usd: {},
       },
     ])

@@ -13,7 +13,7 @@ describe("isManualQuotaEligible", () => {
       expect(isManualQuotaEligible(provider, true)).toBe(true)
       expect(isManualQuotaEligible(provider, false)).toBe(false)
     }
-    for (const provider of ["tinyfish", "firecrawl", "tavily", "youcom", "unknown", "parallel"]) {
+    for (const provider of ["tinyfish", "firecrawl", "tavily", "youcom", "unknown", "parallel", "scrapecreators"]) {
       expect(isManualQuotaEligible(provider, true)).toBe(false)
     }
   })
@@ -33,6 +33,8 @@ describe("isManualQuotaEligible", () => {
     expect(canSetKeyBalance("parallel", { ...apiKey("vendor_402"), authMode: "oauth", oauthConnected: true })).toBe(false)
     expect(canSetKeyBalance("tinyfish", apiKey("vendor_402"))).toBe(false)
     expect(canSetKeyBalance("tinyfish", apiKey("manual_anchor", true))).toBe(false)
+    expect(canSetKeyBalance("scrapecreators", apiKey("vendor_402"))).toBe(false)
+    expect(canSetKeyBalance("scrapecreators", apiKey("manual_anchor", true))).toBe(false)
     expect(canSetKeyBalance("brave", null)).toBe(false)
   })
 })

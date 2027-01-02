@@ -1263,7 +1263,7 @@ async def test_monitoring_read_failures_return_empty_stats_and_json_dashboard(
     assert dashboard_body["latest_health"] == []
     assert dashboard_body["spend_totals"] == []
     # provider_limits is catalog-driven, not a monitoring read: the read-failure
-    # seam leaves the nine canonical providers visible while stats stay empty.
+    # seam leaves the ten canonical providers visible while stats stay empty.
     assert {item["provider"] for item in dashboard_body["provider_limits"]} == {
         "exa",
         "firecrawl",
@@ -1274,6 +1274,7 @@ async def test_monitoring_read_failures_return_empty_stats_and_json_dashboard(
         "keenable",
         "tinyfish",
         "serper",
+        "scrapecreators",
     }
     _parse_utc_datetime(dashboard_body["generated_at"])
 

@@ -21,6 +21,7 @@ from polyweb.models.contracts import (
     SearchRequest,
 )
 from polyweb.services.monitoring import is_hard_quota_exhausted
+from polyweb.services.scrapecreators_routing import provider_eligible_for_request
 
 _HEALTH_ORDER = (HealthStatus.HEALTHY, HealthStatus.DEGRADED, HealthStatus.UNKNOWN)
 _UNKNOWN_HEALTH_CHECKED_AT = datetime(1970, 1, 1, tzinfo=UTC)
@@ -141,7 +142,7 @@ def _eligible(
         supports = adapter.capabilities.search
     else:
         supports = adapter.capabilities.fetch
-    if not supports:
+    if not supports or not provider_eligible_for_request(adapter.name, request):
         return None
 
     health = health_snapshots.get(adapter.name)

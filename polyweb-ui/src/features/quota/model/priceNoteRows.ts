@@ -58,6 +58,7 @@ const RUNTIME_PRICE_BASES: Readonly<Record<string, Partial<Record<UsdOperation, 
   firecrawl: { search: "per search request", fetch: "per fetched page" },
   tavily: { search: "per search request", fetch: "per successful URL" },
   parallel: { search: "per search request", fetch: "per extracted URL" },
+  scrapecreators: { search: "per search request", fetch: "per fetched resource" },
   serper: { search: "per search request", fetch: "per scraped URL" },
   youcom: { search: "per search request", fetch: "per live page" },
 }

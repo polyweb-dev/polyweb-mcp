@@ -19,6 +19,11 @@ describe("field catalog", () => {
       "execution.cache_rerank_threshold": "Reranker threshold",
       "execution.cache_ttl_dynamic_seconds": "Dynamic query lifetime (seconds)",
       "execution.cache_ttl_evergreen_seconds": "Evergreen query lifetime (seconds)",
+      "execution.scrapecreators_max_credits_per_call": "Max credits per call",
+      "execution.scrapecreators_multi_credit_enabled": "Multi-credit operations",
+      "execution.scrapecreators_paid_transcript_enabled": "Paid AI transcription",
+      "execution.scrapecreators_upstream_cache_enabled": "ScrapeCreators upstream cache reads",
+      "execution.scrapecreators_fetch_cache_ttl_seconds": "ScrapeCreators fetch cache lifetime (seconds)",
       "trace.detail": "Payload detail",
       "trace.retention_days": "Retention",
     })

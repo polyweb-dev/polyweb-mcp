@@ -124,6 +124,11 @@ class TraceAttribute:
     ERROR_REASON: Final[str] = "polyweb.error.reason"
     BILLED: Final[str] = "polyweb.billing.billed"
     COST_USD: Final[str] = "polyweb.billing.cost_usd"
+    NATIVE_UNITS: Final[str] = "polyweb.billing.native_units"
+    UNIT_KIND: Final[str] = "polyweb.billing.unit_kind"
+    COST_ESTIMATED: Final[str] = "polyweb.billing.cost_estimated"
+    PENDING_METERING: Final[str] = "polyweb.billing.pending_metering"
+    RETRY_COUNT: Final[str] = "polyweb.execution.retry_count"
     HTTP_REQUEST_METHOD: Final[str] = "http.request.method"
     HTTP_ROUTE: Final[str] = "http.route"
     HTTP_RESPONSE_STATUS_CODE: Final[str] = "http.response.status_code"
@@ -132,9 +137,12 @@ class TraceAttribute:
     SERVER_PORT: Final[str] = "server.port"
     #: Internal capture decision stamped by the trusted execution boundary.
     CAPTURE_PAYLOAD: Final[str] = "polyweb.trace.capture_payload"
+    #: Durable metadata-only marker persisted on suppressed spans for cross-batch scrubbing.
+    PAYLOAD_SUPPRESSED: Final[str] = "polyweb.trace.payload_suppressed"
     #: Reserved legacy key; untrusted callers cannot inject it.
     SAMPLED: Final[str] = "polyweb.trace.sampled"
     CACHE_HIT_TIER: Final[str] = "polyweb.cache.hit_tier"
+    CACHE_ORIGIN: Final[str] = "polyweb.cache.origin"
     CACHE_CACHED_AT: Final[str] = "polyweb.cache.cached_at"
     CACHE_AGE_SECONDS: Final[str] = "polyweb.cache.age_seconds"
     CACHE_CATEGORY: Final[str] = "polyweb.cache.category"
@@ -270,6 +278,7 @@ class TraceRequestedRouting(ContractModel):
 
 class _TraceCacheFields(ContractModel):
     cache_hit_tier: str | None = None
+    cache_origin: str | None = None
     cached_at: AwareDatetime | None = None
     cache_age_seconds: int | None = Field(default=None, ge=0)
     cache_category: str | None = None
@@ -413,6 +422,11 @@ class TraceSummary(_TraceCacheFields):
     error: TraceError | None = None
     billed: bool | None = None
     cost_usd: str | None = None
+    native_units: str | None = None
+    unit_kind: str | None = None
+    cost_estimated: bool | None = None
+    retry_count: int = Field(default=0, ge=0)
+    pending_metering: bool = False
     routing: TraceRequestedRouting | None = None
     provider_options: dict[str, Any] | None = None
     cache_savings_usd: str | None = None

@@ -95,6 +95,15 @@ export const PROVIDER_CATALOG: StaticProviderMeta[] = [
     authHeaderName: "X-API-KEY",
     capabilities: ["search", "fetch"],
   },
+  {
+    id: "scrapecreators",
+    backendId: "scrapecreators",
+    name: "ScrapeCreators",
+    description: "Social, creator, ad-library, and Google search and fetch API with prepaid credits.",
+    baseUrl: "https://api.scrapecreators.com",
+    authHeaderName: "x-api-key",
+    capabilities: ["search", "fetch"],
+  },
 ];
 
 export function catalogEntryForId(id: string): StaticProviderMeta | undefined {

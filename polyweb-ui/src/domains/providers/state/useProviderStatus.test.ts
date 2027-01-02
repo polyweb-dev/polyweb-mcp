@@ -45,7 +45,7 @@ describe("useProviderStatus database authority", () => {
     })
 
     const providers = harness.getState()
-    expect(providers).toHaveLength(9)
+    expect(providers).toHaveLength(10)
     const brave = providers.find((p) => p.id === "brave")!
     expect(brave.enableMask).toBe(7)
     expect(brave.supportMask).toBe(3)
@@ -56,6 +56,12 @@ describe("useProviderStatus database authority", () => {
     const exa = providers.find((p) => p.id === "exa")!
     expect(exa.enableMask).toBe(7)
     expect(exa.supportMask).toBe(7)
+    const scrapecreators = providers.find((p) => p.id === "scrapecreators")!
+    expect(scrapecreators.enableMask).toBe(6)
+    expect(scrapecreators.supportMask).toBe(7)
+    expect(scrapecreators.globalEnabled).toBe(false)
+    expect(scrapecreators.searchEnabled).toBe(true)
+    expect(scrapecreators.fetchEnabled).toBe(true)
   })
 
   it("ignores stale localStorage operation toggles on refresh", async () => {
@@ -236,7 +242,7 @@ describe("useProviderStatus database authority", () => {
       await result.current.refreshProviders()
     })
     const before = harness.getState()
-    expect(before).toHaveLength(9)
+    expect(before).toHaveLength(10)
 
     await act(async () => {
       await result.current.refreshProviders()

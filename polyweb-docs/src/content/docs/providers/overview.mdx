@@ -1,9 +1,9 @@
 ---
 title: Provider overview
-description: The nine search and fetch providers Polyweb supports, what each can do, and which ones work without a key.
+description: The ten search and fetch providers Polyweb supports, what each can do, and which ones work without a key.
 ---
 
-Polyweb puts nine providers behind one `search` and one `fetch` call. You choose a provider with routing, and Polyweb calls the vendor for you with a provider key from the vault. Read this page to pick a provider, then use the [provider reference](/providers/reference/) for its options.
+Polyweb puts ten providers behind one `search` and one `fetch` call (with `scrapecreators` staged disabled by default, `enable_mask=6`). You choose a provider with routing, and Polyweb calls the vendor for you with a provider key from the vault. Read this page to pick a provider, then use the [provider reference](/providers/reference/) and [ScrapeCreators guide](/providers/scrapecreators/) for options and rollout controls.
 
 ## Compare providers
 
@@ -14,6 +14,7 @@ Polyweb puts nine providers behind one `search` and one `fetch` call. You choose
 | `firecrawl` | yes | yes | yes | Clean page text, JS-heavy pages, structured extraction |
 | `keenable` | yes | yes | no | Getting started with no signup |
 | `parallel` | yes | yes | yes | Objective-driven search and excerpts |
+| `scrapecreators` | yes | yes | yes | Structured social, creator, ad-library, and commerce discovery & fetch (staged disabled by default) |
 | `serper` | yes | yes | yes | Fast Google SERPs across nine verticals and URL scraping |
 | `tavily` | yes | yes | no | Search tuned for agents, news and finance topics |
 | `tinyfish` | yes | yes | yes | Search and fetch with no per-call charge |
@@ -55,3 +56,4 @@ Each provider has its own rate limits (how fast you can call) and budget (how mu
 
 - [Provider reference](/providers/reference/) lists how to get a key and the options for each provider.
 - [Request options](/providers/request-options/) explains `providerOptions`, defaults, and precedence.
+- [ScrapeCreators guide](/providers/scrapecreators/) documents the 214-operation inventory, credit guardrails, dual-tier caching, trace privacy, staged rollout, and rollback procedure.

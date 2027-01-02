@@ -79,7 +79,9 @@ def generation(monkeypatch: pytest.MonkeyPatch) -> _Generation:
     limits = MagicMock(name="limits")
     limits.initialize = AsyncMock()
     monkeypatch.setattr(mcp_server, "ProviderLimitsService", lambda _store: limits)
-    monkeypatch.setattr(mcp_server, "LimitSyncService", lambda *_args: MagicMock(name="sync"))
+    monkeypatch.setattr(
+        mcp_server, "LimitSyncService", lambda *_args, **_kwargs: MagicMock(name="sync")
+    )
     purger = MagicMock(name="purger")
     purger.run = AsyncMock()
     monkeypatch.setattr(mcp_server, "RateAttemptPurgeService", lambda *_args, **_kwargs: purger)
@@ -393,7 +395,7 @@ async def test_owned_generation_teardown_does_not_clobber_concurrent_next_genera
     monkeypatch.setattr(mcp_server, "create_async_client", lambda: next(clients))
     monkeypatch.setattr(mcp_server, "_encrypted_store", lambda _r: current["store"])
     monkeypatch.setattr(mcp_server, "ProviderLimitsService", lambda _s: current["limits"])
-    monkeypatch.setattr(mcp_server, "LimitSyncService", lambda *_a: current["sync"])
+    monkeypatch.setattr(mcp_server, "LimitSyncService", lambda *_a, **_kw: current["sync"])
     monkeypatch.setattr(mcp_server, "ExecutionService", lambda **_k: current["execution"])
     monkeypatch.setattr(mcp_server, "build_observability", lambda *_a, **_k: current["obs"])
 

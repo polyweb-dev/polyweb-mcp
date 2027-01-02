@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { decodeKeyDeleteResult, decodeKeyPool, decodeOAuthDevice, decodeOAuthStatus, decodeVaultKey, decodeVaultProjects } from "./vaultWire"
+import { decodeKeyDeleteResult, decodeKeyPool, decodeOAuthDevice, decodeOAuthStatus, decodeVaultKey, decodeVaultProjects, decodeVaultTeam } from "./vaultWire"
 
 const pool = {
   id: "pool-1", credential_id: "key-1", project_id: "project-1", provider_type: "tavily",
@@ -43,5 +43,39 @@ describe("vault response decoders", () => {
     expect(decodeOAuthStatus({ credential_id: "key-1", status: "pending", interval: 5, scopes: null,
       access_expires_at: null, connected_at: null, refreshed_at: null, disconnected_at: null, last_error_code: null }))
       .toEqual({ status: "pending", interval: 5 })
+  })
+
+  it("decodes vault teams and rejects malformed team payloads", () => {
+    expect(
+      decodeVaultTeam({
+        id: "team-1",
+        provider_type: "scrapecreators",
+        pool_key: "sc-team-alpha",
+        label: "Team Alpha",
+        credential_ids: ["k1", 42, "k2"],
+      }),
+    ).toEqual({
+      id: "team-1",
+      provider_type: "scrapecreators",
+      pool_key: "sc-team-alpha",
+      label: "Team Alpha",
+      credential_ids: ["k1", "k2"],
+    })
+    expect(
+      decodeVaultTeam({
+        id: "team-2",
+        provider_type: "scrapecreators",
+        pool_key: "sc-team-beta",
+        label: "Team Beta",
+      }),
+    ).toEqual({
+      id: "team-2",
+      provider_type: "scrapecreators",
+      pool_key: "sc-team-beta",
+      label: "Team Beta",
+      credential_ids: [],
+    })
+    expect(() => decodeVaultTeam({ id: 1, provider_type: "scrapecreators", pool_key: "k", label: "L" })).toThrow()
+    expect(() => decodeVaultTeam({ id: "t1" })).toThrow()
   })
 })

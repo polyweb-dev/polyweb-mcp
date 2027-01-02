@@ -16,6 +16,7 @@ from polyweb.adapters import (
     firecrawl,
     keenable,
     parallel,
+    scrapecreators,
     serper,
     tavily,
     tinyfish,
@@ -44,6 +45,18 @@ _OK: dict[tuple[str, str], Any] = {
         "extract_id": "e1",
         "results": [{"url": _URL, "title": "P", "full_content": "p body"}],
     },
+    ("scrapecreators", "search"): {
+        "success": True,
+        "credits_charged": 1,
+        "credits_remaining": 100,
+        "results": [{"title": "SC", "url": _URL, "description": "s"}],
+    },
+    ("scrapecreators", "fetch"): {
+        "success": True,
+        "credits_charged": 1,
+        "credits_remaining": 100,
+        "legacy": {"name": "Example", "screen_name": "example", "description": "sc body"},
+    },
     ("serper", "search"): {"organic": [{"title": "S", "link": _URL, "snippet": "s"}]},
     ("serper", "fetch"): {"text": "serper body", "metadata": {"title": "S"}},
     ("tinyfish", "search"): {"results": [{"title": "T", "url": _URL, "snippet": "s"}]},
@@ -55,6 +68,7 @@ _HTTP_CLS: dict[str, Any] = {
     "brave": brave.BraveAdapter,
     "keenable": keenable.KeenableAdapter,
     "parallel": parallel.ParallelAdapter,
+    "scrapecreators": scrapecreators.ScrapeCreatorsAdapter,
     "serper": serper.SerperAdapter,
     "tinyfish": tinyfish.TinyfishAdapter,
     "you": youcom.YoucomAdapter,
@@ -157,6 +171,8 @@ def _build_adapter(provider: str, op: str, mode: str) -> tuple[Any, httpx.AsyncC
         ("keenable", "fetch"),
         ("parallel", "search"),
         ("parallel", "fetch"),
+        ("scrapecreators", "search"),
+        ("scrapecreators", "fetch"),
         ("serper", "search"),
         ("serper", "fetch"),
         ("tavily", "search"),
@@ -174,10 +190,11 @@ async def test_all_adapters_emit_provider_http_and_parse_spans(provider: str, op
     rt = OtelObservability(tp.get_tracer("test.adapters"), tp)
     try:
         with use_observability(rt), rt.span(TraceSpanName.PROVIDER):
+            fetch_url = "https://x.com/example" if provider == "scrapecreators" else _URL
             await (
                 adapter.search(SearchRequest(project_id=_PID, query="q", limit=2))
                 if op == "search"
-                else adapter.fetch(FetchRequest(project_id=_PID, url=_URL))
+                else adapter.fetch(FetchRequest(project_id=_PID, url=fetch_url))
             )
     finally:
         await client.aclose()
@@ -231,6 +248,9 @@ async def test_all_adapters_emit_provider_http_and_parse_spans(provider: str, op
         ("firecrawl", "http_error"),
         ("firecrawl", "bad_payload"),
         ("parallel", "http_error"),
+        ("scrapecreators", "http_error"),
+        ("scrapecreators", "bad_payload"),
+        ("scrapecreators", "prewire"),
         ("serper", "http_error"),
         ("tavily", "http_error"),
         ("tinyfish", "http_error"),
@@ -246,16 +266,19 @@ async def test_adapter_subspans_handle_http_parse_and_prewire_errors(
     rt = OtelObservability(tp.get_tracer("test.adapters"), tp)
     opts = (
         SearchProviderOptions(brave=BraveSearchOptions(search_type="llm_context", offset=1))
-        if mode == "prewire"
+        if mode == "prewire" and provider == "brave"
         else None
     )
+    req_mode = "fast" if mode == "prewire" and provider == "scrapecreators" else None
     try:
         with (
             use_observability(rt),
             pytest.raises(ProviderOperationError),
             rt.span(TraceSpanName.PROVIDER),
         ):
-            await adapter.search(SearchRequest(project_id=_PID, query="q", provider_options=opts))
+            await adapter.search(
+                SearchRequest(project_id=_PID, query="q", mode=req_mode, provider_options=opts)
+            )
     finally:
         await client.aclose()
     spans = {s.name: s for s in exp.get_finished_spans()}

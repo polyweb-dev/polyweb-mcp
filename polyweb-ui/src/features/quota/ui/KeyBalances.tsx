@@ -5,6 +5,7 @@ import { formatDateTime, formatRelativeTime } from "@/shared/lib/formatTime"
 import { useScopedResource } from "@/shared/lib/useScopedResource"
 import { Button } from "@/shared/ui/button"
 import { foldBalanceKeys, listKeyBalances, syncKeyBalance, type KeyBalance } from "../model/keyBalances"
+import { uniqueRefreshTargets } from "../model/teamKeyBalances"
 import { nativeLeftText } from "../model/numberText"
 import { syncText } from "../model/providerRefresh"
 import { KeyBalancesLayoutScope, KeyBalancesRefreshScope } from "../model/keyBalanceContext"
@@ -138,7 +139,8 @@ export function KeyBalances(props: KeyBalancesProps) {
   async function refresh(keys: KeyBalance[]) {
     setSync({ busy: true, note: "" })
     try {
-      const results = await Promise.allSettled(keys.map((key) => syncKeyBalance(providerId, key.keyId)))
+      const targets = uniqueRefreshTargets(keys)
+      const results = await Promise.allSettled(targets.map((key) => syncKeyBalance(providerId, key.keyId)))
       const note = refreshResult(results)
       await resource.reload()
       await refreshDashboard()

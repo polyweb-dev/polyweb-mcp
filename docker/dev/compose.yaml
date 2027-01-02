@@ -59,6 +59,8 @@ services:
       POLYWEB_KEENABLE_API_KEY: ""
       POLYWEB_TINYFISH_API_KEY: ""
       TINYFISH_API_KEY: ""
+      POLYWEB_SERPER_API_KEY: ""
+      POLYWEB_SCRAPECREATORS_API_KEY: ""
     volumes:
       # dev-only: scripts/seed_dev.py seeds the mock dev database in a one-off api run.
       - ./scripts:/app/scripts:ro

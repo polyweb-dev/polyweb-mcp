@@ -30,13 +30,17 @@ import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, TypeVar
 from uuid import UUID, uuid4
 
+from polyweb.configuration.config import (
+    SCRAPECREATORS_DEFAULT_MAX_CONCURRENCY,
+    SCRAPECREATORS_MAX_CONCURRENCY_CEILING,
+)
 from polyweb.models.credentials import CredentialOperation
 from polyweb.models.execution_failures import (
     ExecutionAuthorityUnavailable,
@@ -71,7 +75,29 @@ DEFAULT_PROJECT_MAX_CONCURRENCY = 100
 DEFAULT_LEASE_SECONDS = 30.0
 DEFAULT_RECOVERY_SECONDS = 5.0
 
+#: Provider-wide concurrency defaults and hard ceilings enforced by the authority.
+PROVIDER_CONCURRENCY_DEFAULTS: dict[str, int] = {
+    "scrapecreators": SCRAPECREATORS_DEFAULT_MAX_CONCURRENCY,
+}
+PROVIDER_CONCURRENCY_CEILINGS: dict[str, int] = {
+    "scrapecreators": SCRAPECREATORS_MAX_CONCURRENCY_CEILING,
+}
+_SYSTEM_WAIT_PROJECT_ID = UUID(int=0)
+
 ResponseT = TypeVar("ResponseT")
+
+
+def _normalize_provider_caps(overrides: Mapping[str, int] | None) -> dict[str, int]:
+    """Merge provider concurrency overrides with defaults and enforce hard ceilings."""
+
+    caps = dict(PROVIDER_CONCURRENCY_DEFAULTS)
+    if overrides:
+        for provider, limit in overrides.items():
+            caps[provider] = max(1, int(limit))
+    for provider, ceiling in PROVIDER_CONCURRENCY_CEILINGS.items():
+        if provider in caps:
+            caps[provider] = min(ceiling, max(1, caps[provider]))
+    return caps
 
 
 @dataclass
@@ -201,6 +227,20 @@ class AdmissionReservation:
         self._budget.remove_entry(self._key, self.project_id)
 
 
+@dataclass
+class _ProviderSlotWaiter:
+    """One non-pool caller (unpooled key, probe, or balance sync) waiting for a provider slot."""
+
+    provider: str
+    project_id: UUID | None
+    future: asyncio.Future[DispatchGrant]
+    enqueued: float
+    expires_at: float
+    not_before: float | None
+    payload_bytes: int
+    budget_key: tuple[str, UUID, UUID] | None = None
+
+
 class _QueueBudget:
     """Authority-wide queue and admission accounting shared by every pool.
 
@@ -220,27 +260,37 @@ class _QueueBudget:
         default_max_bytes: int,
         max_concurrency: int,
         project_max_concurrency: int,
+        provider_max_concurrency: Mapping[str, int] | None = None,
     ) -> None:
         self.default_max_requests = max(0, default_max_requests)
         self.default_max_bytes = max(0, default_max_bytes)
         self.max_concurrency = max(1, max_concurrency)
         self.project_max_concurrency = max(1, project_max_concurrency)
+        self.provider_caps: dict[str, int] = _normalize_provider_caps(provider_max_concurrency)
         self.total_waiting_count = 0
         self.total_waiting_bytes = 0
         self.project_waiting_count: dict[UUID, int] = {}
         self.project_waiting_bytes: dict[UUID, int] = {}
         self._entries: dict[tuple[str, UUID, UUID], tuple[UUID, int, int]] = {}
         self._queues: list[_PoolQueue] = []
+        self._capacity_listeners: list[Callable[[str | None], None]] = []
         self._refreshing = False
         self.inflight = 0
         self.project_inflight: dict[UUID, int] = {}
         self.project_caps: dict[UUID, int] = {}
+        self.provider_inflight: dict[str, int] = {}
 
     def register_queue(self, queue: _PoolQueue) -> None:
         """Include one pool scheduler in cross-queue republishing."""
 
         if queue not in self._queues:
             self._queues.append(queue)
+
+    def register_capacity_listener(self, listener: Callable[[str | None], None]) -> None:
+        """Subscribe to slot releases so non-pool provider waiters wake immediately."""
+
+        if listener not in self._capacity_listeners:
+            self._capacity_listeners.append(listener)
 
     def refresh(self) -> None:
         """Republish every queue's waiting view after capacity changes."""
@@ -433,23 +483,86 @@ class _QueueBudget:
             return "the execution queue byte bound is full"
         return None
 
-    def grant(self, project_id: UUID) -> None:
+    def provider_waiter_saturation(
+        self,
+        *,
+        project_id: UUID | None,
+        payload_bytes: int,
+        exclude_key: tuple[str, UUID, UUID] | None = None,
+    ) -> str | None:
+        """Return count/byte refusal for one queued non-pool provider waiter, if full."""
+
+        excluded = (0, 0)
+        if exclude_key is not None:
+            entry = self._entries.get(exclude_key)
+            if entry is not None:
+                excluded = (entry[1], entry[2])
+        authority_count = max(0, self.total_waiting_count - excluded[0])
+        authority_bytes = max(0, self.total_waiting_bytes - excluded[1])
+        if authority_count + 1 > self.default_max_requests:
+            return "the execution queue count bound is full"
+        bytes_wanted = max(0, payload_bytes)
+        if authority_bytes + bytes_wanted > self.default_max_bytes:
+            return "the execution queue byte bound is full"
+        if project_id is not None:
+            admission_count, admission_bytes = self._project_admission_totals(project_id)
+            project_count = max(0, self.project_waiting_count.get(project_id, 0) - admission_count)
+            project_bytes = max(0, self.project_waiting_bytes.get(project_id, 0) - admission_bytes)
+            if project_count + 1 > self.default_max_requests:
+                return "the execution queue count bound is full"
+            if project_bytes + bytes_wanted > self.default_max_bytes:
+                return "the execution queue byte bound is full"
+        return None
+
+    def grant(self, project_id: UUID | None, *, provider: str | None = None) -> None:
         self.inflight += 1
-        self.project_inflight[project_id] = self.project_inflight.get(project_id, 0) + 1
+        if project_id is not None:
+            self.project_inflight[project_id] = self.project_inflight.get(project_id, 0) + 1
+        if provider is not None and provider in self.provider_caps:
+            self.provider_inflight[provider] = self.provider_inflight.get(provider, 0) + 1
 
-    def complete(self, project_id: UUID) -> None:
+    def complete(self, project_id: UUID | None, *, provider: str | None = None) -> None:
         self.inflight = max(0, self.inflight - 1)
-        remaining = max(0, self.project_inflight.get(project_id, 0) - 1)
-        if remaining:
-            self.project_inflight[project_id] = remaining
-        else:
-            self.project_inflight.pop(project_id, None)
+        if project_id is not None:
+            remaining = max(0, self.project_inflight.get(project_id, 0) - 1)
+            if remaining:
+                self.project_inflight[project_id] = remaining
+            else:
+                self.project_inflight.pop(project_id, None)
+        if provider is not None and provider in self.provider_caps:
+            remaining_prov = max(0, self.provider_inflight.get(provider, 0) - 1)
+            if remaining_prov:
+                self.provider_inflight[provider] = remaining_prov
+            else:
+                self.provider_inflight.pop(provider, None)
+        for queue in self._queues:
+            queue._event.set()
+        for listener in list(self._capacity_listeners):
+            listener(provider)
 
-    def concurrency_available(self, project_id: UUID) -> bool:
+    def concurrency_available(self, project_id: UUID, *, provider: str | None = None) -> bool:
         if self.inflight >= self.max_concurrency:
             return False
         cap = self.project_caps.get(project_id, self.project_max_concurrency)
-        return self.project_inflight.get(project_id, 0) < cap
+        if self.project_inflight.get(project_id, 0) >= cap:
+            return False
+        if provider is not None:
+            provider_cap = self.provider_caps.get(provider)
+            if provider_cap is not None and self.provider_inflight.get(provider, 0) >= provider_cap:
+                return False
+        return True
+
+    def provider_slot_available(self, provider: str, *, project_id: UUID | None = None) -> bool:
+        """Return whether one provider-wide concurrency slot is free for ``provider``."""
+
+        if self.inflight >= self.max_concurrency:
+            return False
+        if project_id is not None:
+            cap = self.project_caps.get(project_id, self.project_max_concurrency)
+            if self.project_inflight.get(project_id, 0) >= cap:
+                return False
+        provider_cap = self.provider_caps.get(provider)
+        return provider_cap is None or self.provider_inflight.get(provider, 0) < provider_cap
 
 
 class _PoolQueue:
@@ -868,13 +981,14 @@ class _PoolQueue:
         state.deficit -= UNIT_COST
         self._last_served = project_id
         waiter = state.pending.popleft()
-        self._budget.grant(project_id)
+        provider = waiter.policy.provider
+        self._budget.grant(project_id, provider=provider)
         self._inflight[project_id] = self._inflight.get(project_id, 0) + 1
         self._inflight_pool += 1
         serving = project_id
 
-        def finished(project_id: UUID = serving) -> None:
-            self.complete(project_id)
+        def finished(project_id: UUID = serving, provider_name: str = provider) -> None:
+            self.complete(project_id, provider=provider_name)
 
         dispatch = DispatchGrant(
             base=eligible[project_id],
@@ -1011,7 +1125,7 @@ class _PoolQueue:
         state: _ProjectState | None,
     ) -> bool:
         del state
-        if not self._budget.concurrency_available(project_id):
+        if not self._budget.concurrency_available(project_id, provider=policy.provider):
             return False
         cap = self._budget.project_caps.get(project_id)
         if cap is None:
@@ -1051,10 +1165,19 @@ class _PoolQueue:
 
     # ------------------------------------------------------------- completion
 
-    def complete(self, project_id: UUID) -> None:
+    def has_pending_provider(self, provider: str) -> bool:
+        """Return whether this queue holds any waiter targeting ``provider``."""
+
+        return any(
+            waiter.policy.provider == provider
+            for state in self._projects.values()
+            for waiter in state.pending
+        )
+
+    def complete(self, project_id: UUID, *, provider: str | None = None) -> None:
         self._inflight[project_id] = max(0, self._inflight.get(project_id, 0) - 1)
         self._inflight_pool = max(0, self._inflight_pool - 1)
-        self._budget.complete(project_id)
+        self._budget.complete(project_id, provider=provider)
         self._sync_budget(project_id)
         self._budget.refresh()
         self._event.set()
@@ -1152,6 +1275,7 @@ class ExecutionAuthority:
         default_max_bytes: int = DEFAULT_MAX_QUEUED_BYTES,
         default_max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
         default_project_max_concurrency: int = DEFAULT_PROJECT_MAX_CONCURRENCY,
+        provider_max_concurrency: Mapping[str, int] | None = None,
         lease_seconds: float = DEFAULT_LEASE_SECONDS,
         recovery_seconds: float = DEFAULT_RECOVERY_SECONDS,
         monotonic: Callable[[], float] = time.monotonic,
@@ -1173,6 +1297,7 @@ class ExecutionAuthority:
             default_max_bytes=self._default_max_bytes,
             max_concurrency=default_max_concurrency,
             project_max_concurrency=default_project_max_concurrency,
+            provider_max_concurrency=provider_max_concurrency,
         )
         self._lease_seconds = max(1.0, lease_seconds)
         self._recovery_seconds = max(0.0, recovery_seconds)
@@ -1180,6 +1305,8 @@ class ExecutionAuthority:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._queues: dict[tuple[UUID, CredentialOperation], _PoolQueue] = {}
         self._pool_queues: dict[UUID, _PoolQueue] = {}
+        self._provider_waiters: dict[str, deque[_ProviderSlotWaiter]] = {}
+        self._budget.register_capacity_listener(self._on_budget_released)
         self._fences: dict[UUID, tuple[int, float]] = {}
         self._recovering_until: dict[UUID, datetime] = {}
         self._lease_lock = asyncio.Lock()
@@ -1363,6 +1490,37 @@ class ExecutionAuthority:
                 logger.warning("execution recovery could not read an uncertain admission")
                 continue
             if admission is None or admission.state != "reserved":
+                continue
+            if admission.provider == "scrapecreators":
+                try:
+                    from polyweb.persistence.settlement import SettlementReserveInput
+                    from polyweb.services.settlement import SettlementService
+
+                    settlements = SettlementService(self._repository, clock=self._clock)
+                    await settlements.record_reserved(
+                        SettlementReserveInput(
+                            attempt_id=admission.attempt_id,
+                            provider=admission.provider,
+                            operation=admission.operation,
+                            auth_mode=admission.auth_mode,
+                            project_id=admission.project_id,
+                            credential_id=admission.credential_id,
+                            binding_id=admission.binding_id,
+                            upstream_pool_id=admission.upstream_pool_id,
+                            native_pool_id=admission.pool_id,
+                            reserved_native=admission.reserved_native,
+                            reserved_crd=admission.reserved_crd,
+                            sync_generation=admission.sync_generation or 0,
+                            created_at=admission.created_at,
+                        )
+                    )
+                    await settlements.mark_pending(
+                        admission.attempt_id,
+                        reason="process_restart",
+                        release_concurrency=True,
+                    )
+                except Exception:
+                    logger.warning("execution recovery could not retain pending settlement")
                 continue
             try:
                 await self._repository.limits.finalize(
@@ -1578,6 +1736,299 @@ class ExecutionAuthority:
             self._queues[(pool_id, candidate)] = queue
         return queue.submit(policy, attempt)
 
+    def provider_cap(self, provider: str) -> int | None:
+        """Return the active provider-wide concurrency cap for ``provider``, if bounded."""
+
+        return self._budget.provider_caps.get(provider)
+
+    def provider_inflight(self, provider: str) -> int:
+        """Return the current in-flight count tracked for ``provider``."""
+
+        return self._budget.provider_inflight.get(provider, 0)
+
+    def _has_pool_pending(self, provider: str) -> bool:
+        return any(queue.has_pending_provider(provider) for queue in self._pool_queues.values())
+
+    def _on_budget_released(self, provider: str | None) -> None:
+        targets = [provider] if provider is not None else list(self._provider_waiters)
+        for name in targets:
+            if not self._provider_waiters.get(name):
+                continue
+            if self._has_pool_pending(name):
+                with suppress(RuntimeError):
+                    asyncio.get_running_loop().call_soon(self._dispatch_provider_waiters, name)
+            else:
+                self._dispatch_provider_waiters(name)
+
+    def _issue_provider_grant(
+        self,
+        provider: str,
+        *,
+        project_id: UUID | None,
+        enqueued: float,
+        now: float,
+    ) -> DispatchGrant:
+        self._budget.grant(project_id, provider=provider)
+
+        def finished(pid: UUID | None = project_id, prov: str = provider) -> None:
+            self._budget.complete(pid, provider=prov)
+            self._budget.refresh()
+
+        grant = DispatchGrant(
+            base=True,
+            queue_wait_ms=max(0, int((now - enqueued) * 1000)),
+            on_finished=finished,
+        )
+        grant.started.set()
+        return grant
+
+    def _drop_provider_waiter_budget(self, waiter: _ProviderSlotWaiter) -> None:
+        if waiter.budget_key is None:
+            return
+        owner = waiter.project_id if waiter.project_id is not None else _SYSTEM_WAIT_PROJECT_ID
+        self._budget.remove_entry(waiter.budget_key, owner)
+        waiter.budget_key = None
+
+    def _dispatch_provider_waiters(self, provider: str) -> None:
+        if self._closed:
+            return
+        queue = self._provider_waiters.get(provider)
+        if not queue:
+            return
+        now = self._monotonic()
+        remaining: deque[_ProviderSlotWaiter] = deque()
+        while queue:
+            waiter = queue.popleft()
+            if waiter.future.done():
+                self._drop_provider_waiter_budget(waiter)
+                continue
+            if now >= waiter.expires_at:
+                self._drop_provider_waiter_budget(waiter)
+                waiter.future.set_exception(
+                    ExecutionQueueExpired("the execution queue wait bound expired before dispatch")
+                )
+                continue
+            if waiter.not_before is not None and now < waiter.not_before:
+                remaining.append(waiter)
+                continue
+            if self._budget.provider_slot_available(provider, project_id=waiter.project_id):
+                self._drop_provider_waiter_budget(waiter)
+                grant = self._issue_provider_grant(
+                    provider,
+                    project_id=waiter.project_id,
+                    enqueued=waiter.enqueued,
+                    now=now,
+                )
+                waiter.future.set_result(grant)
+                continue
+            remaining.append(waiter)
+        if remaining:
+            self._provider_waiters[provider] = remaining
+        else:
+            self._provider_waiters.pop(provider, None)
+
+    def _cancel_provider_waiter(self, waiter: _ProviderSlotWaiter) -> None:
+        queue = self._provider_waiters.get(waiter.provider)
+        if queue is not None:
+            with suppress(ValueError):
+                queue.remove(waiter)
+            if not queue:
+                self._provider_waiters.pop(waiter.provider, None)
+        self._drop_provider_waiter_budget(waiter)
+        if waiter.future.done() and not waiter.future.cancelled():
+            with suppress(BaseException):
+                delivered = waiter.future.result()
+                delivered.finish()
+        elif not waiter.future.done():
+            waiter.future.cancel()
+
+    def _provider_wait_deadline(
+        self,
+        *,
+        started: float,
+        not_before: float | None,
+        deadline: float | None,
+        max_wait_ms: int | None,
+    ) -> float:
+        wait_from = max(started, not_before) if not_before is not None else started
+        wait_ms = self._default_max_wait_ms if max_wait_ms is None else max(0, max_wait_ms)
+        expires_at = wait_from + wait_ms / 1000.0
+        return min(expires_at, deadline) if deadline is not None else expires_at
+
+    def _register_provider_waiter(
+        self,
+        waiter: _ProviderSlotWaiter,
+        *,
+        admission_key: tuple[str, UUID, UUID] | None,
+        on_admitted: Callable[[], None] | None,
+    ) -> None:
+        refusal = self._budget.provider_waiter_saturation(
+            project_id=waiter.project_id,
+            payload_bytes=waiter.payload_bytes,
+            exclude_key=admission_key,
+        )
+        if refusal is not None:
+            raise ExecutionQueueSaturated(refusal)
+        owner = waiter.project_id if waiter.project_id is not None else _SYSTEM_WAIT_PROJECT_ID
+        key = ("provider_slot", owner, uuid4())
+        waiter.budget_key = key
+        self._budget.transfer(
+            admission_key=admission_key,
+            queue_key=key,
+            project_id=owner,
+            count=1,
+            byte_count=max(0, waiter.payload_bytes),
+        )
+        self._provider_waiters.setdefault(waiter.provider, deque()).append(waiter)
+        if on_admitted is not None:
+            on_admitted()
+
+    def _try_immediate_provider_slot(
+        self,
+        provider: str,
+        *,
+        project_id: UUID | None,
+        now: float,
+        started: float,
+        not_before: float | None,
+        on_admitted: Callable[[], None] | None,
+        admission_key: tuple[str, UUID, UUID] | None,
+    ) -> DispatchGrant | None:
+        if provider not in self._budget.provider_caps:
+            if admission_key is not None and project_id is not None:
+                self._budget.remove_entry(admission_key, project_id)
+            if on_admitted is not None:
+                on_admitted()
+            grant = DispatchGrant(base=True, queue_wait_ms=0)
+            grant._accepted = True
+            grant.started.set()
+            return grant
+        self._dispatch_provider_waiters(provider)
+        ready_now = not_before is None or now >= not_before
+        if (
+            not ready_now
+            or self._provider_waiters.get(provider)
+            or not self._budget.provider_slot_available(provider, project_id=project_id)
+        ):
+            return None
+        if admission_key is not None and project_id is not None:
+            self._budget.remove_entry(admission_key, project_id)
+        grant = self._issue_provider_grant(
+            provider, project_id=project_id, enqueued=started, now=now
+        )
+        if on_admitted is not None:
+            on_admitted()
+        grant._accepted = True
+        return grant
+
+    def _accept_provider_grant(
+        self, grant: DispatchGrant, *, deadline: float | None
+    ) -> DispatchGrant:
+        if self._closed:
+            grant.finish()
+            raise ExecutionAuthorityUnavailable("the execution authority is stopped")
+        if deadline is not None and self._monotonic() >= deadline:
+            grant.finish()
+            raise ExecutionQueueExpired("the execution request deadline expired before dispatch")
+        grant._accepted = True
+        return grant
+
+    async def acquire_provider_slot(
+        self,
+        provider: str,
+        *,
+        project_id: UUID | None = None,
+        deadline: float | None = None,
+        max_wait_ms: int | None = None,
+        not_before: float | None = None,
+        payload_bytes: int = 0,
+        admitted_at: float | None = None,
+        on_admitted: Callable[[], None] | None = None,
+        admission_key: tuple[str, UUID, UUID] | None = None,
+    ) -> DispatchGrant:
+        """Acquire one provider-wide concurrency slot (unpooled calls, probes, balance sync)."""
+
+        if self._closed:
+            raise ExecutionAuthorityUnavailable("the execution authority is stopped")
+        now = self._monotonic()
+        if deadline is not None and now >= deadline:
+            raise ExecutionQueueExpired("the execution request deadline expired before dispatch")
+        started = admitted_at if admitted_at is not None else now
+        immediate = self._try_immediate_provider_slot(
+            provider,
+            project_id=project_id,
+            now=now,
+            started=started,
+            not_before=not_before,
+            on_admitted=on_admitted,
+            admission_key=admission_key,
+        )
+        if immediate is not None:
+            return immediate
+        future: asyncio.Future[DispatchGrant] = asyncio.get_running_loop().create_future()
+        expires_at = self._provider_wait_deadline(
+            started=started, not_before=not_before, deadline=deadline, max_wait_ms=max_wait_ms
+        )
+        waiter = _ProviderSlotWaiter(
+            provider=provider,
+            project_id=project_id,
+            future=future,
+            enqueued=started,
+            expires_at=expires_at,
+            not_before=not_before,
+            payload_bytes=max(0, payload_bytes),
+        )
+        self._register_provider_waiter(waiter, admission_key=admission_key, on_admitted=on_admitted)
+        try:
+            grant = await self._await_provider_waiter(waiter, deadline=deadline)
+        except BaseException:
+            self._cancel_provider_waiter(waiter)
+            raise
+        return self._accept_provider_grant(grant, deadline=deadline)
+
+    async def _await_provider_waiter(
+        self, waiter: _ProviderSlotWaiter, *, deadline: float | None
+    ) -> DispatchGrant:
+        while not waiter.future.done():
+            now = self._monotonic()
+            if self._closed:
+                raise ExecutionAuthorityUnavailable("the execution authority is stopped")
+            if now >= waiter.expires_at:
+                msg = (
+                    "the execution request deadline expired before dispatch"
+                    if deadline is not None and now >= deadline
+                    else "the execution queue wait bound expired before dispatch"
+                )
+                raise ExecutionQueueExpired(msg)
+            self._dispatch_provider_waiters(waiter.provider)
+            if waiter.future.done():
+                break
+            step = min(0.05, max(0.005, waiter.expires_at - now))
+            if waiter.not_before is not None and waiter.not_before > now:
+                step = min(step, max(0.005, waiter.not_before - now))
+            with suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(waiter.future), timeout=step)
+        return waiter.future.result()
+
+    @asynccontextmanager
+    async def provider_slot(
+        self,
+        provider: str,
+        *,
+        project_id: UUID | None = None,
+        deadline: float | None = None,
+        max_wait_ms: int | None = None,
+    ) -> AsyncGenerator[DispatchGrant]:
+        """Hold one provider-wide concurrency slot with ``BaseException``-safe release."""
+
+        grant = await self.acquire_provider_slot(
+            provider, project_id=project_id, deadline=deadline, max_wait_ms=max_wait_ms
+        )
+        try:
+            yield grant
+        finally:
+            grant.finish()
+
     async def dispatch(
         self,
         *,
@@ -1596,6 +2047,24 @@ class ExecutionAuthority:
             attempt=attempt,
         )
 
+    def _close_provider_waiters(self) -> None:
+        for waiters in list(self._provider_waiters.values()):
+            while waiters:
+                waiter = waiters.popleft()
+                self._drop_provider_waiter_budget(waiter)
+                if not waiter.future.done():
+                    waiter.future.set_exception(
+                        ExecutionAuthorityUnavailable(
+                            "the execution authority stopped before dispatch"
+                        )
+                    )
+                elif not waiter.future.cancelled():
+                    with suppress(BaseException):
+                        delivered = waiter.future.result()
+                        if not delivered._accepted:
+                            delivered.finish()
+        self._provider_waiters.clear()
+
     async def aclose(self) -> None:
         """Stop queues and vacate every leased pool fence."""
 
@@ -1607,6 +2076,7 @@ class ExecutionAuthority:
             queue.close()
             if queue._runner is not None:
                 runners.append(queue._runner)
+        self._close_provider_waiters()
         if runners:
             await asyncio.gather(*runners, return_exceptions=True)
         self._queues.clear()

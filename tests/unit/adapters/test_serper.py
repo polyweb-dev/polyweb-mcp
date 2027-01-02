@@ -325,7 +325,7 @@ async def test_serper_estimate_cost_malformed_responses_and_limit_catalog() -> N
         assert fetch_err.value.error.code == "invalid_response"
 
     records = provider_limit_defaults()
-    assert len(records) == CATALOG_RECORD_COUNT == 28
+    assert len(records) == CATALOG_RECORD_COUNT == 30
     assert "serper" in PROVIDER_IDS
     serper_records = [r for r in records if r.provider == "serper"]
     assert len(serper_records) == 2

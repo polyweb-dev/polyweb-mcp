@@ -6,6 +6,7 @@ import { ProviderBadge } from "@/shared/ui/ProviderBadge"
 import { Tag } from "@/shared/ui/Tag"
 import { OAuthStatusTag } from "@/shared/ui/OAuthStatusTag"
 import { manualQuotaScopeOf, type KeyBalance } from "../model/keyBalances"
+import { balanceRowSpan, isKeyBalanceExhausted, keyStatusBadge, orderKeysByTeam, singleTeamCoversPool } from "../model/teamKeyBalances"
 import { nativeLeftText } from "../model/numberText"
 import { manualDefaults, hideRowRefresh, keyBalancePrefill, confirmedRowCeiling } from "../model/providerUsageFacts"
 import type { DashboardQuota, ProviderAuthLimits, ProviderLimits, UsdConversionProfile } from "@/domains/dashboard"
@@ -56,16 +57,23 @@ interface ActiveKeyModal { key: KeyBalance; reload: () => Promise<void> }
 interface ConfirmedTier { ceiling: string; providerId: string; authMode: string | null }
 
 /** One key's own balance; `notes` are the provider notes when no "All keys" figure carries them. */
-function keyBalanceCell(key: KeyBalance, profile: UsdConversionProfile | null, now: number, notes: string[]): ReactNode {
+function keyBalanceCell(input: {
+  providerId: string
+  key: KeyBalance
+  profile: UsdConversionProfile | null
+  now: number
+  notes: string[]
+}): ReactNode {
+  const { providerId, key, profile, now, notes } = input
   const b = key.balance
   if (b === null) return null
-  const out = b.source === "vendor_402"
+  const out = isKeyBalanceExhausted(providerId, b)
   if (!out && b.remaining === null) return null
   const figure = b.remaining === null ? null : nativeFigure(b.remaining, b.allowance, b.unit, profile)
   const caption = out ? (b.remaining === null ? null : nativeLeftText(b.remaining, b.unit)) : (b.manualAnchor ? "Manual" : null)
   const details = [keySourceText(b), figure?.usd, ...new Set([...keyNotes(b.remaining, b.allowance), ...notes])]
-  return <BalanceCell figure={figure} status={null} out={out} caption={[caption]} details={details}
-    observedAt={b.observedAt} now={now} />
+  return <BalanceCell figure={figure} status={null} out={out} stale={b.stale === true} teamLabel={key.teamPoolLabel ?? null}
+    caption={[caption]} details={details} observedAt={b.observedAt} now={now} />
 }
 
 interface TableRowsInput {
@@ -97,10 +105,12 @@ function keyManualAction(providerId: string, key: KeyBalance | null, onSelect: (
   return <Button type="button" variant="outline" size="sm" className="max-xl:px-1.5 max-xl:text-[11px]" onClick={() => onSelect(key)} aria-label={`Set balance for ${key.label}`}>{BALANCE_ENTRY_ACTION}</Button>
 }
 
-function keyLabel(key: KeyBalance | null, status: ReactNode, keyless: boolean): ReactNode {
+function keyLabel(providerId: string, key: KeyBalance | null, status: ReactNode, keyless: boolean): ReactNode {
   if (key === null) return status ?? <span className="text-[var(--muted)]">{keyless ? "No key needed" : "No keys"}</span>
-  return <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 xl:flex-nowrap xl:gap-2 xl:whitespace-nowrap">
-    <span className="min-w-0 max-xl:break-words">{key.label}</span>
+  const badge = keyStatusBadge(providerId, key)
+  return <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 xl:gap-x-2">
+    <span className="min-w-0 break-words">{key.label}</span>
+    {badge !== null && <Tag tone={badge.tone}>{badge.label}</Tag>}
     {key.authMode === "oauth" && key.oauthConnected === false && <OAuthStatusTag status="disconnected" />}
   </span>
 }
@@ -143,7 +153,7 @@ function rowActionsCell(input: {
       <div className={actionsContainerClass(input.refresh !== null, input.keyManual !== null)}>
         {input.refresh !== null ? (
           <>
-            <span className={`inline-block w-16 shrink-0 truncate text-right text-[12px] text-[var(--muted)] max-xl:col-start-1 max-xl:col-span-2 max-xl:row-start-2 max-xl:w-auto max-xl:max-w-24 max-xl:justify-self-end max-xl:text-[10.5px] max-xl:leading-tight${rowStatus === null ? " max-xl:hidden" : ""}`}>
+            <span className={`inline-block min-w-16 shrink-0 whitespace-nowrap text-right text-[12px] text-[var(--muted)] max-xl:col-start-1 max-xl:col-span-2 max-xl:row-start-2 max-xl:min-w-0 max-xl:justify-self-end max-xl:text-[10.5px] max-xl:leading-tight${rowStatus === null ? " max-xl:hidden" : ""}`}>
               {rowStatus}
             </span>
             {input.refresh}
@@ -160,10 +170,28 @@ function rowActionsCell(input: {
   )
 }
 
+interface RowBalanceInput {
+  provider: ProviderBalance
+  statement: string | null
+  notes: string[]
+  observedAt: string | null
+  manual: boolean
+  stale: boolean
+  teamLabel: string | null
+  empty: string
+  now: number
+}
+
+function rowBalanceDetails(b: RowBalanceInput, figureUsd: string | null, lead: boolean): (string | null)[] {
+  return lead && b.provider !== null ? [b.statement, figureUsd, ...b.notes] : []
+}
+
 /** The provider balance on the lead row; other rows show their quiet state. */
-function rowBalanceCell(b: { provider: ProviderBalance; statement: string | null; notes: string[]; observedAt: string | null; manual: boolean; empty: string; now: number }, lead: boolean): ReactNode {
+function rowBalanceCell(b: RowBalanceInput, lead: boolean): ReactNode {
   const { figure, status } = shownBalance(lead ? b.provider : null)
-  return <BalanceCell figure={figure} status={status ?? b.empty} caption={[figure !== null && b.manual ? "Manual" : null]} details={lead && b.provider !== null ? [b.statement, figure?.usd, ...b.notes] : []}
+  const caption = figure !== null && b.manual ? "Manual" : null
+  return <BalanceCell figure={figure} status={status ?? b.empty} stale={lead && b.stale} teamLabel={b.teamLabel}
+    caption={[caption]} details={rowBalanceDetails(b, figure?.usd ?? null, lead)}
     observedAt={figure === null ? null : b.observedAt} now={b.now} />
 }
 
@@ -175,7 +203,7 @@ function rowBalanceCell(b: { provider: ProviderBalance; statement: string | null
 function providerTotal(provider: ProviderBalance, keys: KeyBalance[], view: ProviderCardView): ProviderBalance {
   if (provider === null || keys.length === 0) return null
   if (!("figure" in provider)) return view.model.state === "unmetered" ? null : provider
-  return soleKeyIsPool(keys, view) ? null : provider
+  return soleKeyIsPool(keys, view) || singleTeamCoversPool(keys, view) ? null : provider
 }
 
 /** Exactly one key states its own balance, and it equals the provider pool. */
@@ -236,34 +264,39 @@ function limitCells(input: TableRowsInput, key: KeyBalance | null, at: LimitSpan
  */
 function limitSpans(rows: (KeyBalance | null)[], index: number, firstKeyed: number): LimitSpans {
   const sameAuth = rows.length <= 1 || rows.every((k) => k?.authMode === rows[0]?.authMode)
-  const sharedCredit = sameAuth && rows.every((k) => k?.balance?.allowance == null)
+  const hasPerKeyCredit = rows.some((k) => k?.balance?.allowance != null || (k?.allocations?.length ?? 0) > 0)
+  const sharedCredit = sameAuth && !hasPerKeyCredit
   const spanOf = (shared: boolean): number => (!shared ? 1 : index === 0 ? rows.length : 0)
   return { credit: spanOf(sharedCredit), rate: spanOf(sameAuth), showTier: index === firstKeyed }
 }
 
 function keyTableRows(input: TableRowsInput): ReactNode {
-  const rows: (KeyBalance | null)[] = input.keys.length ? input.keys : [null]
-  const hasKeys = input.keys.length > 0
+  const ordered = orderKeysByTeam(input.keys)
+  const rows: (KeyBalance | null)[] = ordered.length ? ordered : [null]
+  const hasKeys = ordered.length > 0
   const firstKeyed = rows.findIndex((k) => (k === null ? !input.keyless : k.authMode !== "keyless"))
   const lead = Math.max(firstKeyed, 0)
-  return rows.map((key, index) => (
-    <tr key={key?.keyId ?? "empty"} data-provider={input.providerId} data-key-continuation={index > 0 ? "true" : undefined}>
-      {index === 0 && <td rowSpan={rows.length} data-label="Provider" className="fs-cell-strong whitespace-nowrap align-middle md:w-px">{input.identity}</td>}
-      <td data-label="Key" className="align-middle xl:whitespace-nowrap">{keyLabel(key, input.keyStatus, input.keyless)}</td>
-      <td data-label="Balance" className="align-middle">{input.balanceFor(key, index === lead)}</td>
-      {limitCells(input, key, limitSpans(rows, index, firstKeyed))}
-      {rowActionsCell({
-        isFirst: index === 0,
-        hasKeys,
-        refresh: input.refresh,
-        actions: input.actions,
-        keyManual: keyManualAction(input.providerId, key, input.onSetKeyBalance),
-        keyStatus: input.keyStatus,
-        oauthAction: keyOAuthActions(key, input.oauthActions, input.keyStatus, input.measured),
-        menu: input.menu,
-      })}
-    </tr>
-  ))
+  return rows.map((key, index) => {
+    const balanceSpan = balanceRowSpan(rows, index)
+    return (
+      <tr key={key?.keyId ?? "empty"} data-provider={input.providerId} data-key-continuation={index > 0 ? "true" : undefined}>
+        {index === 0 && <td rowSpan={rows.length} data-label="Provider" className="fs-cell-strong whitespace-nowrap align-middle md:w-px">{input.identity}</td>}
+        <td data-label="Key" className="align-middle">{keyLabel(input.providerId, key, input.keyStatus, input.keyless)}</td>
+        {balanceSpan > 0 && <td rowSpan={balanceSpan} data-label="Balance" className="align-middle">{input.balanceFor(key, index === lead)}</td>}
+        {limitCells(input, key, limitSpans(rows, index, firstKeyed))}
+        {rowActionsCell({
+          isFirst: index === 0,
+          hasKeys,
+          refresh: input.refresh,
+          actions: input.actions,
+          keyManual: keyManualAction(input.providerId, key, input.onSetKeyBalance),
+          keyStatus: input.keyStatus,
+          oauthAction: keyOAuthActions(key, input.oauthActions, input.keyStatus, input.measured),
+          menu: input.menu,
+        })}
+      </tr>
+    )
+  })
 }
 
 const wrapManual = (manual: ManualQuotaOverlay, activeKey: ActiveKeyModal | null): ManualQuotaOverlay =>
@@ -292,16 +325,58 @@ function rowMenuNode(providerName: string, view: ProviderCardView, flags: { menu
   return !flags.menuManual && flags.free && !historyAllowed ? null : <ProviderCardMenu providerName={providerName} manualEligible={flags.menuManual} alwaysMenu budgetAllowed={!flags.free} historyAllowed={historyAllowed} onOpenModal={onOpen} />
 }
 
-function renderKeyBalanceCell(ctx: {
-  providerId: string; view: ProviderCardView; provider: ProviderBalance; profile: UsdConversionProfile | null
-  statement: string | null; notes: string[]; now: number; free: boolean; keyedFree: boolean
-}, total: ProviderBalance, key: KeyBalance | null, lead: boolean): ReactNode {
-  return (key === null ? null : keyBalanceCell(key, ctx.profile, ctx.now, total === null ? ctx.notes : [])) ?? rowBalanceCell({
-    provider: key === null ? ctx.provider : null, statement: ctx.statement, notes: ctx.notes,
-    manual: ctx.view.auth.aggregate_pool?.manual_anchor === true,
-    observedAt: ctx.view.auth.aggregate_pool?.observed_at ?? null, now: ctx.now,
-    empty: emptyBalanceText(ctx.providerId, key, ctx.view.keyless, key !== null && key.authMode !== "keyless" ? ctx.keyedFree : ctx.free),
-  }, lead)
+interface BalanceCtx {
+  providerId: string
+  view: ProviderCardView
+  provider: ProviderBalance
+  profile: UsdConversionProfile | null
+  statement: string | null
+  notes: string[]
+  now: number
+  free: boolean
+  keyedFree: boolean
+}
+
+function authIsStale(auth: ProviderAuthLimits): boolean {
+  return Boolean(auth.aggregate_pool?.stale) || Boolean(auth.detail?.stale)
+}
+
+function fallbackObservedAt(key: KeyBalance | null, pool: ProviderAuthLimits["aggregate_pool"]): string | null {
+  return key?.balance?.observedAt ?? pool?.observed_at ?? null
+}
+
+function fallbackStaleFlag(key: KeyBalance | null, auth: ProviderAuthLimits): boolean {
+  return key === null ? authIsStale(auth) : Boolean(key.balance?.stale)
+}
+
+function fallbackFreeFlag(ctx: BalanceCtx, key: KeyBalance | null): boolean {
+  return key !== null && key.authMode !== "keyless" ? ctx.keyedFree : ctx.free
+}
+
+function fallbackBalanceInput(ctx: BalanceCtx, key: KeyBalance | null): RowBalanceInput {
+  const pool = ctx.view.auth.aggregate_pool
+  return {
+    provider: key === null ? ctx.provider : null,
+    statement: ctx.statement,
+    notes: ctx.notes,
+    manual: Boolean(pool?.manual_anchor),
+    stale: fallbackStaleFlag(key, ctx.view.auth),
+    teamLabel: key?.teamPoolLabel ?? null,
+    observedAt: fallbackObservedAt(key, pool),
+    now: ctx.now,
+    empty: emptyBalanceText(ctx.providerId, key, ctx.view.keyless, fallbackFreeFlag(ctx, key)),
+  }
+}
+
+function renderKeyBalanceCell(ctx: BalanceCtx, total: ProviderBalance, key: KeyBalance | null, lead: boolean): ReactNode {
+  const owned = key === null ? null : keyBalanceCell({
+    providerId: ctx.providerId,
+    key,
+    profile: ctx.profile,
+    now: ctx.now,
+    notes: total === null ? ctx.notes : [],
+  })
+  return owned ?? rowBalanceCell(fallbackBalanceInput(ctx, key), lead)
 }
 
 interface LimitsCellCtx {

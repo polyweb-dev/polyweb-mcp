@@ -25,7 +25,15 @@ const CAPABILITY_LABELS: Record<Capability, string> = {
   keyless_tier: "Keyless tier",
 }
 
-/** Plain-language capability list, never the raw enum values. */
-export function capabilityList(capabilities: readonly Capability[]): string {
-  return capabilities.map((capability) => CAPABILITY_LABELS[capability]).join(", ")
+function fallbackCapabilityLabel(capability: string): string {
+  const cleaned = capability.trim().replaceAll(/[_-]+/g, " ")
+  return cleaned === "" ? "" : cleaned.charAt(0).toUpperCase() + cleaned.slice(1)
+}
+
+/** Plain-language capability list with a clean text fallback for uncatalogued values. */
+export function capabilityList(capabilities: readonly (Capability | string)[]): string {
+  return capabilities
+    .map((capability) => CAPABILITY_LABELS[capability as Capability] ?? fallbackCapabilityLabel(capability))
+    .filter((label) => label !== "")
+    .join(", ")
 }

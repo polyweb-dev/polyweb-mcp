@@ -9,6 +9,8 @@ import type { TraceDetail } from "./types"
 
 export const TRACE_METADATA_ONLY_MESSAGE =
   "This trace stored metadata only. The project's trace policy did not capture the query or the results."
+export const TRACE_SCRAPECREATORS_PRIVACY_MESSAGE =
+  "ScrapeCreators traces store metadata only. Queries, full URLs, cursors, response payloads, and vendor diagnostics are suppressed at capture time."
 export const TRACE_RESULTS_NOT_STORED_MESSAGE = "The results of this trace were not stored."
 export const TRACE_NOT_IN_PROJECT_MESSAGE = "This trace is not available in this project."
 export const TRACE_NOT_RECORDED_MESSAGE =
@@ -18,9 +20,13 @@ export const TRACE_NOT_SAVED_MESSAGE =
 
 /** Return the notice for an absent payload, or `null` when nothing is missing. */
 export function tracePayloadNotice(
-  trace: Pick<TraceDetail, "input" | "output" | "outcome">
+  trace: Pick<TraceDetail, "input" | "output" | "outcome"> & { provider?: string | null }
 ): string | null {
-  if (trace.input === null && trace.output === null) return TRACE_METADATA_ONLY_MESSAGE
+  if (trace.input === null && trace.output === null) {
+    return trace.provider === "scrapecreators"
+      ? TRACE_SCRAPECREATORS_PRIVACY_MESSAGE
+      : TRACE_METADATA_ONLY_MESSAGE
+  }
   if (trace.output === null && trace.outcome === "success") return TRACE_RESULTS_NOT_STORED_MESSAGE
   return null
 }

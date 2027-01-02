@@ -3,7 +3,11 @@ import type { CacheMetricsSnapshot } from "@/domains/cache"
 import type { ProjectUsage } from "@/domains/usage"
 import { bucketLabel, dashboardView, formatMetric, headlineDetail, joinBuckets, rankByMetric, shareBarWidth, timelinePoints } from "./usageDashboard"
 
-const SUMMARY = { calls: 19, costUsd: 0.08, credits: 12, costEstimated: true, unpricedCalls: 1 }
+const EMPTY_PENDING = { count: 0, reservedCredits: 0, reservedCostUsd: 0 }
+const SUMMARY = {
+  calls: 19, costUsd: 0.08, credits: 12, costEstimated: true, unpricedCalls: 1,
+  zeroCreditCalls: 0, unknownCreditCalls: 0, retryCount: 0, pendingMetering: EMPTY_PENDING,
+}
 const cacheBucket = (bucketStart: string, hits: number, savingsUsd: number) => ({ bucketStart, hits, misses: 1, savingsUsd })
 
 describe("usageDashboard", () => {
@@ -53,7 +57,10 @@ describe("usageDashboard", () => {
   it("leaves project-wide cache figures out while one provider is selected and keeps that provider listed", () => {
     const usage: ProjectUsage = {
       projectId: "p", totals: [], recent: [], generatedAt: "", summary: SUMMARY,
-      byProvider: [{ provider: "exa", calls: 1, costUsd: 0, credits: 0 }], byOperation: [], buckets: [],
+      byProvider: [{
+        provider: "exa", calls: 1, costUsd: 0, credits: 0, costEstimated: false,
+        unpricedCalls: 0, zeroCreditCalls: 0, unknownCreditCalls: 0, retryCount: 0, pendingMetering: EMPTY_PENDING,
+      }], byOperation: [], buckets: [],
     }
     // Only the timeline of the cache snapshot feeds the view.
     const cache = { timeline: [cacheBucket("2026-12-13T00:00:00Z", 2, 0)] } as unknown as CacheMetricsSnapshot

@@ -38,4 +38,25 @@ describe("BalanceCell", () => {
     expect(screen.getByText("50%")).toHaveClass("text-[var(--status-warning)]")
     expect(screen.getByText("10%")).toHaveClass("text-[var(--status-danger)]")
   })
+
+  it("shows a visible Stale tag and team label while keeping unknown distinct from exhausted", () => {
+    const { container, rerender } = render(
+      <BalanceCell
+        figure={{ amount: "25,000", total: null, unit: "credits", usd: "≈ $47.00 value" }}
+        status={null}
+        stale
+        caption={["Team Alpha"]}
+        observedAt="2026-09-06T10:05:00Z"
+        now={now}
+      />,
+    )
+    expect(container.textContent).toContain("25,000 credits left")
+    expect(screen.getByText("Stale")).toBeInTheDocument()
+    expect(screen.getByText(/Team Alpha/)).toBeInTheDocument()
+    expect(screen.queryByText("Out of credits")).toBeNull()
+
+    rerender(<BalanceCell figure={null} status="Not synced" observedAt={null} now={now} />)
+    expect(screen.getByText("Not synced")).toBeInTheDocument()
+    expect(screen.queryByText("Out of credits")).toBeNull()
+  })
 })

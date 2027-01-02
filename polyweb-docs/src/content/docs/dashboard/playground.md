@@ -43,6 +43,8 @@ Your query, URL and last results are kept per project, so they survive switching
 
 If a search or fetch fails, the page shows a short explanation (blocked site, timeout, out of credits, cache-only miss, or no readable content) with the provider's message underneath and permission-gated fix links directly to **Providers**, **Provider keys**, or **Quotas** where relevant.
 
+When **ScrapeCreators** is selected (or when fetching a supported social/creator URL with ScrapeCreators enabled), the Playground exposes operation-aware platform/resource selectors across all 40 Search routes and 164 Fetch routes, pre-dispatch max-credit estimates, continuation cursor controls, and deliberate opt-in guards for multi-credit options. See the [ScrapeCreators guide](/providers/scrapecreators/).
+
 ## Next steps
 
 - Find the call you just made in [Activity and traces](/dashboard/activity/).

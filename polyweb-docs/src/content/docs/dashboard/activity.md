@@ -38,7 +38,7 @@ Beside the view switch, **Copy link** copies a project-scoped deep link that ope
 
 ## What gets stored
 
-Each project's trace policy decides how much is kept. **Metadata only** stores timing, provider, outcome, counts and span metadata. **Full requests** also stores the query or URL and the normalized results. The policy is fixed when a request starts, so changing it later doesn't affect a call already running. Secrets, API keys and cookies are never stored.
+Each project's trace policy decides how much is kept. **Metadata only** stores timing, provider, outcome, counts and span metadata. **Full requests** also stores the query or URL and the normalized results. The policy is fixed when a request starts, so changing it later doesn't affect a call already running. Secrets, API keys and cookies are never stored. Requests targeting or eligible for **ScrapeCreators** always enforce capture-time metadata-only privacy regardless of project policy, so raw queries, URLs, cursors, payloads, keys, and balances are never persisted or exposed in trace details.
 
 Trace content is kept in the Polyweb database and is sensitive. It stays until the project's retention setting deletes it. Change both settings under [Project settings and caching](/dashboard/project/).
 

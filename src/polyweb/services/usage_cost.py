@@ -25,7 +25,12 @@ from polyweb.models.contracts import (
     UsageOperation,
     UsageStatus,
 )
-from polyweb.models.provider_limits import AuthMode, LimitOperation, ProviderLimitRecord
+from polyweb.models.provider_limits import (
+    AuthMode,
+    CRDPriceProfile,
+    LimitOperation,
+    ProviderLimitRecord,
+)
 from polyweb.services.credit_units import request_native_cost
 
 __all__ = ["catalog_usage_event", "usage_cost"]
@@ -51,8 +56,19 @@ def _explicit_event_cost(
     return UsageCost(usd=event.cost_usd, source=source)
 
 
-def usage_cost(event: UsageEvent, *, auth_mode: AuthMode = AuthMode.KEYED) -> UsageCost | None:
-    """Return the USD cost of ``event`` on the ``auth_mode`` rail, or ``None`` when unknown."""
+def usage_cost(
+    event: UsageEvent,
+    *,
+    auth_mode: AuthMode = AuthMode.KEYED,
+    conversion_profile: CRDPriceProfile | None = None,
+) -> UsageCost | None:
+    """Return the USD cost of ``event`` on the ``auth_mode`` rail, or ``None`` when unknown.
+
+    When ``conversion_profile`` is supplied (for example a live Business or
+    Enterprise pack profile from :class:`ProviderLimitsService`), its exact
+    ``native_usd_per_unit`` overrides the static catalog default without
+    silently falling back to a default pack price when ``None``.
+    """
 
     if event.status is UsageStatus.FAILURE and event.units == 0:
         return _explicit_event_cost(event, auth_mode, positive_only=True)
@@ -75,8 +91,14 @@ def usage_cost(event: UsageEvent, *, auth_mode: AuthMode = AuthMode.KEYED) -> Us
         if parallel is None:
             return None
         return UsageCost(usd=parallel, source=CostSource.ESTIMATED)
-    price = _catalog_unit_price(event, auth_mode)
+    price = _catalog_unit_price(event, auth_mode, conversion_profile=conversion_profile)
     if price is None:
+        if (
+            event.units == 0
+            and event.status is UsageStatus.SUCCESS
+            and _is_priced_credit_zero(event, auth_mode)
+        ):
+            return UsageCost(usd=Decimal("0"), source=CostSource.ESTIMATED)
         return _explicit_event_cost(event, auth_mode)
     return UsageCost(usd=event.units * price, source=CostSource.ESTIMATED)
 
@@ -160,7 +182,27 @@ def _metadata_cost(value: object) -> Decimal | None:
     return parsed
 
 
-def _catalog_unit_price(event: UsageEvent, auth_mode: AuthMode) -> Decimal | None:
+def _is_priced_credit_zero(event: UsageEvent, auth_mode: AuthMode) -> bool:
+    """Return whether ``event`` is a confirmed 0-unit call on a supported credit rail."""
+
+    try:
+        operation = LimitOperation(event.operation.value)
+    except ValueError:
+        return False
+    record = _catalog_record(event.provider, operation, auth_mode)
+    return (
+        record is not None
+        and record.native_unit is UnitKind.CREDIT
+        and event.unit_kind is UnitKind.CREDIT
+    )
+
+
+def _catalog_unit_price(
+    event: UsageEvent,
+    auth_mode: AuthMode,
+    *,
+    conversion_profile: CRDPriceProfile | None = None,
+) -> Decimal | None:
     """Return the catalog USD price of one unit of ``event``, or ``None`` when unknown."""
 
     try:
@@ -170,7 +212,8 @@ def _catalog_unit_price(event: UsageEvent, auth_mode: AuthMode) -> Decimal | Non
     record = _catalog_record(event.provider, operation, auth_mode)
     if record is None:
         return None
-    price = record.conversion_profile.native_usd_per_unit
+    profile = conversion_profile if conversion_profile is not None else record.conversion_profile
+    price = profile.native_usd_per_unit
     if price is None:
         return None
     if price == 0:

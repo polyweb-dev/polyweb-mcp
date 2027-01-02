@@ -47,7 +47,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from polyweb.configuration.version import db_auto_upgrade_enabled
-from polyweb.models.cache import CacheHitTier, CacheMode, CacheVolatilityTier
+from polyweb.models.cache import CacheHitTier, CacheMode, CacheOrigin, CacheVolatilityTier
 from polyweb.models.contracts import (
     AGGREGATED_PROVIDER,
     CostSource,
@@ -550,6 +550,8 @@ class UsageAnalyticsRow:
     cost_usd: Decimal | None
     cost_estimated: bool
     observed_at: datetime
+    unknown_credit: bool = False
+    zero_credit: bool = False
 
 
 @dataclass
@@ -687,6 +689,7 @@ class _ProjectedTraceCacheFields:
     """Validated scalar cache fields projected onto a trace summary or detail."""
 
     cache_hit_tier: str | None = None
+    cache_origin: str | None = None
     cached_at: datetime | None = None
     cache_age_seconds: int | None = None
     cache_category: str | None = None
@@ -765,6 +768,7 @@ def _trace_cache_fields(attributes_json: object) -> _ProjectedTraceCacheFields:
         return _ProjectedTraceCacheFields()
     return _ProjectedTraceCacheFields(
         cache_hit_tier=_optional_enum_str(attrs.get(TraceAttribute.CACHE_HIT_TIER), CacheHitTier),
+        cache_origin=_optional_enum_str(attrs.get(TraceAttribute.CACHE_ORIGIN), CacheOrigin),
         cached_at=_parse_iso_optional(attrs.get(TraceAttribute.CACHE_CACHED_AT)),
         cache_age_seconds=_optional_nonneg_int(attrs.get(TraceAttribute.CACHE_AGE_SECONDS)),
         cache_category=_optional_enum_str(
@@ -795,8 +799,15 @@ def _trace_extra(raw: object) -> dict[str, Any]:
     fb, m_s = a.get(ta.ROUTING_FALLBACK) is not False, m.strip() if isinstance(m, str) else ""
     r = TraceRequestedRouting(mode=m_s, providers=provs, fallback=fb) if m_s else None
     po = _json_dict(a.get(ta.REQUEST_OPTIONS)).get("provider_options")
+    ce = a.get(ta.COST_ESTIMATED)
+    rc = _optional_nonneg_int(a.get(ta.RETRY_COUNT))
     out: dict[str, Any] = {"billed": b if isinstance(b, bool) else None, "routing": r}
     out["cost_usd"] = _optional_nonneg_decimal_str(a.get(ta.COST_USD))
+    out["native_units"] = _optional_nonneg_decimal_str(a.get(ta.NATIVE_UNITS))
+    out["unit_kind"] = _optional_enum_str(a.get(ta.UNIT_KIND), UnitKind)
+    out["cost_estimated"] = ce if isinstance(ce, bool) else None
+    out["retry_count"] = rc if rc is not None else 0
+    out["pending_metering"] = a.get(ta.PENDING_METERING) is True
     out["provider_options"] = po if isinstance(po, dict) and po else None
     return out
 
@@ -833,6 +844,7 @@ def _trace_summary(
         error=trace_error(row.status_message, row.error_type),
         **_trace_extra(getattr(row, "attributes_json", None)),
         cache_hit_tier=cache.cache_hit_tier,
+        cache_origin=cache.cache_origin,
         cached_at=cache.cached_at,
         cache_age_seconds=cache.cache_age_seconds,
         cache_category=cache.cache_category,
@@ -896,18 +908,72 @@ def _trace_events(events_json: str) -> list[TraceEventDetail]:
     return events
 
 
-def _is_cached_usage_metadata(raw: object) -> bool:
-    if not isinstance(raw, str) or '"cached"' not in raw:
-        return False
+def _parse_metadata_dict(raw: object) -> dict[str, Any] | None:
+    if not isinstance(raw, str) or not raw:
+        return None
     try:
-        return isinstance(data := json.loads(raw), dict) and data.get("cached") is True
+        data = json.loads(raw)
     except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _is_cached_usage_metadata(raw: object) -> bool:
+    if not isinstance(raw, str) or "cached" not in raw:
         return False
+    data = _parse_metadata_dict(raw)
+    return data is not None and (data.get("cached") is True or data.get("upstream_cached") is True)
+
+
+def _is_pending_settlement_metadata(raw: object) -> bool:
+    if not isinstance(raw, str) or "pending_settlement" not in raw:
+        return False
+    data = _parse_metadata_dict(raw)
+    return data is not None and data.get("pending_settlement") is True
+
+
+def _metadata_retry_count(raw: object) -> int:
+    if not isinstance(raw, str) or "retry_count" not in raw:
+        return 0
+    data = _parse_metadata_dict(raw)
+    val = data.get("retry_count") if data is not None else None
+    return val if isinstance(val, int) and not isinstance(val, bool) and val > 0 else 0
+
+
+def _count_window_retries(rows: Sequence[Row[Any]]) -> dict[tuple[str, UsageOperation], int]:
+    """Count retry attempts per ``(provider, operation)`` without double-counting calls."""
+
+    by_trace: dict[tuple[str, str, UsageOperation], int] = {}
+    by_trace_explicit: dict[tuple[str, str, UsageOperation], int] = {}
+    out: dict[tuple[str, UsageOperation], int] = {}
+    for row in rows:
+        provider = str(row.provider)
+        if provider == AGGREGATED_PROVIDER or _is_cached_usage_metadata(row.metadata_json):
+            continue
+        try:
+            op = UsageOperation(str(row.operation))
+        except ValueError:
+            continue
+        explicit = _metadata_retry_count(row.metadata_json)
+        tid = getattr(row, "trace_id", None)
+        if isinstance(tid, str) and tid:
+            key = (tid, provider, op)
+            by_trace[key] = by_trace.get(key, 0) + 1
+            if explicit > by_trace_explicit.get(key, 0):
+                by_trace_explicit[key] = explicit
+        elif explicit > 0:
+            out[(provider, op)] = out.get((provider, op), 0) + explicit
+    for key, count in by_trace.items():
+        retries = max(count - 1, by_trace_explicit.get(key, 0))
+        if retries > 0:
+            _, provider, op = key
+            out[(provider, op)] = out.get((provider, op), 0) + retries
+    return out
 
 
 def _decode_usage_row(
     row: Row[Any],
-) -> tuple[str, UsageOperation, Decimal, UnitKind | None, Decimal | None, bool] | None:
+) -> tuple[str, UsageOperation, Decimal, UnitKind | None, Decimal | None, bool, bool, bool] | None:
     units = Decimal(str(row.units))
     if (
         (row.status == UsageStatus.FAILURE.value and units == 0)
@@ -917,13 +983,34 @@ def _decode_usage_row(
         return None
     kind_str = _optional_enum_str(row.unit_kind, UnitKind)
     kind = UnitKind(kind_str) if kind_str is not None else None
+    if _is_pending_settlement_metadata(row.metadata_json):
+        return (
+            str(row.provider),
+            UsageOperation(str(row.operation)),
+            Decimal("0"),
+            kind,
+            None,
+            False,
+            True,
+            False,
+        )
     cost, estimated = _row_cost(row.cost_usd, row.cost_source)
     if cost is None:
         if kind is UnitKind.USD and units.is_finite() and units >= 0:
             cost = units
         elif kind is UnitKind.FREE:
             cost = Decimal("0")
-    return str(row.provider), UsageOperation(str(row.operation)), units, kind, cost, estimated
+    zero_credit = kind is UnitKind.CREDIT and units == 0
+    return (
+        str(row.provider),
+        UsageOperation(str(row.operation)),
+        units,
+        kind,
+        cost,
+        estimated,
+        False,
+        zero_credit,
+    )
 
 
 def _known_total_sort_key(total: UsageTotal) -> tuple[str, str, str]:
@@ -943,11 +1030,23 @@ def _sum_usage_rows(
     for row in rows:
         if (decoded := _decode_usage_row(row)) is None:
             continue
-        provider, op, units, kind, cost, estimated = decoded
+        provider, op, units, kind, cost, estimated, unknown_credit, zero_credit = decoded
         if analytics is not None:
             if (ts := _parse_iso_optional(row.observed_at)) is None:
                 continue
-            analytics.append(UsageAnalyticsRow(provider, op, units, kind, cost, estimated, ts))
+            analytics.append(
+                UsageAnalyticsRow(
+                    provider,
+                    op,
+                    units,
+                    kind,
+                    cost,
+                    estimated,
+                    ts,
+                    unknown_credit=unknown_credit,
+                    zero_credit=zero_credit,
+                )
+            )
         key_base = (provider, op)
         if kind is None:
             legacy_groups.setdefault(key_base, _TotalAccumulator()).add(units, cost, estimated)
@@ -1695,6 +1794,7 @@ class SQLiteRepository:
         since: datetime | None = None,
         until: datetime | None = None,
         provider: str | None = None,
+        retries: dict[tuple[str, UsageOperation], int] | None = None,
     ) -> tuple[list[UsageTotal | LegacyUsageTotal], list[UsageAnalyticsRow]]:
         """Read one project's windowed totals and analytics rows in a single indexed scan."""
 
@@ -1707,9 +1807,15 @@ class SQLiteRepository:
             p.append(u.observed_at >= _timestamp(since))
         if until is not None:
             p.append(u.observed_at <= _timestamp(until))
-        stmt = select(*c, u.metadata_json, u.observed_at).where(*p).order_by(u.observed_at, u.id)
+        stmt = (
+            select(*c, u.metadata_json, u.observed_at, u.trace_id)
+            .where(*p)
+            .order_by(u.observed_at, u.id)
+        )
         async with self._session_factory() as session:
             rows = (await session.execute(stmt)).all()
+        if retries is not None:
+            retries.update(_count_window_retries(rows))
         analytics: list[UsageAnalyticsRow] = []
         return _sum_usage_rows(rows, analytics=analytics), analytics
 

@@ -104,6 +104,7 @@ _VENDOR_TOKEN_PATTERNS: Final = (
     r"\bsk-(?:proj-|live-|test-)?[\w-]{12,}",
     r"\bfs_live_[\w-]{12,}",
     r"\btvly-[\w-]{12,}",
+    r"\bsc_(?:live_|mock|test_)?[A-Za-z0-9_-]{16,}\b",
     r"(?i:\bfc-[0-9a-f]{20,})",
     r"\bgh[pousr]_\w{20,}",
     r"\bxox[baprs]-[\w-]{16,}",

@@ -64,11 +64,12 @@ describe("useFetchRunner project request", () => {
     expect(store.getState().playground.fetchStatus).toBe("loading")
 
     await act(async () => {
-      resolveFetch(fetchResponseFixture())
+      resolveFetch({ body: fetchResponseFixture(), traceId: "a".repeat(32) })
       await pending
     })
     expect(store.getState().playground.fetchStatus).toBe("succeeded")
     expect(store.getState().playground.activeFetch?.document.url).toBeTruthy()
+    expect(store.getState().playground.activeFetch?.traceId).toBe("a".repeat(32))
   })
 
   it("shows the backend message once on failure", async () => {
@@ -112,7 +113,7 @@ describe("useFetchRunner project request", () => {
 
     const before = store.getState().playground
     await act(async () => {
-      resolveFetch(fetchResponseFixture())
+      resolveFetch({ body: fetchResponseFixture(), traceId: null })
       await pending
     })
     expect(store.getState().playground).toBe(before)
@@ -154,7 +155,7 @@ describe("useFetchRunner project request", () => {
         status_code: 502,
       })
     )
-    fetchMock.mockResolvedValueOnce(fetchResponseFixture() as never)
+    fetchMock.mockResolvedValueOnce({ body: fetchResponseFixture(), traceId: null } as never)
     const showToast = vi.fn(() => "toast-fetch-1")
     const dismissToast = vi.fn()
     const store = makeStore(ADMIN_ACCOUNT_ID, PROJECT_ALPHA_ID)

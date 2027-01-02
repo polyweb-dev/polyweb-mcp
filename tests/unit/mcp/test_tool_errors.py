@@ -224,6 +224,41 @@ def test_local_spend_exhausted_clamps_retryable_and_retry_after() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("status_code", "error_code", "expected_mcp_code"),
+    [
+        (403, "policy_denied", "not_permitted"),
+        (422, "team_pool_mapping_required", "request_rejected"),
+        (422, "budget_price_unknown", "request_rejected"),
+        (503, "route_suspended", "provider_error"),
+    ],
+)
+def test_local_non_spend_limit_denials_preserve_status_and_mcp_parity(
+    status_code: int,
+    error_code: str,
+    expected_mcp_code: str,
+) -> None:
+    denial = LimitDeniedError(
+        ProviderError(
+            provider="scrapecreators",
+            code=error_code,
+            message="blocked locally",
+            retryable=False,
+            status_code=status_code,
+            details={"origin": "local", "reasons": [error_code]},
+        ),
+        refusal="funds",
+        reasons=[error_code],
+    )
+    assert denial.status_code == status_code
+    payload = _payload(tool_error(denial))
+    assert payload["code"] == expected_mcp_code
+    assert payload["code"] != "spend_exhausted"
+    assert payload["provider"] == "scrapecreators"
+    assert payload["retryable"] is False
+    assert payload["billed"] is False
+
+
 def test_provider_detail_stays_redacted() -> None:
     secret = "sk-live-0123456789abcdef0123456789abcdef"
     error = ProviderOperationError(

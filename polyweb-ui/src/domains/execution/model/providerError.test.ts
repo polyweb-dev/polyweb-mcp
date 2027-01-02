@@ -127,4 +127,53 @@ describe("formatExecutionError", () => {
   ])("preserves descriptive $name messages", ({ error, expected }) => {
     expect(formatExecutionError(error, "Search failed", catalogNameOf)).toBe(expected);
   });
+
+  it("formats ScrapeCreators policy errors safely and scrubs inline secrets or balance tokens", () => {
+    const livePolicyDenied = new ApiError(
+      403,
+      "ScrapeCreators multi-credit route 'google.search.company_ads' (25 credits) requires multi-credit execution to be enabled by a project admin",
+      {
+        code: "policy_denied",
+        provider: "scrapecreators",
+        retryable: false,
+        retry_after_s: null,
+        billed: false,
+        request_id: "trace-123",
+        detail: {
+          provider: "scrapecreators",
+          code: "policy_denied",
+          message:
+            "ScrapeCreators multi-credit route 'google.search.company_ads' (25 credits) requires multi-credit execution to be enabled by a project admin",
+          retryable: false,
+          status_code: 403,
+          details: { origin: "local", reasons: ["multi_credit_disabled"], route_id: "google.search.company_ads" },
+        },
+      },
+    );
+    const multiText = formatExecutionError(livePolicyDenied, "Search failed", catalogNameOf);
+    expect(multiText).toContain("ScrapeCreators multi-credit operations are disabled");
+    expect(multiText).toContain("Project Settings → ScrapeCreators");
+    expect(multiText).not.toContain("google.search.company_ads");
+
+    const capDenied = new ApiError(403, "cap exceeded", {
+      detail: {
+        provider: "scrapecreators",
+        code: "policy_denied",
+        details: { reasons: ["max_credits_per_call_exceeded"] },
+      },
+    });
+    expect(formatExecutionError(capDenied, "Search failed", catalogNameOf)).toContain(
+      "per-call credit cap",
+    );
+
+    const leaky = new ApiError(
+      400,
+      "upstream rejected key sc_live_secret_token_99887766 creditCount=987654",
+      { detail: "upstream rejected key sc_live_secret_token_99887766 creditCount=987654" },
+    );
+    const formatted = formatExecutionError(leaky, "Search failed", catalogNameOf);
+    expect(formatted).not.toContain("sc_live_secret_token_99887766");
+    expect(formatted).not.toContain("987654");
+    expect(formatted).toContain("[redacted]");
+  });
 });

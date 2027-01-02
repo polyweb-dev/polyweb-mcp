@@ -48,6 +48,18 @@ Prefer one provider, with fallback:
 }
 ```
 
+Deterministic ScrapeCreators profile fetch (requires ScrapeCreators enabled and bound; excluded from `get_result` replay for capture-time privacy):
+
+```json
+{
+  "request": {
+    "url": "https://x.com/example",
+    "routing": { "mode": "require", "providers": ["scrapecreators"], "allow_fallback": false },
+    "providerOptions": { "scrapecreators": { "resource": "profile" } }
+  }
+}
+```
+
 ## Response
 
 | Field | Type | Meaning |

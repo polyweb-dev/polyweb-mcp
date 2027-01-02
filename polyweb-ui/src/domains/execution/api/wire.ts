@@ -12,6 +12,7 @@ export interface BackendSearchProviderOptions {
   firecrawl?: Record<string, unknown> | null
   keenable?: Record<string, unknown> | null
   parallel?: Record<string, unknown> | null
+  scrapecreators?: Record<string, unknown> | null
   serper?: Record<string, unknown> | null
   tavily?: Record<string, unknown> | null
   tinyfish?: Record<string, unknown> | null
@@ -23,6 +24,7 @@ export interface BackendFetchProviderOptions {
   firecrawl?: Record<string, unknown> | null
   keenable?: Record<string, unknown> | null
   parallel?: Record<string, unknown> | null
+  scrapecreators?: Record<string, unknown> | null
   serper?: Record<string, unknown> | null
   tavily?: Record<string, unknown> | null
   tinyfish?: Record<string, unknown> | null
@@ -48,6 +50,7 @@ export interface BackendSearchRequest {
 export interface BackendItemCacheInfo {
   cached: boolean
   tier?: string | null
+  origin?: "local" | "upstream" | null
   cached_at?: string | null
   age_seconds?: number | null
   category?: string | null
@@ -113,6 +116,7 @@ export interface BackendSearchResponse {
   participating_providers?: string[]
   waterfall?: BackendProviderTraceItem[]
   provider_metadata?: Record<string, unknown> | null
+  truncated?: boolean
   cache?: BackendResponseCacheInfo | null
 }
 
@@ -139,6 +143,7 @@ export interface BackendFetchResponse {
   provider: string
   document: BackendFetchedDocument
   usage: BackendUsageEvent | null
+  waterfall?: BackendProviderTraceItem[]
   provider_metadata?: Record<string, unknown> | null
   cache?: BackendResponseCacheInfo | null
 }

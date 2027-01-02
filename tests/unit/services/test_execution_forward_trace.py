@@ -371,3 +371,83 @@ async def test_forwarded_auth_and_cache_miss_preserve_wire_request_id(
 
     payload = json.loads(str(tool_error(raised.value)))
     assert (payload["code"], payload["request_id"], payload["billed"]) == (exp_code, exp_rid, False)
+    if status == 403:
+        assert payload["provider"] is None
+        assert payload["detail"] == "execution is not permitted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "status_code", "exp_mcp_code", "exp_detail"),
+    [
+        (
+            "policy_denied",
+            403,
+            "not_permitted",
+            "Scrapecreators request blocked by project cost policy",
+        ),
+        (
+            "team_pool_mapping_required",
+            422,
+            "request_rejected",
+            "Scrapecreators shared credentials require an explicit team pool",
+        ),
+        (
+            "budget_price_unknown",
+            422,
+            "request_rejected",
+            "Scrapecreators request has no known price under a finite budget",
+        ),
+        (
+            "route_suspended",
+            503,
+            "provider_error",
+            "Scrapecreators route is suspended after an observed overcharge",
+        ),
+    ],
+)
+async def test_forwarded_scrapecreators_refusals_match_local_mcp_parity(
+    code: str, status_code: int, exp_mcp_code: str, exp_detail: str
+) -> None:
+    from polyweb.models.contracts import ProviderError
+    from polyweb.models.provider_limits import LimitDeniedError
+
+    denial = LimitDeniedError(
+        ProviderError(
+            provider="scrapecreators",
+            code=code,
+            message=f"local {code} refusal",
+            retryable=False,
+            status_code=status_code,
+            details={"origin": "local", "reason": code},
+        ),
+        refusal="funds",
+    )
+    wire = limit_denial_response(denial)
+    local_payload = json.loads(str(tool_error(denial)))
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            wire.status_code,
+            content=wire.body,
+            headers={"content-type": "application/json", "x-request-id": "7" * 32},
+        )
+
+    async with httpx.AsyncClient(
+        base_url="http://authority.local", transport=httpx.MockTransport(handler)
+    ) as client:
+        fwd = ExecutionForwarder("http://authority.local", client=client)
+        with pytest.raises(ExecutionForwardError) as raised:
+            await fwd.search(SearchRequest(query="probe"), credential=SecretStr("pw_test"))
+
+    fwd_payload = json.loads(str(tool_error(raised.value)))
+    for key in ("code", "provider", "retryable", "billed"):
+        assert fwd_payload[key] == local_payload[key]
+    assert (
+        fwd_payload["code"],
+        fwd_payload["provider"],
+        fwd_payload["retryable"],
+        fwd_payload["billed"],
+        fwd_payload["request_id"],
+        fwd_payload["detail"],
+    ) == (exp_mcp_code, "scrapecreators", False, False, "7" * 32, exp_detail)

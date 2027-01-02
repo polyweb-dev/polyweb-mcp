@@ -1,9 +1,10 @@
 /** Domain contracts for project-scoped cache entries, purges, and cleanup sweeps. */
-import type { CacheVolatilityTier } from "@/shared/lib/cacheProvenance"
+import type { CacheOrigin, CacheVolatilityTier } from "@/shared/lib/cacheProvenance"
 
 export type CacheEntryKind = "search" | "fetch"
 export interface CacheEntryRecord {
   entryId: string; kind: CacheEntryKind; label: string; scope: string; provider: string
+  origin?: CacheOrigin
   category: CacheVolatilityTier; subCategory: string | null; pinned: boolean
   hitCount: number; payloadBytes: number; ageSeconds: number
   cachedLimit: number | null; maxChars: number | null

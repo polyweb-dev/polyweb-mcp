@@ -24,7 +24,11 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from polyweb.configuration.provider_config import ProviderConfig, system_support_mask
+from polyweb.configuration.provider_config import (
+    ProviderConfig,
+    get_provider_configs,
+    system_support_mask,
+)
 from polyweb.infrastructure.secrets import ProviderName
 from polyweb.models.contracts import UsageOperation
 from polyweb.models.credentials import (
@@ -76,8 +80,11 @@ ProviderConfigLookup = Callable[[str], Awaitable[ProviderConfig]]
 
 
 async def _default_provider_config(provider_type: str) -> ProviderConfig:
-    del provider_type
-    return ProviderConfig()
+    try:
+        provider = ProviderName(provider_type)
+    except ValueError:
+        return ProviderConfig()
+    return get_provider_configs()[provider]
 
 
 def provider_capability(provider_type: str) -> frozenset[CredentialOperation]:

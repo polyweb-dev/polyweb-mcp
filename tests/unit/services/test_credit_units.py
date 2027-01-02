@@ -534,3 +534,150 @@ def test_serper_search_and_fetch_credit_reservations() -> None:
     assert request_cost_crd(search_record, maps) == Decimal("3")
     assert request_native_cost(fetch_record, scrape) == Decimal("10")
     assert request_cost_crd(fetch_record, scrape) == Decimal("10")
+
+
+def test_scrapecreators_catalog_prepaid_shared_pool_and_pure_reservations() -> None:
+    from pydantic import AnyHttpUrl
+
+    from polyweb.configuration.provider_limits import (
+        CATALOG_RECORD_COUNT,
+        PROVIDER_IDS,
+        SCRAPECREATORS_BUSINESS_USD_PER_CREDIT,
+        SCRAPECREATORS_FREELANCE_USD_PER_CREDIT,
+        documented_keyless_operations,
+        provider_limit_defaults,
+        provider_tier_defaults,
+        scrapecreators_price_profile,
+    )
+    from polyweb.models.contracts import FetchRequest, SearchRequest
+    from polyweb.models.provider_limits import Confidence, FundingMode, ResetRule
+    from polyweb.models.provider_options import (
+        FetchProviderOptions,
+        ScrapeCreatorsFetchOptions,
+        ScrapeCreatorsSearchOptions,
+        SearchProviderOptions,
+    )
+    from polyweb.models.scrapecreators.descriptor import (
+        OptionMultiplier,
+        PricingSpec,
+        ScrapeCreatorsRouteDescriptor,
+        estimate_route_max_credits,
+    )
+    from polyweb.models.scrapecreators.inventory import ROUTE_BY_ID
+
+    all_records = provider_limit_defaults()
+    assert len(all_records) == CATALOG_RECORD_COUNT == 30
+    assert "scrapecreators" in PROVIDER_IDS
+    assert documented_keyless_operations("scrapecreators") == []
+
+    sc_records = [r for r in all_records if r.provider == "scrapecreators"]
+    assert {r.operation for r in sc_records} == {LimitOperation.SEARCH, LimitOperation.FETCH}
+    search_rec = next(r for r in sc_records if r.operation is LimitOperation.SEARCH)
+    fetch_rec = next(r for r in sc_records if r.operation is LimitOperation.FETCH)
+    for rec in sc_records:
+        assert rec.auth_mode is AuthMode.KEYED
+        assert rec.native_unit is UnitKind.CREDIT
+        assert rec.native_pool_id == "scrapecreators:keyed:credit"
+        assert rec.budget is not None
+        assert rec.budget.model is BudgetModel.CREDITS
+        assert rec.budget.free_allowance is None
+        assert rec.budget.allowance_period is None
+        assert rec.conversion_profile.native_usd_per_unit == SCRAPECREATORS_FREELANCE_USD_PER_CREDIT
+
+    tiers = provider_tier_defaults()["scrapecreators:keyed"]
+    assert len(tiers) == 1
+    assert tiers[0].pool_id == "scrapecreators:keyed:credit"
+    assert tiers[0].native_allowance is None and tiers[0].native_remaining is None
+    assert tiers[0].funding_mode is FundingMode.PREPAID
+    assert tiers[0].reset_rule is ResetRule.NEVER
+    assert tiers[0].confidence is Confidence.UNKNOWN
+
+    # Zero vs unknown on shared Search/Fetch prepaid pool
+    unknown_pool = _pool(None, UnitKind.CREDIT, pool_id="scrapecreators:keyed:credit")
+    zero_pool = _pool("0", UnitKind.CREDIT, pool_id="scrapecreators:keyed:credit")
+    funded_pool = _pool("100", UnitKind.CREDIT, pool_id="scrapecreators:keyed:credit")
+    assert crd_state(search_rec, unknown_pool) is CRDState.UNKNOWN
+    assert crd_state(fetch_rec, unknown_pool) is CRDState.UNKNOWN
+    assert crd_state(search_rec, zero_pool) is CRDState.FINITE
+    assert crd_view(search_rec, zero_pool).remaining_crd == Decimal("0")
+    assert shared_pool_funds(funded_pool, sc_records) == Decimal("188")
+
+    # Wire-option and reservation parity across standard, multipliers, and unpriced calls
+    assert request_native_cost(search_rec, SearchRequest(query="python")) == Decimal("1")
+    ads_req = SearchRequest(
+        query="acme",
+        provider_options=SearchProviderOptions(
+            scrapecreators=ScrapeCreatorsSearchOptions(
+                platform="google", resource="company_ads", domain="acme.com", get_ad_details=True
+            )
+        ),
+    )
+    assert request_native_cost(search_rec, ads_req) == Decimal("25")
+    assert request_cost_crd(search_rec, ads_req) == Decimal("47")
+
+    dl_req = FetchRequest(
+        url=AnyHttpUrl("https://www.instagram.com/p/ABC123/"),
+        provider_options=FetchProviderOptions(
+            scrapecreators=ScrapeCreatorsFetchOptions(resource="post", download_media=True)
+        ),
+    )
+    replies_req = FetchRequest(
+        url=AnyHttpUrl("https://www.instagram.com/p/ABC123/"),
+        provider_options=FetchProviderOptions(
+            scrapecreators=ScrapeCreatorsFetchOptions(resource="comments", include_replies=True)
+        ),
+    )
+    aud_req = FetchRequest(
+        url=AnyHttpUrl("https://www.tiktok.com/@creator"),
+        provider_options=FetchProviderOptions(
+            scrapecreators=ScrapeCreatorsFetchOptions(resource="audience")
+        ),
+    )
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="allow_long_transcription"):
+        ScrapeCreatorsFetchOptions(resource="transcript", allow_long_transcription=True)
+    long_ai_opts = ScrapeCreatorsFetchOptions.model_construct(
+        resource="transcript", allow_long_transcription=True
+    )
+    long_ai_req = FetchRequest.model_construct(
+        url=AnyHttpUrl("https://www.instagram.com/p/ABC123/"),
+        provider_options=FetchProviderOptions.model_construct(scrapecreators=long_ai_opts),
+    )
+    assert request_native_cost(fetch_rec, dl_req) == Decimal("10")
+    assert request_native_cost(fetch_rec, replies_req) == Decimal("15")
+    assert request_native_cost(fetch_rec, aud_req) == Decimal("26")
+    assert request_native_cost(fetch_rec, long_ai_req) is None
+    assert request_cost_crd(fetch_rec, long_ai_req) is None
+
+    # Combined unpriced multipliers rejected explicitly
+    base_route = ROUTE_BY_ID["instagram.post"]
+    combo_route = ScrapeCreatorsRouteDescriptor(
+        **{
+            **base_route.__dict__,
+            "pricing": PricingSpec(
+                base_credits=1,
+                multipliers=(
+                    OptionMultiplier("download_media", 10),
+                    OptionMultiplier("include_replies", 15),
+                ),
+            ),
+        }
+    )
+    with pytest.raises(ValueError, match="unpriced"):
+        estimate_route_max_credits(combo_route, {"download_media": True, "include_replies": True})
+
+    # Pack profiles: default Freelance, Business, explicit Enterprise, unpriced Enterprise
+    biz = scrapecreators_price_profile("business")
+    assert biz.native_usd_per_unit == SCRAPECREATORS_BUSINESS_USD_PER_CREDIT
+    assert native_to_crd(funded_pool, biz) == Decimal("99.4")
+    ent = scrapecreators_price_profile("enterprise", enterprise_usd_per_credit="0.0005")
+    assert native_to_crd(funded_pool, ent) == Decimal("50")
+    ent_unpriced = scrapecreators_price_profile("enterprise")
+    assert ent_unpriced.native_usd_per_unit is None
+    assert native_to_crd(funded_pool, ent_unpriced) is None
+    with pytest.raises(ValueError):
+        scrapecreators_price_profile("freelance", enterprise_usd_per_credit="0.0005")
+    for bad_rate in (True, 0.0005, 0, "-0.001", "NaN"):
+        with pytest.raises(ValueError):
+            scrapecreators_price_profile("enterprise", enterprise_usd_per_credit=bad_rate)  # type: ignore[arg-type]

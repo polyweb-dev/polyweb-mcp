@@ -148,6 +148,8 @@ FlightWriteAndFinish(p) ==
 
 \* Waiting caller observes successful flight completion.
 \* Only followers receiving a cacheable response stamp cached=TRUE.
+\* Vendor cache hits rejected by local quality/origin gates are upstream_uncacheable.
+\* Projects abstract compatible partitions, including Fetch freshness and TTL.
 CallerObserveSuccess(c) ==
     LET p == project[c] IN
     /\ callerPhase[c] = "waiting_flight"

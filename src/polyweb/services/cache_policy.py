@@ -27,6 +27,7 @@ from polyweb.models.cache import (
     EffectiveCachePolicy,
 )
 from polyweb.models.contracts import FetchRequest, RoutingPreference, SearchRequest
+from polyweb.services import scrapecreators_cache as sc
 from polyweb.services.aggregation import canonicalize_url
 
 type _ParallelOpts = po.ParallelSearchOptions | po.ParallelFetchOptions | None
@@ -51,7 +52,8 @@ _SEARCH_STRIP_PATHS: Final = _split_paths(
 )
 _FETCH_STRIP_PATHS: Final = _split_paths(
     "firecrawl.max_age firecrawl.min_age you.max_age tinyfish.ttl tinyfish.if_none_match "
-    f"tinyfish.if_modified_since exa.max_age_hours keenable.live {_PARALLEL_PATHS}"
+    "tinyfish.if_modified_since exa.max_age_hours keenable.live scrapecreators.cache_max_age "
+    f"{_PARALLEL_PATHS}"
 )
 
 
@@ -97,8 +99,10 @@ def canonicalize_cache_url(url: str | AnyHttpUrl) -> str:
         return raw
 
 
-def canonical_fetch_url(request: FetchRequest) -> str:
-    """Return canonical URL for L3 caching using shared aggregation logic."""
+def canonical_fetch_url(request: FetchRequest, *, provider_key: str = "") -> str:
+    """Return canonical URL for L3 caching, normalizing ScrapeCreators platform aliases."""
+    if sc.request_uses_scrapecreators(request, provider_key=provider_key):
+        return sc.canonicalize_scrapecreators_fetch_url(str(request.url))
     return canonicalize_cache_url(request.url)
 
 
@@ -159,18 +163,23 @@ def _routing_fields(
 def search_context_hash(request: SearchRequest, *, provider_key: str) -> str:
     """Unified canonical hash of search filters, shape, and routing (excludes limit/bypass)."""
     is_fanout = request.fanout or request.routing.mode.value == "fanout"
-    return _hash_payload(
-        {
-            **_routing_fields(request.routing, provider_key, fanout=is_fanout),
-            "mode": request.mode,
-            "extra_bundles": request.extra_bundles,
-            "language": request.language.lower() if request.language else None,
-            "country_code": request.country_code.upper() if request.country_code else None,
-            "domains": sorted({d.strip().lower() for d in request.domains if d.strip()}),
-            "fanout": is_fanout,
-            "provider_options": _strip_option_paths(request.provider_options, _SEARCH_STRIP_PATHS),
-        }
-    )
+    provider_opts = _strip_option_paths(request.provider_options, _SEARCH_STRIP_PATHS)
+    payload: dict[str, Any] = {
+        **_routing_fields(request.routing, provider_key, fanout=is_fanout),
+        "mode": request.mode,
+        "extra_bundles": request.extra_bundles,
+        "language": request.language.lower() if request.language else None,
+        "country_code": request.country_code.upper() if request.country_code else None,
+        "domains": sorted({d.strip().lower() for d in request.domains if d.strip()}),
+        "fanout": is_fanout,
+        "provider_options": provider_opts,
+    }
+    if sc.request_uses_scrapecreators(request, provider_key=provider_key):
+        norm_opts, route_id = sc.normalize_scrapecreators_profile_options(provider_opts, request)
+        payload["provider_options"] = norm_opts
+        if route_id is not None:
+            payload["scrapecreators_route"] = route_id
+    return _hash_payload(payload)
 
 
 def exact_search_key(*, scope: str, normalized_query: str, context_hash: str) -> str:
@@ -180,15 +189,20 @@ def exact_search_key(*, scope: str, normalized_query: str, context_hash: str) ->
 
 def fetch_extraction_profile_hash(request: FetchRequest, *, provider_key: str) -> str:
     """Canonical hash of fetch extraction & routing options (excludes max_chars/bypass)."""
-    return _hash_payload(
-        {
-            **_routing_fields(request.routing, provider_key),
-            "json_extract": request.json_extract,
-            "enhanced": request.enhanced,
-            "pdf_pages": request.pdf_pages,
-            "provider_options": _strip_option_paths(request.provider_options, _FETCH_STRIP_PATHS),
-        }
-    )
+    provider_opts = _strip_option_paths(request.provider_options, _FETCH_STRIP_PATHS)
+    payload: dict[str, Any] = {
+        **_routing_fields(request.routing, provider_key),
+        "json_extract": request.json_extract,
+        "enhanced": request.enhanced,
+        "pdf_pages": request.pdf_pages,
+        "provider_options": provider_opts,
+    }
+    if sc.request_uses_scrapecreators(request, provider_key=provider_key):
+        norm_opts, route_id = sc.normalize_scrapecreators_profile_options(provider_opts, request)
+        payload["provider_options"] = norm_opts
+        if route_id is not None:
+            payload["scrapecreators_route"] = route_id
+    return _hash_payload(payload)
 
 
 def document_fetch_key(*, scope: str, canonical_url: str, extraction_profile_hash: str) -> str:
@@ -279,10 +293,17 @@ def _search_read_bypass_reason(opts: po.SearchProviderOptions | None) -> str | N
     return "caller:disable_cache_fallback" if _parallel_disables_cache(opts.parallel) else None
 
 
-def _fetch_hard_bypass_reason(request: FetchRequest, policy: EffectiveCachePolicy) -> str | None:
+def _fetch_hard_bypass_reason(
+    request: FetchRequest, policy: EffectiveCachePolicy, *, provider_key: str = ""
+) -> str | None:
     if not policy.cache_enabled:
         return "cache_disabled"
     if policy.fetch_cache_ttl_seconds <= 0:
+        return "ttl_zero"
+    if (
+        sc.request_uses_scrapecreators(request, provider_key=provider_key)
+        and policy.scrapecreators_fetch_cache_ttl_seconds <= 0
+    ):
         return "ttl_zero"
     if _request_is_zdr(request):
         return "compliance:zdr"
@@ -305,6 +326,7 @@ def _fetch_caller_max_age(opts: po.FetchProviderOptions | None) -> int | None:
         opts.tinyfish.ttl if opts.tinyfish is not None else None,
         _exa_max_age(opts.exa),
         fp.max_age_seconds if fp is not None else None,
+        sc.scrapecreators_cache_max_age_seconds(opts.scrapecreators),
     )
 
 
@@ -368,8 +390,11 @@ def _finalize_decision(
     )
 
 
-def _disables_semantic_lookup(opts: po.SearchProviderOptions | None) -> bool:
-    """SEC-05: disable L2 semantic matching for paginated or geo-targeted Serper queries."""
+def _disables_semantic_lookup(request: SearchRequest, *, provider_key: str = "") -> bool:
+    """SEC-05: disable L2 semantic matching for paginated, geo, or resource-specific queries."""
+    if sc.scrapecreators_disables_semantic_lookup(request, provider_key=provider_key):
+        return True
+    opts = request.provider_options
     serper = opts.serper if opts is not None else None
     if serper is None:
         return False
@@ -386,6 +411,7 @@ def evaluate_search_policy(
     account_id: UUID,
     project_id: UUID,
     classification: ClassificationResult | None = None,
+    provider_key: str = "",
 ) -> CachePolicyDecision:
     """Evaluate cache mode, compliance, scoping, and bypasses for a SearchRequest."""
     if request.cache_mode is CacheMode.LIVE:
@@ -395,36 +421,50 @@ def evaluate_search_policy(
     cls, opts = classification, request.provider_options
     cat = cls.category if cls is not None else CacheVolatilityTier.SEMI_STATIC
     ttl = max(0, cls.recommended_ttl_seconds) if cls is not None else policy.cache_ttl_seconds
+    uses_sc = sc.request_uses_scrapecreators(request, provider_key=provider_key)
+    if uses_sc:
+        ttl = min(ttl, sc.SCRAPECREATORS_SEARCH_MAX_TTL_SECONDS)
+    effective_scope = CacheScope.PROJECT if uses_sc else policy.cache_scope
     return _finalize_decision(
         request.cache_mode,
         _search_read_bypass_reason(opts),
-        (policy.cache_scope, account_id, project_id),
+        (effective_scope, account_id, project_id),
         ttl,
         _search_caller_max_age(opts),
         can_write=ttl > 0 and (cls is None or cls.cacheable),
         allow_semantic=(
             policy.cache_semantic_enabled
             and cat is not CacheVolatilityTier.REALTIME
-            and not _disables_semantic_lookup(opts)
+            and not _disables_semantic_lookup(request, provider_key=provider_key)
         ),
         category=cat,
     )
 
 
 def evaluate_fetch_policy(
-    request: FetchRequest, *, policy: EffectiveCachePolicy, account_id: UUID, project_id: UUID
+    request: FetchRequest,
+    *,
+    policy: EffectiveCachePolicy,
+    account_id: UUID,
+    project_id: UUID,
+    provider_key: str = "",
 ) -> CachePolicyDecision:
     """Evaluate cache mode, compliance, scoping, max-age, and bypasses for a FetchRequest."""
     if request.cache_mode is CacheMode.LIVE:
         return _bypass_decision(CacheMode.LIVE, "cache_mode_live")
-    if hard := _fetch_hard_bypass_reason(request, policy):
+    if hard := _fetch_hard_bypass_reason(request, policy, provider_key=provider_key):
         return _bypass_decision(request.cache_mode, hard)
     opts = request.provider_options
+    uses_sc = sc.request_uses_scrapecreators(request, provider_key=provider_key)
+    effective_scope = CacheScope.PROJECT if uses_sc else policy.cache_scope
+    effective_ttl = (
+        policy.scrapecreators_fetch_cache_ttl_seconds if uses_sc else policy.fetch_cache_ttl_seconds
+    )
     return _finalize_decision(
         request.cache_mode,
         _fetch_read_bypass_reason(opts),
-        (policy.cache_scope, account_id, project_id),
-        policy.fetch_cache_ttl_seconds,
+        (effective_scope, account_id, project_id),
+        effective_ttl,
         _fetch_caller_max_age(opts),
     )
 

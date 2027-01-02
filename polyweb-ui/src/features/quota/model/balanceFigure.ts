@@ -106,13 +106,21 @@ export function shownBalance(balance: ProviderBalance): { figure: BalanceFigure 
   return "figure" in balance ? { figure: balance.figure, status: null } : { figure: null, status: balance.status }
 }
 
+function isViewStale(view: ProviderCardView): boolean {
+  return (
+    view.nativeDisplay?.credits?.stale === true ||
+    view.auth.aggregate_pool?.stale === true ||
+    view.auth.detail?.stale === true
+  )
+}
+
 /** The provider notes of the retired card footer, in its order, for the hover text. */
 export function providerNotes(view: ProviderCardView): string[] {
   const credits = view.nativeDisplay?.credits
   return [
     view.amountNote,
     credits?.paygo === true ? "Free credits are used up, so further use is billed as you go" : null,
-    credits?.stale === true ? "The last provider reading is out of date" : null,
+    isViewStale(view) ? "The last provider reading is out of date" : null,
     credits?.localCap == null ? null : "Budget limit " + formatCostTotal(credits.localCap),
   ].filter((note): note is string => note !== null)
 }
@@ -125,6 +133,7 @@ export function keyNotes(remaining: string | null, allowance: string | null): st
 /** The quiet state of a row without a balance, instead of a bare dash. */
 export function emptyBalanceText(providerId: string, key: KeyBalance | null, keyless: boolean, free: boolean): string {
   if (key === null ? keyless : key.authMode === "keyless") return free ? FREE_TIER : "Rate-limited"
+  if (providerId === "scrapecreators") return "Not synced"
   const manual = MANUAL_ENTRY_PROVIDERS.includes(providerId)
   if (key !== null && manual) return "Not set"
   if (free) return FREE_TIER

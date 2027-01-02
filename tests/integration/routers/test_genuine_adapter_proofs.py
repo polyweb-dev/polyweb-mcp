@@ -31,6 +31,7 @@ from polyweb.adapters.exa import ExaAdapter
 from polyweb.adapters.firecrawl import FirecrawlAdapter
 from polyweb.adapters.keenable import KeenableAdapter
 from polyweb.adapters.parallel import ParallelAdapter
+from polyweb.adapters.scrapecreators import ScrapeCreatorsAdapter
 from polyweb.adapters.serper import SerperAdapter
 from polyweb.adapters.tavily import TavilyAdapter
 from polyweb.adapters.tinyfish import TinyfishAdapter
@@ -84,6 +85,7 @@ _GENUINE_ADAPTERS = {
     ProviderName.FIRECRAWL: FirecrawlAdapter,
     ProviderName.KEENABLE: KeenableAdapter,
     ProviderName.PARALLEL: ParallelAdapter,
+    ProviderName.SCRAPECREATORS: ScrapeCreatorsAdapter,
     ProviderName.SERPER: SerperAdapter,
     ProviderName.TAVILY: TavilyAdapter,
     ProviderName.TINYFISH: TinyfishAdapter,
@@ -97,6 +99,7 @@ _HOST_FRAG = {
     ProviderName.FIRECRAWL: "firecrawl",
     ProviderName.KEENABLE: "keenable",
     ProviderName.PARALLEL: "api.parallel.ai",
+    ProviderName.SCRAPECREATORS: "api.scrapecreators.com",
     ProviderName.SERPER: "serper",
     ProviderName.TAVILY: "tavily",
     ProviderName.TINYFISH: "tinyfish",
@@ -110,6 +113,7 @@ _AUTH_HEADER = {
     ProviderName.FIRECRAWL: "authorization",
     ProviderName.KEENABLE: "x-api-key",
     ProviderName.PARALLEL: "x-api-key",
+    ProviderName.SCRAPECREATORS: "x-api-key",
     ProviderName.SERPER: "x-api-key",
     ProviderName.TAVILY: "authorization",
     ProviderName.TINYFISH: "x-api-key",
@@ -229,6 +233,21 @@ class _VendorWire:
                     ],
                     "total_results": 1,
                     "page": 0,
+                }
+            )
+        if host == "api.scrapecreators.com" and path == "/v1/google/search":
+            return _json(
+                {
+                    "success": True,
+                    "credits_charged": 1,
+                    "credits_remaining": 100,
+                    "results": [
+                        {
+                            "title": "ScrapeCreators proof result",
+                            "url": "https://example.com/scrapecreators",
+                            "description": "scrapecreators snippet",
+                        }
+                    ],
                 }
             )
         if host == "google.serper.dev" and path == "/search":
@@ -364,6 +383,22 @@ async def test_put_then_on_demand_test_constructs_genuine_adapter(
         put = _create_bound_provider(client, pid, provider.value, sentinel, headers)
         assert put.status_code == 201
         assert_no_sentinels(put.text, (sentinel,), "credential creation")
+        if provider is ProviderName.SCRAPECREATORS:
+            disabled = client.post(
+                "/search",
+                headers=headers,
+                json={
+                    "project_id": pid,
+                    "query": "disabled guard proof",
+                    "routing": {"mode": "require", "providers": [provider.value]},
+                },
+            )
+            assert disabled.status_code == 503, disabled.text
+            assert _vendor_calls(wire, provider) == []
+            enable = client.patch(
+                "/api/v1/providers/scrapecreators", json={"enabled": True}, headers=headers
+            )
+            assert enable.status_code == 200, enable.text
         probe = client.post(
             "/search",
             headers=headers,
@@ -436,6 +471,11 @@ async def test_restart_routes_search_through_encrypted_key(
             put = _create_bound_provider(client, pid, provider.value, sentinel, headers)
             assert put.status_code == 201
             assert_no_sentinels(put.text, (sentinel,), "credential creation")
+            if provider is ProviderName.SCRAPECREATORS:
+                enable = client.patch(
+                    "/api/v1/providers/scrapecreators", json={"enabled": True}, headers=headers
+                )
+                assert enable.status_code == 200, enable.text
             if provider is not ProviderName.KEENABLE:
                 # Isolate the proof: keyless Keenable would otherwise shadow routing.
                 disable = client.patch(
@@ -505,6 +545,11 @@ async def test_env_key_is_ignored_vault_key_reaches_wire(
         put = _create_bound_provider(client, pid, provider.value, vault_sentinel, headers)
         assert put.status_code == 201
         assert_no_sentinels(put.text, (vault_sentinel, env_decoy), "credential creation")
+        if provider is ProviderName.SCRAPECREATORS:
+            enable = client.patch(
+                "/api/v1/providers/scrapecreators", json={"enabled": True}, headers=headers
+            )
+            assert enable.status_code == 200, enable.text
         if provider is not ProviderName.KEENABLE:
             # Isolate the proof: keyless Keenable would otherwise shadow routing.
             disable = client.patch(

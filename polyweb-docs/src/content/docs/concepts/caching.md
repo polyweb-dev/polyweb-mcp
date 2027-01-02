@@ -69,7 +69,8 @@ Polyweb also automatically bypasses caching for privacy-sensitive and stateful r
 
 - **Hard bypass (no read or write)**: `zero_data_retention: true`, Firecrawl `enterprise: ["zdr"]`, Exa `compliance: "hipaa"`, queries or URLs flagged for sensitive tokens/PII, stateful fetches (`headers`, `actions`, `profile`), `store_in_cache: false`, and You.com `extraction.source: "fetch"`.
 - **Read bypass (fresh fetch)**: `brave.no_cache`, `max_age: 0`, `keenable.live`, `parallel.disable_cache_fallback`, and `tinyfish.if_modified_since`.
-- **Semantic guard**: Paginated or geo-targeted Serper queries bypass semantic matching to avoid serving the wrong page or region.
+- **Semantic guard**: Paginated or geo-targeted Serper and ScrapeCreators queries, as well as non-Google or filtered ScrapeCreators searches, bypass semantic matching to avoid serving the wrong page, platform, or region.
+- **ScrapeCreators dual-tier caching & project scope**: ScrapeCreators cache entries are always project-scoped (`project:<account_id>:<project_id>`) and redact raw query/URL previews. On the 34 enabled cacheable Fetch routes, Polyweb maps `min(effective_ttl, caller_max_age)` to the largest safe `cache_max_age` bucket (`1d`, `3d`, `7d`, `14d`, `30d`) only when `cache_mode="auto"`, `download_media=false`, and a project admin enables `scrapecreators_upstream_cache_enabled`. Confirmed 0-credit upstream hits (`cached: true`, `credits_charged: 0`) stamp `tier="upstream"`, refund 100% of reserved credits/micros, and anchor local expiry to `cached_at`. `cache_mode="cached"` stays strictly local and never calls ScrapeCreators upstream. See the [ScrapeCreators guide](/providers/scrapecreators/#dual-tier-caching-and-upstream-freshness-buckets).
 
 ## Project-level overrides
 
@@ -87,7 +88,7 @@ Polyweb keeps an in-memory, project-scoped LRU + TTL replay buffer for recent `s
 - **REST**: `GET /results/{request_id}?view=full|summary` (default `view=full`, returns `Cache-Control: no-store`).
 - **MCP**: [`get_result`](/mcp/get-result-tool/) (`request_id`, default `view="summary"` so agents can inspect a compact overview before pulling full text).
 
-Replay uses `usage.request_id` (or the `X-Request-Id` / `X-Trace-Id` response header), never calls an upstream provider, and never bills. Zero-data-retention calls and projects with `metadata_only` trace policy are excluded from replay storage.
+Replay uses `usage.request_id` (or the `X-Request-Id` / `X-Trace-Id` response header), never calls an upstream provider, and never bills. Zero-data-retention calls, projects with `metadata_only` trace policy, and all ScrapeCreators requests (which enforce capture-time metadata-only privacy) are excluded from replay storage.
 
 ## Next steps
 

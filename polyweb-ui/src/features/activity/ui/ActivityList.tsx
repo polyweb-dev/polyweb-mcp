@@ -130,13 +130,27 @@ function providerCell(options: TraceRowOptions, isCached: boolean): ReactNode {
 
 function statusCell(summary: TraceSummary): ReactNode {
   const display = summary.error && summary.error.type !== "cache_only_miss" ? formatTraceErrorDisplay(summary.error) : null
-  if (display === null) return <TraceStatusPill outcome={summary.outcome} />
+  const retries = summary.retryCount ?? 0
+  if (display === null) {
+    if (retries === 0) return <TraceStatusPill outcome={summary.outcome} />
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        <TraceStatusPill outcome={summary.outcome} />
+        <span className="text-[11px] text-[var(--muted)] tnum">
+          {retries} {retries === 1 ? "retry" : "retries"}
+        </span>
+      </span>
+    )
+  }
   // The message is truncated on screen, so the tooltip carries it in
   // full, with the hint after it rather than in place of it.
   const title = display.hint === null ? display.message : `${display.message} — ${display.hint}`
   return (
     <span className="flex min-w-0 max-w-[180px] flex-col leading-4 xl:max-w-[310px]">
-      <TraceStatusPill outcome={summary.outcome} />
+      <span className="inline-flex items-center gap-1.5">
+        <TraceStatusPill outcome={summary.outcome} />
+        {retries > 0 && <span className="text-[11px] text-[var(--muted)] tnum">{retries} {retries === 1 ? "retry" : "retries"}</span>}
+      </span>
       <span title={title} className="truncate text-[11px] text-[color-mix(in_srgb,var(--status-danger)_78%,var(--text))]">
         {display.message}
       </span>
@@ -145,7 +159,12 @@ function statusCell(summary: TraceSummary): ReactNode {
 }
 
 function chargeCell(summary: TraceSummary): ReactNode {
-  const b = formatTraceBilling(summary.billed, summary.costUsd, summary.outcome)
+  const b = formatTraceBilling(summary.billed, summary.costUsd, summary.outcome, {
+    nativeUnits: summary.nativeUnits,
+    unitKind: summary.unitKind,
+    costEstimated: summary.costEstimated,
+    pendingMetering: summary.pendingMetering,
+  })
   if (b.srLabel !== null) {
     return (
       <span title={b.tooltip} className="whitespace-nowrap text-[var(--text)]">
@@ -153,12 +172,17 @@ function chargeCell(summary: TraceSummary): ReactNode {
       </span>
     )
   }
+  const primaryTone = summary.pendingMetering
+    ? "text-[var(--status-warning)]"
+    : b.muted
+      ? "text-[var(--muted)]"
+      : "text-[var(--text-strong)]"
   if (b.secondary === null) {
-    return <span title={b.tooltip} className={cn("whitespace-nowrap", b.muted ? "text-[var(--muted)]" : "text-[var(--text-strong)]")}>{b.primary}</span>
+    return <span title={b.tooltip} className={cn("whitespace-nowrap", primaryTone)}>{b.primary}</span>
   }
   return (
     <span title={b.tooltip} className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
-      <span className="text-[var(--text-strong)]">{b.primary}</span>{" "}
+      <span className={primaryTone}>{b.primary}</span>{" "}
       <span className="text-[11px] text-[var(--text)]">{b.secondary}</span>
     </span>
   )

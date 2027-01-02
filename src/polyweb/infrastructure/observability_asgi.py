@@ -41,6 +41,7 @@ from polyweb.infrastructure.observability import (
     OtelObservability,
     SpanHandle,
     SpanKindName,
+    _payload_capture_allowed,
     use_observability,
 )
 from polyweb.models.observability import (
@@ -65,6 +66,7 @@ REQUEST_ID_HEADER: str = "x-request-id"
 PARENT_SPAN_HEADER: str = "x-polyweb-parent-span-id"
 FORWARD_SIGNATURE_HEADER: str = "x-polyweb-forward-signature"
 FORWARD_TIMESTAMP_HEADER: str = "x-polyweb-forwarded-at"
+METADATA_ONLY_HEADER: str = "x-polyweb-trace-metadata-only"
 INGRESS_MONOTONIC_STATE_KEY: str = "polyweb_ingress_monotonic"
 #: Bounded wait: observability must never hold a user response hostage.
 FLUSH_TIMEOUT_MILLIS: int = 500
@@ -138,9 +140,12 @@ class IngressDeadlineMiddleware:
 class _ResponseRecorder:
     """Owns the root/response spans of one traced request across ``send`` calls."""
 
-    def __init__(self, runtime: ObservabilityRuntime, root: SpanHandle) -> None:
+    def __init__(
+        self, runtime: ObservabilityRuntime, root: SpanHandle, *, forwarded: bool = False
+    ) -> None:
         self._runtime = runtime
         self._root = root
+        self._forwarded = forwarded
         self._stack: ExitStack | None = None
         self._finished = False
 
@@ -178,10 +183,17 @@ class _ResponseRecorder:
         headers = [
             (name, value)
             for name, value in message.get("headers") or []
-            if name.lower() not in (TRACE_HEADER.encode("ascii"), REQUEST_ID_HEADER.encode("ascii"))
+            if name.lower()
+            not in (
+                TRACE_HEADER.encode("ascii"),
+                REQUEST_ID_HEADER.encode("ascii"),
+                METADATA_ONLY_HEADER.encode("ascii"),
+            )
         ]
         eid = trace_id.encode("ascii")
         headers.extend((h.encode("ascii"), eid) for h in (TRACE_HEADER, REQUEST_ID_HEADER))
+        if self._forwarded and not _payload_capture_allowed():
+            headers.append((METADATA_ONLY_HEADER.encode("ascii"), b"1"))
         message["headers"] = headers
 
     async def _finish_response(self) -> None:
@@ -329,7 +341,7 @@ class ProviderTraceMiddleware:
                     trace_id=trace_id,
                     parent_span_id=parent_span_id,
                 ) as root:
-                    recorder = _ResponseRecorder(runtime, root)
+                    recorder = _ResponseRecorder(runtime, root, forwarded=trace_id is not None)
                     await self.app(scope, receive, recorder.wrap(send))
             finally:
                 if recorder is not None:
@@ -451,6 +463,7 @@ __all__ = [
     "FORWARD_SIGNATURE_HEADER",
     "FORWARD_TIMESTAMP_HEADER",
     "INGRESS_MONOTONIC_STATE_KEY",
+    "METADATA_ONLY_HEADER",
     "PARENT_SPAN_HEADER",
     "REQUEST_ID_HEADER",
     "TRACE_HEADER",

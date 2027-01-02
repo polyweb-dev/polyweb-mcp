@@ -38,6 +38,13 @@ def _is_loopback_host(host: str | None) -> bool:
 #: Minimum secret material accepted for the access-token signing key.
 AUTH_JWT_SECRET_MIN_BYTES = 32
 
+#: Default MCP forwarding timeout (unchanged for non-ScrapeCreators providers).
+DEFAULT_EXECUTION_FORWARD_TIMEOUT_SECONDS: Final[float] = 30.0
+
+#: ScrapeCreators provider-wide authority concurrency defaults and ceiling (vendor soft limit 500).
+SCRAPECREATORS_DEFAULT_MAX_CONCURRENCY: Final[int] = 16
+SCRAPECREATORS_MAX_CONCURRENCY_CEILING: Final[int] = 499
+
 
 def _parse_browser_origins(value: Any) -> list[str]:
     """Normalize the browser origin allowlist, or reject an invalid entry.
@@ -253,7 +260,9 @@ class Settings(BaseSettings):
     # closed unless ``execution_mcp_standalone`` explicitly opts into the
     # exclusive single-runtime (local authority) deployment.
     execution_authority_url: str | None = None
-    execution_forward_timeout_seconds: float = Field(default=30.0, gt=0)
+    execution_forward_timeout_seconds: float = Field(
+        default=DEFAULT_EXECUTION_FORWARD_TIMEOUT_SECONDS, gt=0
+    )
     execution_request_timeout_seconds: float = Field(default=300.0, gt=0)
     execution_mcp_standalone: bool = False
     execution_queue_max_wait_ms: int = Field(default=5000, ge=0)
@@ -261,6 +270,11 @@ class Settings(BaseSettings):
     execution_queue_max_bytes: int = Field(default=1_000_000, ge=0)
     execution_queue_max_concurrency: int = Field(default=100, ge=1)
     execution_project_max_concurrency: int = Field(default=100, ge=1)
+    scrapecreators_max_concurrency: int = Field(
+        default=SCRAPECREATORS_DEFAULT_MAX_CONCURRENCY,
+        ge=1,
+        le=SCRAPECREATORS_MAX_CONCURRENCY_CEILING,
+    )
     execution_authority_lease_seconds: float = Field(default=30.0, gt=0)
     execution_authority_recovery_seconds: float = Field(default=5.0, ge=0)
 

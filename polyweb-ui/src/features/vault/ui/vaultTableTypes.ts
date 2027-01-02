@@ -1,7 +1,7 @@
 import type { VaultProject } from "@/domains/vault"
 export type { VaultRow } from "../model/vaultRow"
 
-export type KeyAction = "create" | "rotate" | "settings" | "delete" | "connect" | "disconnect" | "balance"
+export type KeyAction = "create" | "rotate" | "settings" | "team" | "delete" | "connect" | "disconnect" | "balance"
 export type PoolAction = "edit" | "copy" | "assign" | "unassign" | "delete"
 
 /** Neutral label shown when a pool references a project the caller cannot view. */

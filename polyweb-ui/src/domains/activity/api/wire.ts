@@ -51,8 +51,14 @@ export interface BackendTraceSummary extends BackendTraceCacheFields {
   error: BackendTraceError | null
   billed?: boolean | null
   cost_usd?: string | number | null
+  native_units?: string | number | null
+  unit_kind?: string | null
+  cost_estimated?: boolean | null
+  retry_count?: number | null
+  pending_metering?: boolean | null
   routing?: BackendTraceRouting | null
   provider_options?: Record<string, unknown> | null
+  cache_origin?: string | null
   cache_ttl_remaining_seconds?: number | null
   cache_savings_usd?: string | number | null
   cache_saved_cost_usd?: string | number | null

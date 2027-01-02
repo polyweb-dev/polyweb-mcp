@@ -589,6 +589,7 @@ class ProviderLimitsService:
             base_daily_pool_id=base_daily_id,
             rate_windows=windows,
             evaluate=evaluate,
+            credential_generation=resolved.credential_generation,
         )
 
     def _evaluate_native_snapshot(
@@ -715,7 +716,7 @@ class ProviderLimitsService:
             return (_FUNDS_DENIED, ["unavailable"])
         cost = view.request_cost_crd
         if cost is None:
-            return (_FUNDS_UNPRICED, ["price_unknown"])
+            return _native_only_funds_decision(record, request, active_for_view, view)
         spendable = view.spendable_crd
         if spendable is None:
             if view.local_remaining_crd is not None and view.local_remaining_crd == 0:
@@ -787,6 +788,22 @@ class ProviderLimitsService:
             None,
         )
 
+    def pricing_profile(
+        self, provider: str, operation: LimitOperation, auth_mode: AuthMode = AuthMode.KEYED
+    ) -> CRDPriceProfile | None:
+        """Return the live catalog conversion profile for one supported rail, if any."""
+        return next(
+            (
+                record.conversion_profile
+                for record in self._records
+                if record.provider == provider
+                and record.operation is operation
+                and record.auth_mode is auth_mode
+                and record.supported
+            ),
+            None,
+        )
+
     async def record_uncertain(
         self, admission: LimitAdmission, *, reason: str, upstream_complete: bool = False
     ) -> None:
@@ -832,6 +849,7 @@ class ProviderLimitsService:
         response: SearchResponse | FetchResponse,
         *,
         request: SearchRequest | FetchRequest | None = None,
+        observed_remaining: Decimal | None = None,
     ) -> LimitDebit:
         """Compute the exact :class:`LimitDebit` of one completed successful attempt."""
 
@@ -853,6 +871,15 @@ class ProviderLimitsService:
             if native_units is None:
                 native_units = request_native_cost(record, request)
             crd_debit = _debit_crd(record, native_units)
+        obs_rem = observed_remaining
+        if (
+            obs_rem is None
+            and admission.provider == "scrapecreators"
+            and isinstance(response, SearchResponse)
+            and response.quota_snapshot is not None
+            and response.quota_snapshot.unit_kind is UnitKind.CREDIT
+        ):
+            obs_rem = response.quota_snapshot.remaining
         return LimitDebit(
             attempt_id=admission.attempt_id,
             provider=admission.provider,
@@ -868,6 +895,8 @@ class ProviderLimitsService:
                 daily_tier.native_unit if daily and daily_tier is not None else record.native_unit
             ),
             reason="local_success",
+            observed_remaining=obs_rem,
+            sync_generation=admission.sync_generation,
         )
 
     async def record_success(
@@ -876,6 +905,7 @@ class ProviderLimitsService:
         response: SearchResponse | FetchResponse,
         *,
         request: SearchRequest | FetchRequest | None = None,
+        observed_remaining: Decimal | None = None,
     ) -> None:
         """Finalize one successful attempt with its actual native and CRD debit.
 
@@ -885,7 +915,12 @@ class ProviderLimitsService:
         debit.
         """
 
-        debit = self.build_success_debit(admission, response, request=request)
+        debit = self.build_success_debit(
+            admission,
+            response,
+            request=request,
+            observed_remaining=observed_remaining,
+        )
         if self._repository is None:
             return
         await self._repository.finalize(debit)
@@ -897,6 +932,7 @@ class ProviderLimitsService:
         *,
         charged_native: Decimal | None = None,
         charged_document: bool = False,
+        observed_remaining: Decimal | None = None,
     ) -> None:
         """Finalize one failed attempt.
 
@@ -948,6 +984,8 @@ class ProviderLimitsService:
                 crd_debit=_debit_crd(record, charged_native),
                 native_unit=record.native_unit,
                 reason="local_failure",
+                observed_remaining=observed_remaining,
+                sync_generation=admission.sync_generation,
             )
         )
 
@@ -1098,6 +1136,7 @@ class ProviderLimitsService:
         *,
         base: str | None,
         scoped: str,
+        credential_generation: int = 0,
     ) -> None:
         if scoped == base or self._repository is None:
             return
@@ -1109,6 +1148,7 @@ class ProviderLimitsService:
                 native_unit=record.native_unit or UnitKind.REQUEST,
                 source="credential_scope",
                 confidence=Confidence.UNKNOWN,
+                credential_generation=credential_generation,
             )
         )
 
@@ -1145,7 +1185,12 @@ class ProviderLimitsService:
         scoped = self._scoped_pool_id(base, record, context)
         if scoped is None or self._repository is None:
             return scoped
-        await self._ensure_scoped_base_pool(record, base=base, scoped=scoped)
+        await self._ensure_scoped_base_pool(
+            record,
+            base=base,
+            scoped=scoped,
+            credential_generation=context.credential_generation if context is not None else 0,
+        )
         daily_id = self._daily_pool_id(record)
         scoped_daily = self._scoped_pool_id(daily_id, record, context) if daily_id else None
         if daily_id is None or scoped_daily is None:
@@ -1232,7 +1277,18 @@ class ProviderLimitsService:
             return (_FUNDS_DENIED, ["unavailable"])
         cost = view.request_cost_crd
         if cost is None:
-            return (_FUNDS_UNPRICED, ["price_unknown"])
+            target_id = pool_id or record.native_pool_id
+            active_pool = (
+                await self._repository.get_pool(target_id, session=session)
+                if self._repository is not None and target_id is not None
+                else None
+            )
+            return _native_only_funds_decision(
+                record,
+                _as_request(context),
+                _effective_active_pool(active_pool, self._clock()),
+                view,
+            )
         spendable = view.spendable_crd
         if spendable is None:
             # An unknown paid balance stays eligible unless an explicit local
@@ -2117,9 +2173,11 @@ def _effective_active_pool(pool: NativePool | None, now: datetime) -> NativePool
 
 def _terminal_402_reset_at(
     provider: str, auth_mode: AuthMode, pool: NativePool, now: datetime, explicit: datetime | None
-) -> datetime:
+) -> datetime | None:
     if explicit is not None and explicit > now:
         return explicit
+    if provider == "scrapecreators":
+        return None
     if pool.reset_at is not None and pool.reset_at > now:
         return pool.reset_at
     if provider == "keenable" and auth_mode is AuthMode.KEYED and pool.reset_at is not None:
@@ -2445,6 +2503,12 @@ def _split_note(record: ProviderLimitRecord) -> str | None:
             "Add-ons such as JSON extraction consume extra native credits and extra "
             "USD of priced use for the same single fetched URL."
         )
+    if record.provider == "scrapecreators":
+        return (
+            "Prepaid credits are shared across Search and Fetch; route multipliers "
+            "(such as download_media, replies, ad details, or audience) reserve up to "
+            "26 credits and settle to vendor-reported credits_charged."
+        )
     return None
 
 
@@ -2565,19 +2629,60 @@ def _debit_crd(record: ProviderLimitRecord, native_units: Decimal | None) -> Dec
     )
 
 
-def _gap_usd(response: SearchResponse | FetchResponse) -> Decimal | None:
-    """Return a finite non-negative USD estimate from ``response.usage_gap``."""
-    gap = response.usage_gap
-    if not isinstance(gap, dict) or (raw := gap.get("units")) is None or isinstance(raw, bool):
-        return None
-    currency = gap.get("currency")
-    if currency is not None and str(currency).upper() != UnitKind.USD.value:
+def _supports_native_only_funds(record: ProviderLimitRecord, view: CRDView) -> bool:
+    return (
+        record.provider == "scrapecreators"
+        and record.native_unit is UnitKind.CREDIT
+        and record.budget is not None
+        and record.budget.priced
+        and record.conversion_profile.native_usd_per_unit is None
+        and view.local_remaining_crd is None
+    )
+
+
+def _native_only_funds_decision(
+    record: ProviderLimitRecord,
+    request: SearchRequest | FetchRequest | None,
+    active_pool: NativePool | None,
+    view: CRDView,
+) -> tuple[str, list[str]]:
+    """Gate ScrapeCreators unpriced Enterprise strictly on authoritative native credits."""
+
+    if not _supports_native_only_funds(record, view):
+        return (_FUNDS_UNPRICED, ["price_unknown"])
+    native_cost = request_native_cost(record, request)
+    if native_cost is None:
+        return (_FUNDS_UNPRICED, ["price_unknown"])
+    remaining = active_pool.remaining if active_pool is not None else None
+    if remaining is not None and remaining < native_cost:
+        return (_FUNDS_DENIED, ["funds_exhausted"])
+    return (_FUNDS_OK, [])
+
+
+def _gap_currency_ok(currency: object, expected_unit: UnitKind) -> bool:
+    if currency is None:
+        return expected_unit is UnitKind.USD
+    return str(currency).upper() == expected_unit.value
+
+
+def _parse_nonneg_decimal(raw: object) -> Decimal | None:
+    if raw is None or isinstance(raw, bool):
         return None
     try:
         units = raw if isinstance(raw, Decimal) else Decimal(str(raw))
     except (ArithmeticError, TypeError, ValueError):
         return None
     return units if units.is_finite() and units >= 0 else None
+
+
+def _gap_native(
+    response: SearchResponse | FetchResponse, expected_unit: UnitKind
+) -> Decimal | None:
+    """Return a finite non-negative native estimate from ``response.usage_gap``."""
+    gap = response.usage_gap
+    if not isinstance(gap, dict) or not _gap_currency_ok(gap.get("currency"), expected_unit):
+        return None
+    return _parse_nonneg_decimal(gap.get("units"))
 
 
 def _reported_native(
@@ -2589,15 +2694,17 @@ def _reported_native(
     adapter reports the actual debit as credits. This narrow compatibility rule
     accepts Keenable keyed credit usage on that request pool. Every other
     provider keeps the exact-unit rule, and the keyless rail stays outside the
-    native funds debit. USD pools also honor an explicit USD estimate carried
-    on ``response.usage_gap`` when ``response.usage`` is absent.
+    native funds debit. USD and Credit pools also honor an explicit matching
+    estimate carried on ``response.usage_gap`` when ``response.usage`` is absent.
     """
 
     usage = response.usage
     if record.native_unit is None:
         return None
     if usage is None:
-        return _gap_usd(response) if record.native_unit is UnitKind.USD else None
+        if record.native_unit in (UnitKind.USD, UnitKind.CREDIT):
+            return _gap_native(response, record.native_unit)
+        return None
     if usage.unit_kind is record.native_unit:
         return usage.units
     if (

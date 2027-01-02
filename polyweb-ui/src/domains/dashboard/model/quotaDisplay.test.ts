@@ -62,3 +62,48 @@ describe("quotaDisplay Tavily Credits", () => {
     expect(display.nativeLabel).toBe("requests")
   })
 })
+
+describe("quotaDisplay ScrapeCreators prepaid states", () => {
+  it("distinguishes unknown, exhausted, available, and stale states cleanly", () => {
+    const unknown = quotaDisplay({
+      remaining: null,
+      limit: null,
+      unitKind: "CREDIT",
+      displayUnit: "credits",
+      confidence: null,
+      resetAt: null,
+      providerId: "scrapecreators",
+    })
+    expect(unknown.state).toBe("unknown")
+    expect(unknown.headline).toBe("Balance not synced")
+    expect(unknown.nativeValue).toBe("Sync to read prepaid credits")
+    expect(unknown.periodLabel).toBe("Account balance")
+
+    const exhausted = quotaDisplay({
+      remaining: "0",
+      limit: null,
+      unitKind: "CREDIT",
+      displayUnit: "credits",
+      confidence: "authoritative",
+      resetAt: null,
+      providerId: "scrapecreators",
+    })
+    expect(exhausted.state).toBe("exhausted")
+    expect(exhausted.headline).toBe("Credits exhausted")
+
+    const stale = quotaDisplay({
+      remaining: "25000",
+      limit: null,
+      unitKind: "CREDIT",
+      displayUnit: "credits",
+      confidence: "authoritative",
+      resetAt: null,
+      providerId: "scrapecreators",
+      stale: true,
+    })
+    expect(stale.state).toBe("available")
+    expect(stale.headline).toBe("Balance available")
+    expect(stale.stale).toBe(true)
+    expect(stale.detail).toMatch(/out of date|stale/i)
+  })
+})

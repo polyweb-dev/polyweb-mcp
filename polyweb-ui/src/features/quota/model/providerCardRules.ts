@@ -38,6 +38,7 @@ const RULES: Readonly<Record<string, Partial<ProviderCardRule>>> = {
   },
   tinyfish: { sharedRateBars: true },
   serper: { sharedRateBars: true, sharedRateTitle: "Search, Fetch", wholeRequests: true },
+  scrapecreators: { sharedRateBars: true, wholeRequests: true, keylessHasNoUsage: true },
   tavily: { keylessHasNoUsage: true, noRateBars: true, rateTier: true },
   firecrawl: { keylessHasNoUsage: true },
   parallel: { keylessHasNoUsage: true },

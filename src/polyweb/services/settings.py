@@ -97,6 +97,7 @@ from polyweb.models.settings import (
     resolve_trace_policy,
     settings_field,
 )
+from polyweb.models.settlement import validate_scrapecreators_execution_controls
 from polyweb.models.users import UserPrincipal
 from polyweb.persistence.bindings import ProjectBindingRepository, StoredBinding
 from polyweb.persistence.credentials import CredentialRepository
@@ -152,6 +153,34 @@ def _copyable(spec: SettingsFieldSpec) -> bool:
     """Return whether a catalog field can ever be copied to another project."""
 
     return spec.policy is not SettingsFieldPolicy.SYSTEM_ONLY
+
+
+def _validate_effective_scrapecreators_controls(
+    system: SystemSettingsDocument, project: ProjectSettingsDocument
+) -> None:
+    """Validate merged effective ScrapeCreators cost controls before committing overrides."""
+
+    eff_max = (
+        project.execution.scrapecreators_max_credits_per_call
+        if project.execution.scrapecreators_max_credits_per_call is not None
+        else system.execution.scrapecreators_max_credits_per_call
+    )
+    eff_multi = (
+        project.execution.scrapecreators_multi_credit_enabled
+        if project.execution.scrapecreators_multi_credit_enabled is not None
+        else system.execution.scrapecreators_multi_credit_enabled
+    )
+    eff_paid = (
+        project.execution.scrapecreators_paid_transcript_enabled
+        if project.execution.scrapecreators_paid_transcript_enabled is not None
+        else system.execution.scrapecreators_paid_transcript_enabled
+    )
+    try:
+        validate_scrapecreators_execution_controls(
+            eff_max, eff_multi, eff_paid, require_complete=True
+        )
+    except ValueError as error:
+        raise SettingsValidationError(str(error)) from error
 
 
 def _override_document(document: ProjectSettingsDocument) -> dict[str, Any]:
@@ -1073,6 +1102,8 @@ class SettingsService:
 
             current_document = _project_document(current_stored)
             next_document = self._apply_project_update(current_document, update)
+            system, system_revision = await self._load_system(session)
+            _validate_effective_scrapecreators_controls(system, next_document)
             applied = await store.compare_and_set(
                 schema_version=SETTINGS_SCHEMA_VERSION,
                 overrides=_override_document(next_document),
@@ -1081,7 +1112,6 @@ class SettingsService:
             if not applied:
                 raise SettingsRevisionConflict()
 
-            system, system_revision = await self._load_system(session)
             next_revision = current_revision + 1
             await record_project_event(
                 session,
@@ -1394,6 +1424,7 @@ class SettingsService:
             target_document=target_document,
         )
         next_document = self._copied_document(target_document, fields)
+        _validate_effective_scrapecreators_controls(system, next_document)
         simulated = resolve_settings(
             system=system,
             system_revision=system_revision,

@@ -1091,15 +1091,16 @@ it("keeps Key balances rows readable without a fixed wide actions cell or clippi
   const cells = Array.from(row.querySelectorAll("td"))
   expect(cells[0]).toHaveClass("whitespace-nowrap", "md:w-px")
   expect(cells[0]).not.toHaveClass("w-px")
-  expect(cells[1]).toHaveClass("xl:whitespace-nowrap")
   expect(cells[1]).not.toHaveClass("whitespace-nowrap")
+  expect(cells[1]).not.toHaveClass("xl:whitespace-nowrap")
   expect(cells.map((cell) => cell.dataset.label)).toEqual(["Provider", "Key", "Balance", "Credit / Balance limit", "Rate limits", undefined])
   expect(cells[5]).toHaveClass("fs-cell-actions")
   expect(cells[5]).not.toHaveClass("min-w-80")
   const refresh = within(row).getByRole("button", { name: "Refresh Tinyfish balances" })
   expect(refresh).toHaveClass("max-xl:px-1.5", "max-xl:text-[11px]")
   const statusSlot = refresh.previousElementSibling as HTMLElement
-  expect(statusSlot).toHaveClass("w-16", "shrink-0", "text-right", "max-xl:row-start-2")
+  expect(statusSlot).toHaveClass("min-w-16", "shrink-0", "whitespace-nowrap", "text-right", "max-xl:row-start-2")
+  expect(statusSlot).not.toHaveClass("w-16", "truncate")
   expect(statusSlot).toBeEmptyDOMElement()
   const actionChildrenBefore = Array.from(refresh.parentElement?.children ?? [])
   expect(actionChildrenBefore).toHaveLength(3)
@@ -1306,6 +1307,186 @@ describe("Key balances details popover on a mixed rail", () => {
     expect(await screen.findByText("1,000 of 1,000 requests left this hour")).toBeInTheDocument()
     expect(screen.getByText("950 of 1,000 requests left this hour")).toBeInTheDocument()
     expect(screen.getAllByText(/^Resets /).length).toBeGreaterThan(0)
+    vi.unstubAllGlobals()
+  })
+})
+
+describe("ScrapeCreators team-shared quota display", () => {
+  function scrapecreatorsEntry() {
+    const base = braveEntry()
+    const auth = base.auths[0]!
+    return {
+      ...base,
+      provider: "scrapecreators",
+      auths: [
+        {
+          ...auth,
+          search: {
+            ...auth.search,
+            provider: "scrapecreators",
+            native_pool_id: "scrapecreators:keyed:credit",
+            conversion_profile: {
+              native_usd_per_unit: "0.00188",
+              cost_basis: "paygo_reference",
+              price_version: "2026-04-freelance",
+              source: "documented",
+              estimated: true,
+            },
+            plan_name: "Prepaid credits",
+          },
+          fetch: {
+            ...auth.search,
+            provider: "scrapecreators",
+            operation: "fetch",
+            supported: true,
+            transport_available: true,
+            native_pool_id: "scrapecreators:keyed:credit",
+            conversion_profile: {
+              native_usd_per_unit: "0.00188",
+              cost_basis: "paygo_reference",
+              price_version: "2026-04-freelance",
+              source: "documented",
+              estimated: true,
+            },
+          },
+          aggregate_pool: {
+            ...auth.aggregate_pool,
+            pool_id: "scrapecreators:keyed:credit",
+            provider: "scrapecreators",
+            native_unit: "CREDIT",
+            remaining: "25000",
+            allowance: null,
+            source: "vendor_api",
+            confidence: "authoritative",
+            observed_at: "2026-09-06T10:05:00Z",
+            stale: false,
+          },
+          usd_views: [],
+        },
+      ],
+    }
+  }
+
+  it("renders one shared team balance, separate per-key status, allocations, stale tag, and deduplicated refresh", async () => {
+    const stub = installFetchStub((req) => {
+      if (req.url.includes("/limits/keys") && req.method === "GET") {
+        return ok([
+          {
+            key_id: "sc-primary",
+            label: "SC Primary",
+            auth_mode: "api_key",
+            oauth_connected: null,
+            team_pool_id: "team-alpha",
+            team_pool_label: "Team Alpha",
+            key_status: "active",
+            allocations: [
+              {
+                project_id: "proj-1",
+                project_name: "Alpha",
+                pool_label: "Alpha SC",
+                budget_limit_usd: "20.00",
+                budget_used_usd: "5.50",
+                budget_remaining_usd: "14.50",
+                budget_period: "month",
+                rate_limit: 60,
+                rate_window_seconds: 60,
+              },
+            ],
+            balance: {
+              pool_id: "team-alpha",
+              remaining: "25000",
+              allowance: null,
+              native_unit: "CREDIT",
+              source: "vendor_api",
+              observed_at: "2026-09-06T10:05:00Z",
+              stale: true,
+            },
+          },
+          {
+            key_id: "sc-capped",
+            label: "SC Capped",
+            auth_mode: "api_key",
+            oauth_connected: null,
+            team_pool_id: "team-alpha",
+            team_pool_label: "Team Alpha",
+            key_status: "key_limit_exceeded",
+            allocations: [],
+            balance: {
+              pool_id: "team-alpha",
+              remaining: "25000",
+              allowance: null,
+              native_unit: "CREDIT",
+              source: "vendor_api",
+              observed_at: "2026-09-06T10:05:00Z",
+              stale: true,
+            },
+          },
+          {
+            key_id: "sc-unsynced",
+            label: "SC Beta Unsynced",
+            auth_mode: "api_key",
+            oauth_connected: null,
+            team_pool_id: "team-beta",
+            team_pool_label: "Team Beta",
+            key_status: "active",
+            allocations: [],
+            balance: null,
+          },
+        ])
+      }
+      if (req.url.includes("/sync") && req.method === "POST") {
+        return ok({ status: "synced" })
+      }
+      return ok([])
+    })
+
+    render(
+      <ProviderLimitsCards
+        providers={[{ id: "scrapecreators", name: "ScrapeCreators", hasKey: true, keyVaultStatus: "configured" }] as never}
+        providerLimits={[scrapecreatorsEntry()] as never}
+        usdUsageTotals={[]}
+        refreshDashboard={() => Promise.resolve()}
+        manualEligible={new Set<string>()}
+        refreshableProviders={new Set(["scrapecreators"])}
+        renderKeyBalances={(id, name) => (
+          <KeyBalances providerId={id} providerName={name} accountId="account" isAdmin refreshDashboard={() => Promise.resolve()} />
+        )}
+      />,
+    )
+
+    const primaryRow = (await screen.findByText("SC Primary")).closest("tr") as HTMLElement
+    const cappedRow = screen.getByText("SC Capped").closest("tr") as HTMLElement
+    const unsyncedRow = screen.getByText("SC Beta Unsynced").closest("tr") as HTMLElement
+
+    // One shared team Balance cell spans both Team Alpha keys with Stale indicator
+    const sharedBalance = cellOf(primaryRow, "Balance")
+    expect(sharedBalance).toHaveAttribute("rowspan", "2")
+    expect(sharedBalance).toHaveTextContent("25,000 credits left")
+    expect(sharedBalance).toHaveTextContent("Stale")
+    expect(sharedBalance).toHaveTextContent("Team Alpha")
+    expect(cappedRow.querySelector('td[data-label="Balance"]')).toBeNull()
+
+    // Separate per-key status badges: capped key shows Key limit reached while sibling stays Active
+    expect(within(primaryRow).getByText("Active")).toBeInTheDocument()
+    expect(within(cappedRow).getByText("Key limit reached")).toBeInTheDocument()
+
+    // Project allocation and remaining local USD budget render on the key row
+    expect(cellOf(primaryRow, "Credit / Balance limit")).toHaveTextContent("Alpha")
+    expect(cellOf(primaryRow, "Credit / Balance limit")).toHaveTextContent("$14.50")
+    expect(cellOf(primaryRow, "Credit / Balance limit")).toHaveTextContent("$20.00")
+
+    // Unsynced team shows Not synced (never Out of credits)
+    expect(cellOf(unsyncedRow, "Balance")).toHaveTextContent("Not synced")
+    expect(cellOf(unsyncedRow, "Balance")).not.toHaveTextContent("Out of credits")
+
+    // Refresh deduplicates per team: 1 sync for Team Alpha + 1 sync for Team Beta (2 total, not 3)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: "Refresh ScrapeCreators balances" }))
+    const syncUrls = stub.requests.filter((r) => r.method === "POST" && r.url.endsWith("/sync")).map((r) => r.url)
+    expect(syncUrls).toEqual([
+      "/api/v1/providers/scrapecreators/limits/keys/sc-primary/sync",
+      "/api/v1/providers/scrapecreators/limits/keys/sc-unsynced/sync",
+    ])
     vi.unstubAllGlobals()
   })
 })

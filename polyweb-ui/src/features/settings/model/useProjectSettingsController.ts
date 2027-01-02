@@ -6,6 +6,7 @@ import { useScopedResource } from "@/shared/lib/useScopedResource"
 import type { ScopedResourceState } from "@/shared/lib/useScopedResource"
 import { draftChanges } from "./settingsDraft"
 import type { SettingsDraft } from "./settingsDraft"
+import { scrapecreatorsInvalidFieldIds } from "./scrapecreatorsPolicy"
 import { useFieldValidity } from "./useFieldValidity"
 
 export const SETTINGS_SAVED = "Settings saved"
@@ -53,6 +54,16 @@ interface Saved {
   data: ProjectSettings
 }
 
+function totalInvalidCount(
+  invalid: ReadonlySet<string>,
+  current: ProjectSettings | null,
+  draft: SettingsDraft,
+): number {
+  if (current === null) return invalid.size
+  const derived = scrapecreatorsInvalidFieldIds(current.fields, draft)
+  return derived.length === 0 ? invalid.size : new Set([...invalid, ...derived]).size
+}
+
 /**
  * Settings controller of one project.
  *
@@ -86,6 +97,7 @@ export function useProjectSettingsController(options: {
   useEffect(() => { latestRef.current = { scopeKey, current } }, [scopeKey, current])
   const changes = current === null ? {} : draftChanges(draft, current.fields)
   const changeCount = Object.keys(changes).length
+  const invalidCount = totalInvalidCount(validity.invalid, current, draft)
 
   /** Drop the draft and restart every control from the stored value. */
   const restart = useCallback(() => {
@@ -103,7 +115,7 @@ export function useProjectSettingsController(options: {
   const inherit = useCallback((field: SettingsField) => setValue(field, null), [setValue])
 
   const save = async () => {
-    if (validity.invalid.size > 0) {
+    if (invalidCount > 0) {
       setMessage(SETTINGS_INVALID)
       return
     }
@@ -157,7 +169,7 @@ export function useProjectSettingsController(options: {
     inherit,
     setValidity: validity.setValidity,
     changeCount,
-    invalidCount: validity.invalid.size,
+    invalidCount,
     save,
     discard: restart,
     generation,

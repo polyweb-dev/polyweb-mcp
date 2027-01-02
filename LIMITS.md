@@ -412,6 +412,56 @@ you:
 
 ---
 
+## 8b. ScrapeCreators (`api.scrapecreators.com`, `x-api-key`, prepaid credits — staged default-off)
+
+### Concurrency & rate limits (no RPM cap; soft concurrency ceiling)
+- **No per-minute rate limit** published; vendor enforces a soft concurrency ceiling of **≤ 500 concurrent requests** per team.
+- Polyweb enforces an installation-wide authority concurrency cap (`POLYWEB_SCRAPECREATORS_MAX_CONCURRENCY`, default **16**, hard ceiling **499**) shared across all workers, Search/Fetch dispatches, health probes, balance syncs, and retries.
+- Timeouts: **35 s** provider HTTP timeout / **45 s** outer budget on standard routes; **90 s** provider timeout / **100 s** outer budget on approved transcript routes (never extends caller deadlines).
+- Retries: at most **1** retry on confirmed `500`/`503` honoring `Retry-After` within deadline (re-reserves on each physical send; zero retries on post-send timeout/disconnect/cancellation).
+
+### Budget limits (prepaid non-expiring credits, team-scoped)
+- **Auth & billing:** Static `x-api-key` header; **prepaid non-expiring credit packs** (`UnitKind.CREDIT`, `reset_rule="none"`). No recurring free refill is assumed (vendor provides 100 one-time starter credits on signup).
+- **Exact decimal USD estimates** (`src/polyweb/configuration/provider_limits.py`):
+  - **Freelance** (default): **$0.00188/credit** ($47 / 25,000 credits)
+  - **Business**: **$0.000994/credit** ($497 / 500,000 credits)
+  - **Enterprise**: operator-configured exact decimal USD/credit rate
+  - Native credit accounting (`credits_charged`, `credits_remaining`) remains authoritative; USD values are display estimates (`cost_source="estimated"`).
+- **Verified credit schedule (pre-dispatch worst-case reservation → exact `credits_charged` settlement):**
+  - **0 credits:** `GET /v1/account/credit-balance` (authoritative balance sync, returned as `text/plain` JSON), confirmed upstream cache hits (`cached: true` + `credits_charged: 0`), confirmed 4xx/5xx failures, and empty Instagram comments (`credits_charged: 0`, distinct from cache hit).
+  - **1 credit:** standard Search and Fetch routes (all 40 Search routes without multipliers, standard Fetch routes, native-caption transcripts).
+  - **10 credits:** `download_media=true` on supported media Fetch routes (`instagram.post`, `tiktok.video`, `truthsocial.post`).
+  - **15 credits:** `include_replies=true` on `GET /v2/instagram/post/comments`.
+  - **25 credits:** `get_ad_details=true` on `GET /v1/google/company/ads`.
+  - **26 credits:** `GET /v1/tiktok/user/audience`.
+  - **Paid AI transcription (`allow_long_transcription=true`):** `10 × ceil(duration_seconds / 60)` credits (e.g., 60 s = 10 cr, 177 s = 30 cr). Blocked fail-closed (`422 budget_price_unknown`) unless an enforceable upstream duration cap exists (caller-supplied duration is never trusted).
+- **Team pools & 402 disambiguation:**
+  - Shared ScrapeCreators credentials (≥ 2 keys in one project or 1 key across ≥ 2 active projects) **require explicit account-scoped team pool mapping** (`UpstreamScope.ACCOUNT`) covering both `search` and `fetch`; Polyweb never infers team identity from observed balances.
+  - **Per-key 402** (`error: "api_key_credit_limit_exceeded"`): disables only that key generation and allows failover to an authorized sibling key without zeroing shared team balance.
+  - **Team-wide 402** (`error: "insufficient_credits"`): zeroes the shared team pool balance and skips sibling keys on that team; only an independently funded authorized team may take over.
+  - **Unknown 402:** no retry; refresh scope separately. All 402 responses cost 0 credits.
+- **Authoritative sync & durable settlement:**
+  - Syncs `creditCount` via `GET /v1/account/credit-balance` (single-flight coalesced per explicit team pool, falling back to team siblings on credential-scoped errors) and sequences inline `credits_remaining` via `sync_generation` to prevent duplicate debits or stale balance restoration.
+  - Durable per-attempt settlement (`dispatch_settlements`) settles `credits_charged` exactly once inside its originating window, retains uncertain post-send/billing-gap reservations as `pending` across restarts until reconciled with trustworthy evidence (`vendor_receipt` or `vendor_refund_confirmed`, rejecting balance/count heuristics), and automatically suspends a route (`provider_route_suspensions`) if observed `credits_charged` exceeds the pre-dispatch ceiling.
+
+### Keyless vs keyed
+- **Keyed only** (`x-api-key` required; no keyless tier). Installation ships disabled by default (`enable_mask=6`).
+
+### Sources
+- https://docs.scrapecreators.com/openapi.json (pinned 2026-12-20, SHA-256 `15a3d0c99b0573b8dcf04fa7c2b149f7fdf1a6fb5491902643192d3302469e53`)
+- https://scrapecreators.com/pricing (Freelance $47/25k, Business $497/500k)
+- `src/polyweb/configuration/provider_limits.py` (`_scrapecreators_records`, `scrapecreators_price_profile`)
+
+### Implemented settings shape
+```yaml
+scrapecreators:
+  concurrency: { default: 16, ceiling: 499, env: POLYWEB_SCRAPECREATORS_MAX_CONCURRENCY }
+  budget: { model: credits, reset: none, usd_per_credit_default: "0.00188", usd_per_credit_business: "0.000994", usage_api: "https://api.scrapecreators.com/v1/account/credit-balance" }
+  project_controls: { max_credits_per_call: 1, multi_credit_enabled: false, paid_transcript_enabled: false, upstream_cache_enabled: false, fetch_cache_ttl_seconds: 604800 }
+```
+
+---
+
 ## 9. Cross-provider summary (design input — not code)
 
 | Provider | Search rate | Fetch rate | Budget model | Free budget | Search $/1k | Fetch $/1k | Keyless? | Overage signal |
@@ -424,6 +474,7 @@ you:
 | Tavily | 100 dev / 1k prod RPM | same bucket (extract) | credits | 1k/mo | 1–2 credits/req ($0.008/cr) | 1–2/5 URLs | **yes** (search+extract, `X-Tavily-Access-Mode`) | stop-till-reset (free) / PAYGO (paid) |
 | Parallel | 600/min | 600/min separate | USD per request | $5/mo (~5k Turbo) + signup ~$80 | $1 Turbo / $5 Basic+Adv | $1/1k URLs | **yes** (Search MCP fast-mode) | bill card (no cap doc'd) |
 | You.com | 10 rps | 10 rps (`/contents`) | USD per call/page | $100 once + 100/day search | $5 | $1/1k live pages | daily-quota MCP profile only | 429 + analytics |
+| ScrapeCreators | ≤ 499 conc. (default 16) | same authority pool | prepaid non-expiring credits | 100 one-time signup (no recurring refill) | $1.88 Freelance / $0.994 Business (1 cr std; up to 25 cr multipliers) | $1.88 Freelance / $0.994 Business (1 cr std; 10/15/26 cr multipliers) | **no** (key required; default-off `enable_mask=6`) | 402 per-key vs team + 429 cooldown |
 
 Key design consequences:
 1. **Rate and budget need separate knobs.** Free/keyless-only dimensions: Keenable keyless (rate-only, `budget: null`), Tinyfish search/fetch (`budget: null`, rate-only), Tavily keyless (rate-only, unpublished cap), Parallel Search MCP keyless (rate-only fast-mode), You.com 100/day (rate/daily-quota, no spend).
@@ -481,6 +532,7 @@ Per-call native costs differ by operation on 5 of 8 providers (Tinyfish 30/min v
 | Parallel | `balance_usd / 0.001` Turbo/Fast, `/ 0.005` Basic/Advanced | `balance_usd / 0.001` per URL | $0.001 Turbo/Fast/Extract, $0.005 Basic/Adv; +$0.001 per extra-result page past 10 | $5/mo → **5,000 SC-s** Turbo (1,000 Basic) / **5,000 SC-f**; signup ~$80 → ~80,000 Turbo SC-s |
 | You.com | `balance_usd / 0.005` + daily free pool **100/day** (separate refill, search only) | `balance_usd / 0.001` per live page (`blend` bills misses only, `cache` $0) | $0.005/call search, $0.001/live-page; Answer $0.005, Research $0.012–$1.20, Finance $0.11/$0.50 | $100 once → **20,000 SC-s** (or 100,000 SC-f); plus 100 SC-s/day free |
 | Serper.dev | `credits / 1` (standard ≤10 results; 2 for >10 or shopping; 3 for maps) | `credits / 2` typical scrape (reserved up to 10 pre-dispatch, settled to response `credits`) | $0.001/credit Starter reference ($50 / 50k credits) → $0.001 search, $0.002 typical scrape | 2,500 one-time signup credits → **2,500 SC-s / 1,250 SC-f** (shared pool; 50 QPS default rate window) |
+| ScrapeCreators | `credits / 1` (standard 1 cr; `get_ad_details=true` reserves 25 cr) | `credits / 1` (standard 1 cr; `download_media` 10 cr, IG `include_replies` 15 cr, TikTok `audience` 26 cr; confirmed upstream cache hit = 0 cr) | $0.00188/credit Freelance default ($0.000994 Business; operator-configurable Enterprise) | No recurring free allowance (100 one-time starter credits; shared prepaid team credit pool via `/v1/account/credit-balance`) |
 
 Shared-pool depletion rules: Keenable — 1 search decrements the shared 100k *and therefore both* SC-s and SC-f views (single counter, two lenses). Firecrawl/Tavily credits — search and fetch draw on one credit balance: track one native balance, project two SC numbers from it (`SC-s` and `SC-f` are alternative views, not additive; spend on one reduces the other).
 
@@ -493,6 +545,7 @@ Base call = 1 SC, but these consume extra native while still costing 1 SC — th
 - Parallel: extra results past 10 (+$1/1k); Task/Responses tiers above search.
 - Tavily: advanced depth (×2), Research 4–250 credits (out of scope for SC-s; route Research off-SC or as N SC).
 - Keenable: `realtime` / `fetch.live` SKUs (>1 credit) — read `_meta[keenable/usage]`, show actual credits in detail.
+- ScrapeCreators: multi-credit routes (`download_media` 10 cr, Instagram `include_replies` 15 cr, Google company `get_ad_details` 25 cr, TikTok `audience` 26 cr) and confirmed 0-credit upstream cache hits (`cached: true`, `credits_charged: 0`) — pre-dispatch reserves confirmed route ceiling, settles exact `credits_charged` once, and tracks USD estimates at exact pack price ($0.00188 Freelance / $0.000994 Business / custom Enterprise).
 Rule of thumb: **SC answers "can we afford another call", USD answers "what did it really cost"**. For equal-priority routing this is the right split: SC picks the provider with the most calls left; USD breaks ties toward the cheapest real cost.
 
 ### 11.5 Worked examples (allocation + display)
@@ -503,6 +556,7 @@ Rule of thumb: **SC answers "can we afford another call", USD answers "what did 
 - Parallel $5.00, Turbo: `5 / 0.001 = 5,000 SC-s`. Display: **"5,000 credits"**, detail: "$5.00 @ $1/1k Turbo (10 incl.), Basic/Adv $5/1k".
 - You.com $100 signup: `100 / 0.005 = 20,000 SC-s` + 100/day free pool. Display: **"20,000 credits + 100 free/day"**, detail: "$100.00 @ $5/1k search, $1/1k live pages, balance API `/v1/billing/account_balance` (cents)".
 - Tinyfish / Keenable-keyless: Display: **"Free • unmetered"** (SC ∞), detail: rate windows only (Tinyfish 30/min·500/hr + 150/min·1k/day; Keenable 1k/hr·10 rps per IP).
+- ScrapeCreators 25,000 Freelance credits: `25000 / 1 = 25,000` standard credits across shared search/fetch team pool. Display: **"25,000 credits"** (`~$47.00` @ `$0.00188/cr`), synced via `GET /v1/account/credit-balance` and inline `credits_remaining`.
 - Equal-priority routing example: Exa 1,428 SC-s vs Brave 1,000 SC-s vs Tinyfish ∞ — Tinyfish is eligible but rate-thin (30/min); among paid, Exa wins on volume, Brave wins on USD/call tie-break only if SC-s tie ($0.005 vs $0.007).
 
 ### 11.6 Mapping from today's mixed `UnitKind` (migration sketch, no code changed)

@@ -20,12 +20,16 @@ import contextlib
 import logging
 import os
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import select
 
 from polyweb.adapters.base import ProviderAdapter
+from polyweb.infrastructure.singleflight import SingleFlightCoalescer
 from polyweb.models.contracts import QuotaSnapshot, QuotaSource
 from polyweb.models.credentials import CredentialAuthMode
 from polyweb.models.provider_limits import (
@@ -44,8 +48,13 @@ from polyweb.models.schema_enums import OAuthGrantStatus
 from polyweb.persistence.credentials import ProviderCredentialRow
 from polyweb.persistence.limit_repository import LimitRepository
 from polyweb.persistence.oauth_grants import CredentialOAuthGrantRow
+from polyweb.persistence.pools import UpstreamPoolRepository
 from polyweb.persistence.storage import SQLiteRepository
 from polyweb.services.provider_limits import ProviderLimitsService
+from polyweb.services.vault_team_lookup import (
+    order_team_sync_materials,
+    owned_team_sibling_ids,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +67,530 @@ TAVILY_LEASE_SECONDS = 90
 MAX_BACKOFF_SECONDS = 600
 # Tavily's usage endpoint is capped at ten requests per ten minutes.
 _THROTTLED_PROVIDERS: dict[str, int] = {"tavily": TAVILY_MIN_SECONDS}
+# Credential-scoped failures where trying a sibling key on the same team can recover.
+_CREDENTIAL_FALLBACK_ERRORS: frozenset[str] = frozenset(
+    {"invalid_api_key", "api_key_credit_limit_exceeded", "adapter_unavailable", "forbidden"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ScopedSyncMember:
+    """One active credential candidate eligible to poll a shared or private pool."""
+
+    credential_id: UUID
+    credential_generation: int
+    auth_mode: AuthMode
+    lease_adapter: Callable[[], Awaitable[Any]]
+
+
+def make_scoped_sync_member(
+    credential: Any, lease_adapter: Callable[[], Awaitable[Any]]
+) -> ScopedSyncMember:
+    """Build one ``ScopedSyncMember`` from a resolved credential and lease factory."""
+
+    mode = (
+        AuthMode.KEYLESS
+        if getattr(credential, "auth_mode", None) == CredentialAuthMode.KEYLESS.value
+        else AuthMode.KEYED
+    )
+    return ScopedSyncMember(
+        credential_id=credential.credential_id,
+        credential_generation=credential.generation,
+        auth_mode=mode,
+        lease_adapter=lease_adapter,
+    )
+
+
+def make_scoped_sync_members(
+    credentials: Sequence[Any], lease_for: Callable[[Any], Awaitable[Any]]
+) -> list[ScopedSyncMember]:
+    """Build ``ScopedSyncMember`` entries binding each credential to ``lease_for``."""
+
+    return [make_scoped_sync_member(c, lambda c=c: lease_for(c)) for c in credentials]
+
+
+def combined_sync_result(results: Sequence[SyncResult]) -> SyncResult:
+    """Fold per-credential syncs into the provider result: synced wins, then failed."""
+
+    for status in ("synced", "failed"):
+        matching = [result for result in results if result.status == status]
+        if matching:
+            return matching[0].model_copy(
+                update={"changed": any(result.changed for result in matching)}
+            )
+    return results[0]
+
+
+def visible_scoped_pool(
+    pool: NativePool | None,
+    scope: ProviderObservationScope,
+    identities: dict[str, tuple[str, set[int]]],
+) -> NativePool | None:
+    """Return ``pool`` iff its recorded generation belongs to an active key of ``scope``."""
+
+    if pool is None:
+        return None
+    scope_key = (
+        f"pool:{scope.upstream_pool_id}"
+        if scope.upstream_pool_id is not None
+        else f"cred:{scope.credential_id}"
+    )
+    active_gens = identities.get(scope_key, ("", {scope.credential_generation}))[1]
+    return pool if pool.credential_generation in active_gens else None
+
+
+async def group_credentials_by_pool[CredT](
+    credentials: Sequence[CredT],
+    *,
+    resolve_pool_id: Callable[[CredT], Awaitable[UUID | None]],
+    credential_id_of: Callable[[CredT], Any],
+) -> list[tuple[UUID | None, list[CredT]]]:
+    """Group credentials by explicit team pool, keeping unpooled credentials isolated."""
+
+    groups: dict[tuple[str, str], tuple[UUID | None, list[CredT]]] = {}
+    for item in credentials:
+        pool_id = await resolve_pool_id(item)
+        key = (
+            ("pool", str(pool_id)) if pool_id is not None else ("cred", str(credential_id_of(item)))
+        )
+        entry = groups.get(key)
+        if entry is None:
+            groups[key] = (pool_id, [item])
+        else:
+            entry[1].append(item)
+    return list(groups.values())
+
+
+async def sync_credentials_coalesced[CredT](
+    credentials: Sequence[CredT],
+    *,
+    resolve_pool_id: Callable[[CredT], Awaitable[Any]],
+    credential_id_of: Callable[[CredT], Any],
+    sync_one: Callable[[CredT], Awaitable[SyncResult]],
+) -> list[SyncResult]:
+    """Run at most one authoritative refresh per explicit team pool.
+
+    Credentials explicitly linked to the same upstream team pool share one
+    balance, so a system-wide refresh polls one active representative per team
+    (falling back to a sibling key only on a credential-scoped failure).
+    Unpooled credentials keep independent keys and are never grouped by balance.
+    """
+
+    grouped = await group_credentials_by_pool(
+        credentials, resolve_pool_id=resolve_pool_id, credential_id_of=credential_id_of
+    )
+    results: list[SyncResult] = []
+    for _, members in grouped:
+        last: SyncResult | None = None
+        for member in members:
+            last = await sync_one(member)
+            if last.status != "failed" or last.error_code not in _CREDENTIAL_FALLBACK_ERRORS:
+                break
+        if last is not None:
+            results.append(last)
+    return results
+
+
+async def retire_team_siblings(
+    repository: SQLiteRepository | None,
+    retire: Callable[[set[UUID]], None] | None,
+    *,
+    upstream_pool_id: UUID | None,
+    exclude_credential_id: UUID,
+) -> None:
+    """Retire cached adapters for sibling credentials linked to ``upstream_pool_id``."""
+
+    if repository is None or retire is None or upstream_pool_id is None:
+        return
+    async with repository.session() as session:
+        links = await UpstreamPoolRepository(session).links_for_pool(pool_id=upstream_pool_id)
+    siblings = {link.credential_id for link in links if link.credential_id != exclude_credential_id}
+    if siblings:
+        retire(siblings)
+
+
+async def sync_scoped_group(
+    *,
+    repository: LimitRepository,
+    limits: ProviderLimitsService,
+    provider: str,
+    members: Sequence[ScopedSyncMember],
+    upstream_pool_id: UUID | None,
+    now: datetime,
+    coalescer: SingleFlightCoalescer,
+    quota_repository: SQLiteRepository | None = None,
+    retire_adapters: Callable[[set[UUID]], None] | None = None,
+    interval_seconds: int | None = None,
+    owner: str | None = None,
+    acquire_slot: Callable[[], AbstractAsyncContextManager[Any]] | None = None,
+    load_members: Callable[[], Awaitable[Sequence[ScopedSyncMember] | SyncResult]] | None = None,
+) -> SyncResult:
+    """Coalesce and execute one claimed sync across a team's eligible sibling keys.
+
+    Concurrent callers targeting the same explicit team pool (or unpooled key)
+    join one ``SingleFlightCoalescer`` flight. Adapter leases are acquired and
+    released strictly inside the flight task, the durable DB claim is acquired
+    once per flight, and credential-scoped failures fall back to team siblings
+    before ``complete_sync`` stamps ``next_sync_at``.
+    """
+
+    flight_key = (
+        f"{provider}:pool:{upstream_pool_id}"
+        if upstream_pool_id is not None
+        else f"{provider}:cred:{members[0].credential_id}"
+    )
+
+    async def _run_flight() -> SyncResult:
+        active_members: Sequence[ScopedSyncMember] = members
+        if load_members is not None:
+            loaded = await load_members()
+            if isinstance(loaded, SyncResult):
+                return loaded
+            if not loaded:
+                return _skipped(provider, now, "no_credential")
+            active_members = loaded
+        return await _execute_scoped_group_flight(
+            repository=repository,
+            limits=limits,
+            provider=provider,
+            members=active_members,
+            upstream_pool_id=upstream_pool_id,
+            now=now,
+            quota_repository=quota_repository,
+            retire_adapters=retire_adapters,
+            interval_seconds=interval_seconds,
+            owner=owner,
+            acquire_slot=acquire_slot,
+        )
+
+    result, _ = await coalescer.do(flight_key, _run_flight)
+    return result
+
+
+async def sync_vault_key_with_siblings(
+    repository: SQLiteRepository,
+    account_id: UUID,
+    provider: str,
+    credential_id: UUID,
+    now: datetime,
+    *,
+    load_materials: Callable[..., Awaitable[Sequence[Any] | SyncResult]],
+    lease_for_sync: Callable[[Any], Awaitable[Any]],
+    sync_single: Callable[[Any, datetime], Awaitable[SyncResult]],
+    sync_team: Callable[
+        [UUID, Callable[[], Awaitable[Sequence[ScopedSyncMember] | SyncResult]]],
+        Awaitable[SyncResult],
+    ],
+) -> SyncResult:
+    """Sync one vault key; explicit team keys join single-flight before decrypting siblings."""
+
+    async with repository.session() as session:
+        pool_id, ids = await owned_team_sibling_ids(
+            session, account_id=account_id, provider=provider, credential_id=credential_id
+        )
+    if pool_id is None:
+        materials = await load_materials(provider, now, credential_ids={credential_id})
+        if isinstance(materials, SyncResult):
+            return materials
+        return await sync_single(materials[0], now)
+
+    async def _load_team() -> Sequence[ScopedSyncMember] | SyncResult:
+        materials = await load_materials(provider, now, credential_ids=frozenset(ids))
+        if isinstance(materials, SyncResult):
+            return materials
+        ordered = order_team_sync_materials(
+            materials, ids, credential_id_of=lambda item: item.credential_id
+        )
+        return make_scoped_sync_members(ordered, lease_for_sync)
+
+    return await sync_team(pool_id, _load_team)
+
+
+async def _prepare_group_pool_id(
+    repository: LimitRepository,
+    limits: ProviderLimitsService,
+    provider: str,
+    first: ScopedSyncMember,
+    upstream_pool_id: UUID | None,
+) -> str | None:
+    base_id = limits.observation_pool_id(provider, first.auth_mode)
+    base = await repository.get_pool(base_id) if base_id is not None else None
+    if base is None:
+        return None
+    scope = ProviderObservationScope(
+        credential_id=first.credential_id,
+        upstream_pool_id=upstream_pool_id,
+        credential_generation=first.credential_generation,
+    )
+    pool_id = scope.native_pool_id(base.pool_id)
+    await repository.ensure_pool(
+        NativePool(
+            pool_id=pool_id,
+            provider=provider,
+            auth_mode=base.auth_mode,
+            native_unit=base.native_unit,
+            credential_generation=first.credential_generation,
+        )
+    )
+    return pool_id
+
+
+async def _finish_group_sync(
+    repository: LimitRepository,
+    *,
+    provider: str,
+    pool_id: str,
+    status: str,
+    now: datetime,
+    interval: int,
+    error_code: str | None = None,
+    reason: str | None = None,
+    backoff_seconds: int | None = None,
+    changed: bool = False,
+    stale: bool | None = None,
+) -> SyncResult:
+    delay = _cadence_delay(provider, interval, backoff_seconds)
+    result = SyncResult(
+        provider=provider,
+        status=status,  # ty: ignore[invalid-argument-type]
+        observed_at=now,
+        next_sync_at=now + timedelta(seconds=delay),
+        error_code=error_code,
+        stale=(status == "failed") if stale is None else stale,
+        changed=changed,
+        reason=reason,
+    )
+    await repository.complete_sync(result, pool_id=pool_id)
+    return result
+
+
+async def _try_member_snapshot(
+    member: ScopedSyncMember,
+    *,
+    provider: str,
+    now: datetime,
+    acquire_slot: Callable[[], AbstractAsyncContextManager[Any]] | None = None,
+) -> tuple[str, NativeUsageSnapshot | None, ProviderAdapter | None, Exception | None, Any]:
+    """Lease one candidate adapter and read its usage snapshot without completing the claim."""
+
+    try:
+        lease = await member.lease_adapter()
+    except Exception as exc:
+        logger.warning("limit sync could not build a credential adapter")
+        return ("lease_error", None, None, exc, None)
+    handed_off = False
+    try:
+        adapter: ProviderAdapter = lease.adapter
+        snapshot_reader = getattr(adapter, "usage_snapshot", None)
+        if not callable(snapshot_reader):
+            return ("no_endpoint", None, None, None, None)
+        request = UsageSyncRequest(
+            provider=provider,
+            auth_mode=_adapter_auth_mode(adapter),
+            operations=(LimitOperation.SEARCH, LimitOperation.FETCH),
+            observed_at=now,
+            credential_generation=member.credential_generation,
+        )
+        try:
+            if acquire_slot is not None:
+                async with acquire_slot():
+                    snapshot = await snapshot_reader(request)
+            else:
+                snapshot = await snapshot_reader(request)
+        except Exception as exc:
+            return ("poll_error", None, None, exc, None)
+        if snapshot is None:
+            return ("no_endpoint", None, None, None, None)
+        handed_off = True
+        return ("ok", snapshot, adapter, None, lease)
+    finally:
+        if not handed_off:
+            lease.release()
+
+
+async def _commit_group_snapshot(
+    *,
+    repository: LimitRepository,
+    quota_repository: SQLiteRepository | None,
+    adapter: ProviderAdapter,
+    member: ScopedSyncMember,
+    upstream_pool_id: UUID | None,
+    snapshot: NativeUsageSnapshot,
+    retire_adapters: Callable[[set[UUID]], None] | None,
+) -> tuple[NativeUsageSnapshot, bool]:
+    scope = ProviderObservationScope(
+        credential_id=member.credential_id,
+        upstream_pool_id=upstream_pool_id,
+        credential_generation=member.credential_generation,
+    )
+    scoped = snapshot.model_copy(
+        update={
+            "pool_id": scope.native_pool_id(snapshot.pool_id),
+            "credential_generation": scope.credential_generation,
+            "credential_id": scope.credential_id,
+            "upstream_pool_id": scope.upstream_pool_id,
+        }
+    )
+    changed = await repository.apply_snapshot(scoped)
+    await _confirm_stored_for(repository, adapter, scoped)
+    await retire_team_siblings(
+        quota_repository,
+        retire_adapters,
+        upstream_pool_id=upstream_pool_id,
+        exclude_credential_id=member.credential_id,
+    )
+    await _record_scoped_quota_for(repository, quota_repository, scope, scoped.pool_id)
+    return scoped, changed
+
+
+async def _execute_scoped_group_flight(
+    *,
+    repository: LimitRepository,
+    limits: ProviderLimitsService,
+    provider: str,
+    members: Sequence[ScopedSyncMember],
+    upstream_pool_id: UUID | None,
+    now: datetime,
+    quota_repository: SQLiteRepository | None,
+    retire_adapters: Callable[[set[UUID]], None] | None,
+    interval_seconds: int | None,
+    owner: str | None,
+    acquire_slot: Callable[[], AbstractAsyncContextManager[Any]] | None = None,
+) -> SyncResult:
+    interval = interval_seconds or _sync_interval_seconds()
+    lease_floor = (
+        TAVILY_LEASE_SECONDS if provider in _THROTTLED_PROVIDERS else DEFAULT_LEASE_SECONDS
+    )
+    pool_id = await _prepare_group_pool_id(
+        repository, limits, provider, members[0], upstream_pool_id
+    )
+    if pool_id is None:
+        return _skipped(provider, now, "no_native_pool")
+    sync_owner = owner or f"sync-{os.getpid()}"
+    claim = SyncClaim(
+        pool_id=pool_id,
+        provider=provider,
+        owner=sync_owner,
+        now=now,
+        lease_seconds=max(lease_floor, interval),
+        credential_generation=members[0].credential_generation,
+    )
+    if not await repository.claim_sync(claim):
+        return _skipped(provider, now, "lease_held")
+    try:
+        return await _poll_claimed_members(
+            repository=repository,
+            quota_repository=quota_repository,
+            provider=provider,
+            pool_id=pool_id,
+            members=members,
+            upstream_pool_id=upstream_pool_id,
+            now=now,
+            interval=interval,
+            retire_adapters=retire_adapters,
+            acquire_slot=acquire_slot,
+        )
+    except asyncio.CancelledError:
+        with contextlib.suppress(Exception):
+            await asyncio.shield(
+                repository.release_sync_claim(provider, sync_owner, pool_id=pool_id)
+            )
+        raise
+
+
+async def _finish_member_failure(
+    repository: LimitRepository,
+    *,
+    provider: str,
+    pool_id: str,
+    code: str,
+    error: Exception | None,
+    now: datetime,
+    interval: int,
+) -> SyncResult:
+    retry_after = _retry_after(error) if error is not None else None
+    delay = _cadence_delay(provider, interval, _backoff_seconds(1, retry_after))
+    logger.warning("limit sync failed for a provider")
+    return await _finish_group_sync(
+        repository,
+        provider=provider,
+        pool_id=pool_id,
+        status="failed",
+        now=now,
+        interval=interval,
+        error_code=code,
+        backoff_seconds=delay,
+    )
+
+
+async def _poll_claimed_members(
+    *,
+    repository: LimitRepository,
+    quota_repository: SQLiteRepository | None,
+    provider: str,
+    pool_id: str,
+    members: Sequence[ScopedSyncMember],
+    upstream_pool_id: UUID | None,
+    now: datetime,
+    interval: int,
+    retire_adapters: Callable[[set[UUID]], None] | None,
+    acquire_slot: Callable[[], AbstractAsyncContextManager[Any]] | None = None,
+) -> SyncResult:
+    for idx, member in enumerate(members):
+        kind, snapshot, adapter, error, lease = await _try_member_snapshot(
+            member, provider=provider, now=now, acquire_slot=acquire_slot
+        )
+        if kind == "ok":
+            assert snapshot is not None and adapter is not None and lease is not None
+            try:
+                scoped, changed = await _commit_group_snapshot(
+                    repository=repository,
+                    quota_repository=quota_repository,
+                    adapter=adapter,
+                    member=member,
+                    upstream_pool_id=upstream_pool_id,
+                    snapshot=snapshot,
+                    retire_adapters=retire_adapters,
+                )
+            finally:
+                lease.release()
+            status = "synced" if scoped.error_code is None else "failed"
+            return await _finish_group_sync(
+                repository,
+                provider=provider,
+                pool_id=pool_id,
+                status=status,
+                now=now,
+                interval=interval,
+                error_code=scoped.error_code,
+                changed=changed,
+                stale=scoped.stale,
+            )
+        if kind == "no_endpoint":
+            return await _finish_group_sync(
+                repository,
+                provider=provider,
+                pool_id=pool_id,
+                status="skipped",
+                now=now,
+                interval=interval,
+                reason="no_usage_endpoint",
+            )
+        code = (
+            "adapter_unavailable" if kind == "lease_error" else _error_code(error or RuntimeError())
+        )
+        if idx + 1 < len(members) and code in _CREDENTIAL_FALLBACK_ERRORS:
+            continue
+        return await _finish_member_failure(
+            repository,
+            provider=provider,
+            pool_id=pool_id,
+            code=code,
+            error=error,
+            now=now,
+            interval=interval,
+        )
+    return _skipped(provider, now, "no_credential")
 
 
 async def add_vault_key_auth_status(
@@ -136,11 +669,13 @@ class LimitSyncService:
         scope: ProviderObservationScope | None = None,
         quota_repository: SQLiteRepository | None = None,
         credential_sync: CredentialSync | None = None,
+        acquire_slot: Callable[[str], AbstractAsyncContextManager[Any]] | None = None,
     ) -> None:
         self._repository = repository
         self._limits = limits
         self._adapters = adapters
         self._credential_sync = credential_sync
+        self._acquire_slot = acquire_slot
         self._clock = clock or _utc_now
         self._interval = interval_seconds or _sync_interval_seconds()
         self._owner = owner or f"sync-{os.getpid()}"
@@ -224,6 +759,14 @@ class LimitSyncService:
             self._claim_pool_id = await self._prepare_scoped_pool(provider, adapter)
             if self._claim_pool_id is None:
                 return _skipped(provider, now, "no_native_pool")
+        return await self._claim_and_sync(provider, adapter, now, lease_floor)
+
+    async def _claim_and_sync(
+        self, provider: str, adapter: ProviderAdapter, now: datetime, lease_floor: int
+    ) -> SyncResult:
+        """Acquire the durable claim lease for one pool and execute its usage poll."""
+
+        assert self._repository is not None
         claim = SyncClaim(
             pool_id=self._claim_pool_id,
             provider=provider,
@@ -234,7 +777,16 @@ class LimitSyncService:
         )
         if not await self._repository.claim_sync(claim):
             return _skipped(provider, now, "lease_held")
-        return await self._sync_claimed(provider, adapter, now)
+        try:
+            return await self._sync_claimed(provider, adapter, now)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                await asyncio.shield(
+                    self._repository.release_sync_claim(
+                        provider, self._owner, pool_id=self._claim_pool_id
+                    )
+                )
+            raise
 
     async def _sync_claimed(
         self, provider: str, adapter: ProviderAdapter, now: datetime
@@ -265,7 +817,11 @@ class LimitSyncService:
                 reason="no_usage_endpoint",
             )
         try:
-            snapshot = await snapshot_reader(request)
+            if self._acquire_slot is not None:
+                async with self._acquire_slot(provider):
+                    snapshot = await snapshot_reader(request)
+            else:
+                snapshot = await snapshot_reader(request)
         except Exception as error:
             return await self._record_failure(provider, now, error)
         if snapshot is None:
@@ -388,51 +944,15 @@ class LimitSyncService:
     async def _confirm_stored(
         self, adapter: ProviderAdapter, snapshot: NativeUsageSnapshot
     ) -> None:
-        """Tell the adapter that the store now holds its observation, when it asks.
-
-        Tavily keeps its terminal 402 clamp until the store accepts a report
-        that proves new funds, so the adapter learns about the acceptance only
-        after the write, never from its own report.
-        """
-
-        stored_hook = getattr(adapter, "usage_snapshot_stored", None)
-        if not callable(stored_hook) or self._repository is None:
+        if self._repository is None:
             return
-        pool = await self._repository.get_pool(snapshot.pool_id)
-        if (
-            pool is not None
-            and pool.source == snapshot.source
-            and pool.observed_at == snapshot.observed_at
-        ):
-            stored_hook(snapshot)
+        await _confirm_stored_for(self._repository, adapter, snapshot)
 
     async def _record_scoped_quota(self, pool_id: str) -> None:
-        """Project accepted native truth onto the same scoped routing snapshot.
-
-        The projection names the stored pool's source, so a rebuilt adapter
-        can tell a vendor-reported balance from a local estimate when this
-        projection is the key's newest snapshot.
-        """
-        if self._scope is None or self._quota_repository is None or self._repository is None:
+        if self._scope is None or self._repository is None:
             return
-        pool = await self._repository.get_pool(pool_id)
-        if pool is None or pool.stale or pool.observed_at is None:
-            return
-        source, metadata = _scoped_quota_projection(pool)
-        await self._quota_repository.record_quota(
-            QuotaSnapshot(
-                provider=pool.provider,
-                source=source,
-                remaining=pool.remaining,
-                limit=pool.allowance,
-                reset_at=pool.reset_at,
-                observed_at=pool.observed_at,
-                unit_kind=pool.native_unit,
-                metadata=metadata,
-            ),
-            credential_id=self._scope.credential_id,
-            pool_id=self._scope.upstream_pool_id,
-            credential_generation=self._scope.credential_generation,
+        await _record_scoped_quota_for(
+            self._repository, self._quota_repository, self._scope, pool_id
         )
 
     async def _delegate(self, provider: str, now: datetime) -> SyncResult | None:
@@ -462,6 +982,54 @@ class LimitSyncService:
         return max(
             (pool.credential_generation for pool in pools if "#" not in pool.pool_id), default=0
         )
+
+
+async def _confirm_stored_for(
+    repository: LimitRepository, adapter: ProviderAdapter, snapshot: NativeUsageSnapshot
+) -> None:
+    """Tell the adapter that the store now holds its observation, when it asks."""
+
+    stored_hook = getattr(adapter, "usage_snapshot_stored", None)
+    if not callable(stored_hook):
+        return
+    pool = await repository.get_pool(snapshot.pool_id)
+    if (
+        pool is not None
+        and pool.source == snapshot.source
+        and pool.observed_at == snapshot.observed_at
+    ):
+        stored_hook(snapshot)
+
+
+async def _record_scoped_quota_for(
+    repository: LimitRepository,
+    quota_repository: SQLiteRepository | None,
+    scope: ProviderObservationScope,
+    pool_id: str,
+) -> None:
+    """Project accepted native truth onto the same scoped routing snapshot."""
+
+    if quota_repository is None:
+        return
+    pool = await repository.get_pool(pool_id)
+    if pool is None or pool.stale or pool.observed_at is None:
+        return
+    source, metadata = _scoped_quota_projection(pool)
+    await quota_repository.record_quota(
+        QuotaSnapshot(
+            provider=pool.provider,
+            source=source,
+            remaining=pool.remaining,
+            limit=pool.allowance,
+            reset_at=pool.reset_at,
+            observed_at=pool.observed_at,
+            unit_kind=pool.native_unit,
+            metadata=metadata,
+        ),
+        credential_id=scope.credential_id,
+        pool_id=scope.upstream_pool_id,
+        credential_generation=scope.credential_generation,
+    )
 
 
 def _scoped_quota_projection(pool: NativePool) -> tuple[QuotaSource, dict[str, Any]]:

@@ -49,7 +49,11 @@ export function UsageHero({ usage, buckets, metric, window, provider, withCache 
                         <span className="truncate text-[12px] text-[var(--muted)] tnum">{row.calls.toLocaleString("en-US")} {row.calls === 1 ? "call" : "calls"}</span>
                       )}
                     </span>
-                    <span className="shrink-0 font-medium text-[var(--text-strong)] tnum">{formatMetric(value, metric)}</span>
+                    <span className="shrink-0 font-medium text-[var(--text-strong)] tnum">
+                      {metric === "credits" && value === 0 && row.unknownCreditCalls > 0
+                        ? "Unknown"
+                        : formatMetric(value, metric)}
+                    </span>
                   </div>
                   <div className="flex items-center gap-2.5">
                     <div aria-hidden="true" className="h-1 min-w-0 flex-1 rounded-full bg-[var(--raised)]">

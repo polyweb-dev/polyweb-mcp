@@ -192,3 +192,75 @@ def test_build_usage_analytics_buckets_hourly_daily_and_all() -> None:
         window_end=NOW,
     )
     assert [b.date for b in huge_span.daily_buckets] == ["2026-12-18T12:00:00Z"]
+
+
+def test_build_usage_analytics_distinguishes_zero_vs_unknown_credits_retries_and_pending() -> None:
+    from polyweb.models.usage import PendingMeteringSummary
+
+    rows = [
+        # Confirmed 0-credit ScrapeCreators call (e.g. empty comments).
+        UsageAnalyticsRow(
+            provider="scrapecreators",
+            operation=UsageOperation.FETCH,
+            units=Decimal("0"),
+            unit_kind=UnitKind.CREDIT,
+            cost_usd=Decimal("0"),
+            cost_estimated=False,
+            observed_at=NOW,
+            zero_credit=True,
+        ),
+        # Pending / unknown credit call (credits=0, cost=None, unknown_credit=True).
+        UsageAnalyticsRow(
+            provider="scrapecreators",
+            operation=UsageOperation.SEARCH,
+            units=Decimal("0"),
+            unit_kind=UnitKind.CREDIT,
+            cost_usd=None,
+            cost_estimated=False,
+            observed_at=NOW,
+            unknown_credit=True,
+        ),
+        # Confirmed 15-credit multi-credit call after retry.
+        UsageAnalyticsRow(
+            provider="scrapecreators",
+            operation=UsageOperation.FETCH,
+            units=Decimal("15"),
+            unit_kind=UnitKind.CREDIT,
+            cost_usd=Decimal("0.0282"),
+            cost_estimated=True,
+            observed_at=NOW,
+        ),
+    ]
+    pending = PendingMeteringSummary(
+        count=1,
+        reserved_credits=Decimal("25"),
+        reserved_cost_usd=Decimal("0.047"),
+    )
+    res = build_usage_analytics(
+        rows,
+        window=UsageWindow.D7,
+        window_start=NOW - timedelta(days=7),
+        window_end=NOW,
+        retry_counts={("scrapecreators", UsageOperation.FETCH): 2},
+        pending_metering={
+            ("scrapecreators", UsageOperation.SEARCH): pending,
+        },
+    )
+    assert res.summary.total_calls == 3
+    assert res.summary.total_provider_credits == Decimal("15")
+    assert res.summary.total_cost_usd == Decimal("0.0282")
+    assert res.summary.zero_credit_calls == 1
+    assert res.summary.unknown_credit_calls == 1
+    assert res.summary.unpriced_calls == 1
+    assert res.summary.retry_count == 2
+    assert res.summary.pending_metering == pending
+    assert res.by_provider[0].zero_credit_calls == 1
+    assert res.by_provider[0].unknown_credit_calls == 1
+    assert res.by_provider[0].retry_count == 2
+    assert res.by_provider[0].pending_metering == pending
+    by_op = {row.operation: row for row in res.by_operation}
+    assert by_op[UsageOperation.FETCH].zero_credit_calls == 1
+    assert by_op[UsageOperation.FETCH].unknown_credit_calls == 0
+    assert by_op[UsageOperation.FETCH].retry_count == 2
+    assert by_op[UsageOperation.SEARCH].unknown_credit_calls == 1
+    assert by_op[UsageOperation.SEARCH].pending_metering == pending

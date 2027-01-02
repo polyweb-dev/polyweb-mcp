@@ -30,6 +30,7 @@ function keyTags(row: VaultRow) {
   return <>
     {item.auth_mode === "keyless" && <Tag>Free tier, no key</Tag>}
     {item.auth_mode === "oauth" && <><Tag>OAuth</Tag> <OAuthStatusTag status={row.oauth} /></>}
+    {item.team_pool_label && <Tag>Team: {item.team_pool_label}</Tag>}
     <BalanceTag row={row} />
     {item.status !== "active" && <Tag tone="warning">Needs attention</Tag>}
   </>

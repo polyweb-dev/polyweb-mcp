@@ -8,8 +8,8 @@ import { requestJson } from "@/shared/api/client"
 import { normalizeUnitKind } from "@/shared/api/units"
 import type { UsageWindow } from "@/shared/lib/usageWindow"
 import type {
-  ProjectUsage, ProjectUsageEntry, ProjectUsageTotal, UsageFigures, UsageOperationRollup,
-  UsageProviderRollup, UsageSummary, UsageTimeBucket,
+  PendingMeteringSummary, ProjectUsage, ProjectUsageEntry, ProjectUsageTotal, UsageFigures,
+  UsageOperationRollup, UsageProviderRollup, UsageRollupMeta, UsageSummary, UsageTimeBucket,
 } from "../model/types"
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -105,21 +105,42 @@ function decodeFigures(record: Record<string, unknown>, prefix = ""): UsageFigur
   }
 }
 
+function decodePendingMetering(value: unknown): PendingMeteringSummary {
+  const record = asRecord(value)
+  if (record === null) return { count: 0, reservedCredits: 0, reservedCostUsd: 0 }
+  return {
+    count: asCount(record.count) ?? 0,
+    reservedCredits: asCost(record.reserved_credits) ?? 0,
+    reservedCostUsd: asCost(record.reserved_cost_usd) ?? 0,
+  }
+}
+
+function decodeRollupMeta(record: Record<string, unknown>): UsageRollupMeta {
+  return {
+    costEstimated: record.cost_estimated === true,
+    unpricedCalls: asCount(record.unpriced_calls) ?? 0,
+    zeroCreditCalls: asCount(record.zero_credit_calls) ?? 0,
+    unknownCreditCalls: asCount(record.unknown_credit_calls) ?? 0,
+    retryCount: asCount(record.retry_count) ?? 0,
+    pendingMetering: decodePendingMetering(record.pending_metering),
+  }
+}
+
 function decodeSummary(value: unknown): UsageSummary {
   const record = asRecord(value) ?? {}
-  return { ...decodeFigures(record, "total_"), costEstimated: record.cost_estimated === true, unpricedCalls: asCount(record.unpriced_calls) ?? 0 }
+  return { ...decodeFigures(record, "total_"), ...decodeRollupMeta(record) }
 }
 
 function decodeProviderRollup(value: unknown): UsageProviderRollup | null {
   const record = asRecord(value)
   const provider = asString(record?.provider)
-  return record === null || provider === null ? null : { provider, ...decodeFigures(record) }
+  return record === null || provider === null ? null : { provider, ...decodeFigures(record), ...decodeRollupMeta(record) }
 }
 
 function decodeOperationRollup(value: unknown): UsageOperationRollup | null {
   const record = asRecord(value)
   const operation = asString(record?.operation)
-  return record === null || operation === null ? null : { operation, ...decodeFigures(record) }
+  return record === null || operation === null ? null : { operation, ...decodeFigures(record), ...decodeRollupMeta(record) }
 }
 
 function decodeBucket(value: unknown): UsageTimeBucket | null {

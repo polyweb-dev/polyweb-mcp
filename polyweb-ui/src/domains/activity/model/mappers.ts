@@ -7,7 +7,8 @@
  * identifier or timing raises `TraceDecodeError`.
  */
 
-import { isCacheMode, parseCacheHitTier, parseCacheVolatilityTier } from "@/shared/lib/cacheProvenance"
+import { normalizeUnitKind } from "@/shared/api/units"
+import { isCacheMode, parseCacheHitTier, parseCacheOrigin, parseCacheVolatilityTier } from "@/shared/lib/cacheProvenance"
 import { displayNameFromProfile } from "@/shared/lib/identity"
 import { ENVELOPE_TOLERANCE_MS, deriveEnvelope } from "./traceTiming"
 import type { SpanEnvelope, SpanTiming } from "./traceTiming"
@@ -146,14 +147,31 @@ function outputCacheMeta(record: Record<string, unknown>) {
 }
 
 function summaryCacheMeta(record: Record<string, unknown>) {
+  const base = outputCacheMeta(record)
+  const explicitOrigin = parseCacheOrigin(asString(record.cache_origin))
+  const cacheOrigin = explicitOrigin ?? (base.cacheHitTier === "upstream" ? "upstream" : undefined)
   return compact({
-    ...outputCacheMeta(record),
+    ...base,
+    cacheOrigin,
     cacheTtlRemainingSeconds: optional(asCount(record.cache_ttl_remaining_seconds)),
     cacheSavingsUsd: asNonNegNumber(record.cache_savings_usd ?? record.cache_saved_cost_usd),
     cacheBypassReason: optional(asNonBlankText(record.cache_bypass_reason)),
     cacheSimilarity: asUnitInterval(record.cache_similarity),
     cacheSourceProvider: optional(asNonBlankText(record.cache_source_provider)),
     cacheMode: isCacheMode(record.cache_mode) ? record.cache_mode : undefined,
+  })
+}
+
+function summaryBillingMeta(record: Record<string, unknown>) {
+  const nativeUnits = asNonNegNumber(record.native_units)
+  const unitKind = normalizeUnitKind(record.unit_kind)
+  const retryCount = asCount(record.retry_count)
+  return compact({
+    nativeUnits: nativeUnits !== undefined ? nativeUnits : undefined,
+    unitKind: unitKind ?? undefined,
+    costEstimated: record.cost_estimated === true ? true : undefined,
+    retryCount: retryCount !== null && retryCount > 0 ? retryCount : undefined,
+    pendingMetering: record.pending_metering === true ? true : undefined,
   })
 }
 
@@ -205,9 +223,15 @@ function asError(value: unknown): TraceError | null {
   return { type: resolved, message: message ?? resolved }
 }
 
+const CANONICAL_PROVIDER_LABELS: Readonly<Record<string, string>> = {
+  scrapecreators: "ScrapeCreators",
+}
+
 function providerLabel(provider: string | null): string {
   if (provider === null || provider === "") return "—"
   if (provider === "aggregated") return "All providers"
+  const canonical = CANONICAL_PROVIDER_LABELS[provider.toLowerCase()]
+  if (canonical !== undefined) return canonical
   return provider.charAt(0).toUpperCase() + provider.slice(1)
 }
 
@@ -242,6 +266,7 @@ export function mapTraceSummary(payload: unknown): TraceSummary | null {
     routing: asRouting(record.routing),
     providerOptions: asNonEmptyRecord(record.provider_options),
     actor: mapTraceActor(record),
+    ...summaryBillingMeta(record),
     ...summaryCacheMeta(record),
   }
 }

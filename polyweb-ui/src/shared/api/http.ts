@@ -26,24 +26,33 @@ function compactJson(value: unknown): string {
   return "Unknown API error"
 }
 
+function formatValidationDetails(detail: readonly unknown[]): string | null {
+  const items = detail
+    .filter((item): item is BackendValidationErrorItem => Boolean(item && typeof item === "object"))
+    .map((item) => {
+      const loc = Array.isArray(item.loc) ? item.loc.join(".") : "detail"
+      const message = typeof item.msg === "string" ? item.msg : compactJson(item.msg)
+      return `${loc}: ${message}`
+    })
+  return items.length > 0 ? items.join("; ") : null
+}
+
+function parseDetailValue(detail: unknown): string | null {
+  if (typeof detail === "string" && detail.trim()) return detail
+  if (Array.isArray(detail)) return formatValidationDetails(detail)
+  if (detail && typeof detail === "object") {
+    const message = (detail as { message?: unknown }).message
+    if (typeof message === "string" && message.trim()) return message.trim()
+  }
+  return null
+}
+
 export function parseDetail(body: unknown): string {
   if (typeof body === "string" && body.trim()) return body
-
   if (body && typeof body === "object" && "detail" in body) {
-    const detail = (body as { detail?: unknown }).detail
-    if (typeof detail === "string" && detail.trim()) return detail
-    if (Array.isArray(detail)) {
-      const items = detail
-        .filter((item): item is BackendValidationErrorItem => Boolean(item && typeof item === "object"))
-        .map((item) => {
-          const loc = Array.isArray(item.loc) ? item.loc.join(".") : "detail"
-          const message = typeof item.msg === "string" ? item.msg : compactJson(item.msg)
-          return `${loc}: ${message}`
-        })
-      if (items.length > 0) return items.join("; ")
-    }
+    const parsed = parseDetailValue((body as { detail?: unknown }).detail)
+    if (parsed !== null) return parsed
   }
-
   return compactJson(body)
 }
 
