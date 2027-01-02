@@ -8,6 +8,16 @@
 # Crapper (group `crapper`) and Dryer (group `dryer`) both handle Python and
 # TypeScript/TSX. Dryer is advisory and never fails the workflow.
 # See scripts/ci/README.md (CRAP scores).
+depends_on:
+  - name: api-unit
+    optional: true
+  - name: api-integration
+    optional: true
+  - name: ui-quality
+    optional: true
+  - name: provider-mock
+    optional: true
+
 labels:
   size: standard
   provider: gcp

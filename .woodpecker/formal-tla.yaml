@@ -1,3 +1,8 @@
+# intellici: skip-if-upstream-passed=api-unit scope=formal/**,.woodpecker/formal-tla.yaml
+depends_on:
+  - name: api-unit
+    optional: true
+
 labels:
   size: small
   provider: gcp
